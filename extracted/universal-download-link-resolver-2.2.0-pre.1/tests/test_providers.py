@@ -1,0 +1,1239 @@
+"""Per-provider resolver tests against a local fake HTTP server (no external network)."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+from urllib.parse import parse_qs, parse_qsl, urlsplit
+
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+from vikingfile_resolver import providers as registry
+from vikingfile_resolver.models import ContentKind, ResolveState, ResolverError
+from vikingfile_resolver.providers import detect_provider, provider_ids, provider_names, providers
+from vikingfile_resolver.providers.base import Provider, api_request
+from vikingfile_resolver.providers.dropbox import DropboxProvider
+from vikingfile_resolver.providers.gofile import GoFileProvider
+from vikingfile_resolver.providers.google_drive import GoogleDriveProvider
+from vikingfile_resolver.providers.mediafire import MediaFireProvider
+from vikingfile_resolver.providers.mega import MegaProvider
+from vikingfile_resolver.providers.onedrive import OneDriveProvider, encode_sharing_url
+from vikingfile_resolver.providers.pixeldrain import PixeldrainProvider
+from vikingfile_resolver.resolver import ResolveOptions, Resolver
+from vikingfile_resolver.url_safety import host_in_domains
+
+FILE_BODY = b"PROVIDER-TEST-FILE:" + b"x" * 200
+TOKEN_ENV_NAMES = (
+    "PIXELDRAIN_API_KEY",
+    "GOFILE_TOKEN",
+    "MEDIAFIRE_SESSION_TOKEN",
+    "GOOGLE_DRIVE_ACCESS_TOKEN",
+    "GOOGLE_DRIVE_API_KEY",
+    "DROPBOX_ACCESS_TOKEN",
+    "ONEDRIVE_ACCESS_TOKEN",
+)
+
+
+def _encrypt_mega_attributes(key: bytes, filename: str) -> str:
+    plain = b"MEGA" + json.dumps({"n": filename}).encode("utf-8")
+    padded = plain + b"\x00" * (-len(plain) % 16)
+    encryptor = Cipher(algorithms.AES(key[:16]), modes.CBC(b"\x00" * 16)).encryptor()
+    encrypted = encryptor.update(padded) + encryptor.finalize()
+    return base64.b64encode(encrypted).decode("ascii")
+
+
+MEGA_KEY_BYTES = bytes(range(32))
+MEGA_KEY_TEXT = base64.urlsafe_b64encode(MEGA_KEY_BYTES).decode("ascii").rstrip("=")
+MEGA_ATTRIBUTES = _encrypt_mega_attributes(MEGA_KEY_BYTES, "mega-demo.bin")
+
+LOGIN_PAGE = "<!doctype html><html><head><title>Sign in</title></head><body>Sign in to continue</body></html>"
+CONFIRM_PAGE = "<!doctype html><html><head><title>Google Drive - Virus scan warning</title></head><body>Download anyway</body></html>"
+MEDIAFIRE_PAGE = "<!doctype html><html><head><title>MediaFire download</title></head><body>Preparing download</body></html>"
+
+
+class ProviderFixtureHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _record(self, body: bytes = b"") -> tuple[str, dict[str, list[str]]]:
+        parsed = urlsplit(self.path)
+        self.server.requests.append(  # type: ignore[attr-defined]
+            {
+                "method": self.command,
+                "path": parsed.path,
+                "query": parse_qs(parsed.query, keep_blank_values=True),
+                "headers": {key.lower(): value for key, value in self.headers.items()},
+                "body": body,
+            }
+        )
+        return parsed.path, parse_qs(parsed.query, keep_blank_values=True)
+
+    def _send(
+        self,
+        status: int,
+        body: bytes | str = b"",
+        *,
+        content_type: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(status)
+        if content_type:
+            self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        if data:
+            try:
+                self.wfile.write(data)
+            except OSError:
+                pass
+
+    def _json(self, status: int, payload: object) -> None:
+        self._send(status, json.dumps(payload), content_type="application/json")
+
+    def _html(self, body: str, status: int = 200) -> None:
+        self._send(status, body, content_type="text/html; charset=utf-8")
+
+    def _redirect(self, location: str, status: int = 302) -> None:
+        self._send(status, b"", headers={"Location": location})
+
+    def _file(
+        self,
+        body: bytes,
+        filename: str,
+        content_type: str = "application/octet-stream",
+        *,
+        honor_range: bool = True,
+    ) -> None:
+        headers = {
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Accept-Ranges": "bytes",
+        }
+        if honor_range and self.headers.get("Range") == "bytes=0-0" and body:
+            headers["Content-Range"] = f"bytes 0-0/{len(body)}"
+            self._send(206, body[:1], content_type=content_type, headers=headers)
+        else:
+            self._send(200, body, content_type=content_type, headers=headers)
+
+    # ------------------------------------------------------------------ GET
+    def do_GET(self):  # noqa: N802 - required by BaseHTTPRequestHandler
+        path, query = self._record()
+        base = self.server.base  # type: ignore[attr-defined]
+
+        # Pixeldrain
+        if path == "/pixeldrain/api/file/pd123456/info":
+            self._json(200, {
+                "success": True, "id": "pd123456", "name": "pixel-demo.zip",
+                "size": len(FILE_BODY), "mime_type": "application/zip",
+                "availability": "available", "can_download": True,
+            })
+            return
+        if path == "/pixeldrain/api/file/pdprivate/info":
+            expected_basic = "Basic " + base64.b64encode(b":pixel-secret-key").decode("ascii")
+            if self.headers.get("Authorization") != expected_basic:
+                self._json(401, {
+                    "success": False, "value": "authentication_required",
+                    "message": "Authentication required",
+                })
+                return
+            self._json(200, {
+                "success": True, "id": "pdprivate", "name": "pixel-private.bin",
+                "size": len(FILE_BODY), "mime_type": "application/octet-stream",
+                "availability": "available", "can_download": True,
+            })
+            return
+        if path == "/pixeldrain/api/file/missing/info":
+            self._json(404, {"success": False, "value": "not_found", "message": "Not found"})
+            return
+        if path == "/pixeldrain/api/file/limited/info":
+            self._json(200, {
+                "success": True, "id": "limited", "name": "limited.bin", "size": 10,
+                "mime_type": "application/octet-stream", "availability": "rate_limited",
+                "can_download": False,
+            })
+            return
+        if path == "/pixeldrain/api/file/pd123456":
+            self._file(FILE_BODY, "pixel-demo.zip", "application/zip")
+            return
+        if path == "/pixeldrain/api/file/pdprivate":
+            expected_basic = "Basic " + base64.b64encode(b":pixel-secret-key").decode("ascii")
+            if self.headers.get("Authorization") != expected_basic:
+                self._json(403, {
+                    "success": False, "value": "authentication_failed",
+                    "message": "The provided API key is invalid",
+                })
+                return
+            self._file(FILE_BODY, "pixel-private.bin")
+            return
+
+        # GoFile
+        if path.startswith("/gofile/contents/"):
+            code = path.rsplit("/", 1)[-1]
+            if self.headers.get("Authorization") != "Bearer gofile-secret-token":
+                self._json(401, {"status": "error-token", "data": {}})
+                return
+            if code == "notprem1":
+                self._json(401, {"status": "error-notPremium", "data": {}})
+                return
+            if code == "missing1":
+                self._json(404, {"status": "error-notFound", "data": {}})
+                return
+            if code == "folder12":
+                self._json(200, {
+                    "status": "ok",
+                    "data": {
+                        "id": "folder-uuid", "type": "folder", "name": "root",
+                        "children": {
+                            "one": {"id": "one", "type": "file", "name": "a.bin", "size": 1, "mimetype": "application/octet-stream", "link": base + "/gofile-download/a.bin"},
+                            "two": {"id": "two", "type": "file", "name": "b.bin", "size": 2, "mimetype": "application/octet-stream", "link": base + "/gofile-download/b.bin"},
+                        },
+                    },
+                })
+                return
+            if code == "public12":
+                self._json(200, {
+                    "status": "ok",
+                    "data": {
+                        "id": "public-file", "type": "file", "name": "gofile-public.bin",
+                        "size": len(FILE_BODY), "mimetype": "application/octet-stream",
+                        "link": base + "/gofile-download/gofile-public.bin",
+                    },
+                })
+                return
+            if code == "signed12":
+                self._json(200, {
+                    "status": "ok",
+                    "data": {
+                        "id": "signed-file", "type": "file", "name": "gofile-signed.iso",
+                        "size": len(FILE_BODY), "mimetype": "application/x-iso9660-image",
+                        "link": base + "/gofile-download/signed.iso",
+                    },
+                })
+                return
+            self._json(200, {
+                "status": "ok",
+                "data": {
+                    "id": "file-uuid", "type": "file", "name": "gofile-demo.iso",
+                    "size": len(FILE_BODY), "mimetype": "application/x-iso9660-image",
+                    "link": base + "/gofile-download/gofile-demo.iso",
+                },
+            })
+            return
+        if path == "/gofile-download/gofile-demo.iso":
+            if "accountToken=gofile-secret-token" not in self.headers.get("Cookie", ""):
+                self._json(403, {"error": "accountToken cookie required"})
+                return
+            self._file(FILE_BODY, "gofile-demo.iso", "application/x-iso9660-image")
+            return
+        if path == "/gofile-download/gofile-public.bin":
+            self._file(FILE_BODY, "gofile-public.bin")
+            return
+        if path == "/gofile-download/signed.iso":
+            if "accountToken=gofile-secret-token" not in self.headers.get("Cookie", ""):
+                self._json(403, {"error": "accountToken cookie required"})
+                return
+            port = self.server.server_address[1]
+            self._redirect(f"http://localhost:{port}/gofile-signed/signed.iso")
+            return
+        if path == "/gofile-signed/signed.iso":
+            self._file(FILE_BODY, "gofile-signed.iso", "application/x-iso9660-image")
+            return
+
+        # MediaFire
+        if path == "/mediafire/normal/mf123456":
+            self._html(MEDIAFIRE_PAGE)
+            return
+        if path == "/mediafire/direct/mf123456":
+            self._file(FILE_BODY, "mediafire-demo.rar", "application/x-rar-compressed")
+            return
+
+        # Google Drive
+        if path.startswith("/googleapi/drive/v3/files/"):
+            file_id = path.rsplit("/", 1)[-1]
+            if file_id == "gdmissing":
+                self._json(404, {"error": {"code": 404, "message": "File not found"}})
+                return
+            auth = self.headers.get("Authorization", "")
+            key = (query.get("key") or [""])[0]
+            if auth:
+                if auth != "Bearer google-access-token":
+                    self._json(401, {"error": {"code": 401, "message": "Invalid credentials"}})
+                    return
+            elif key != "google-api-key":
+                self._json(403, {"error": {"code": 403, "message": "Forbidden"}})
+                return
+            if (query.get("alt") or [""])[0] == "media":
+                if self.headers.get("Authorization") != "Bearer google-access-token":
+                    self._json(403, {"error": {"code": 403, "message": "Authentication required for media"}})
+                    return
+                if file_id == "gdprivate":
+                    port = self.server.server_address[1]
+                    self._redirect(f"http://localhost:{port}/drive-signed/gdprivate")
+                    return
+                if file_id == "gdstream":
+                    self._file(FILE_BODY, "drive-stream.bin", "application/octet-stream")
+                    return
+                self._json(403, {"error": {"code": 403, "message": "cannotDownloadAbusiveFile"}})
+                return
+            meta = {
+                "id": file_id, "name": "drive-demo.pdf", "mimeType": "application/pdf",
+                "size": str(len(FILE_BODY)), "capabilities": {"canDownload": True},
+                "webContentLink": base + "/drive-content/gd123456",
+            }
+            if file_id in ("gdprivate", "gdstream"):
+                meta.update({
+                    "name": "drive-private.bin" if file_id == "gdprivate" else "drive-stream.bin",
+                    "mimeType": "application/octet-stream",
+                    "webContentLink": base + "/drive-content/confirm",
+                })
+            elif file_id == "gdhtml":
+                meta.update({
+                    "name": "drive-large.iso", "mimeType": "application/octet-stream",
+                    "size": "999999", "webContentLink": base + "/drive-content/confirm",
+                })
+            elif file_id == "gdfolder":
+                meta.update({"name": "Drive Folder", "mimeType": "application/vnd.google-apps.folder"})
+                meta.pop("webContentLink")
+                meta.pop("size")
+            elif file_id == "gdlocked":
+                meta["capabilities"] = {"canDownload": False}
+            elif file_id == "gddocs":
+                meta.update({"name": "Drive Notes", "mimeType": "application/vnd.google-apps.document"})
+                meta.pop("webContentLink")
+            self._json(200, meta)
+            return
+        if path == "/drive-content/gd123456":
+            self._file(FILE_BODY, "drive-demo.pdf", "application/pdf")
+            return
+        if path == "/drive-content/confirm":
+            self._html(CONFIRM_PAGE)
+            return
+        if path == "/drive-signed/gdprivate":
+            self._file(FILE_BODY, "drive-private.bin")
+            return
+
+        # Dropbox
+        if path == "/scl/fi/dbfile/dropbox-demo.zip":
+            if (query.get("dl") or [""])[0] != "1":
+                self._html(LOGIN_PAGE)
+                return
+            if (query.get("rlkey") or [""])[0] != "abc123":
+                self._send(400, "missing rlkey", content_type="text/plain")
+                return
+            self._redirect("/dropbox-content/dbfile")
+            return
+        if path == "/scl/fi/dbprivate/dropbox-demo.zip":
+            self._html(LOGIN_PAGE)
+            return
+        if path == "/s/legacy/demo.zip":
+            if (query.get("dl") or [""])[0] != "1":
+                self._send(400, "dl missing", content_type="text/plain")
+                return
+            self._file(FILE_BODY, "legacy-demo.zip", "application/zip")
+            return
+        if path == "/dropbox-content/dbfile":
+            self._file(FILE_BODY, "dropbox-demo.zip", "application/zip")
+            return
+
+        # OneDrive / Microsoft Graph
+        if path.startswith("/graph/v1.0/shares/"):
+            if self.headers.get("Authorization") != "Bearer onedrive-secret-token":
+                self._json(401, {"error": {"code": "InvalidAuthenticationToken", "message": "Invalid token"}})
+                return
+            remainder = path[len("/graph/v1.0/shares/"):]
+            share_id = remainder.split("/", 1)[0]
+            if not share_id.startswith("u!"):
+                self._json(400, {"error": {"code": "invalidRequest", "message": "Bad share id"}})
+                return
+            encoded = share_id[2:]
+            try:
+                sharing_url = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode("utf-8")
+            except Exception:
+                self._json(400, {"error": {"code": "invalidRequest", "message": "Bad share id"}})
+                return
+            if "1drv.ms" in sharing_url:
+                self._json(400, {"error": {"code": "invalidRequest", "message": "Resolve short link first"}})
+                return
+            if "denied" in sharing_url:
+                self._json(403, {"error": {"code": "accessDenied", "message": "Access denied"}})
+                return
+            if "gone" in sharing_url:
+                self._json(404, {"error": {"code": "itemNotFound", "message": "Not found"}})
+                return
+            item = {
+                "id": "item1", "name": "onedrive-demo.docx", "size": len(FILE_BODY),
+                "file": {"mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+                "@microsoft.graph.downloadUrl": base + "/onedrive-download/item1?tempauth=1",
+            }
+            if "folder" in sharing_url:
+                item = {"id": "folder1", "name": "OneDrive Folder", "folder": {"childCount": 2}}
+            self._json(200, item)
+            return
+        if path == "/onedrive-download/item1":
+            self._file(FILE_BODY, "onedrive-demo.docx")
+            return
+
+        if path == "/mega-encrypted/MegaFile1":
+            self._send(500, "encrypted stream must not be requested by the resolver")
+            return
+        if path == "/redirect-with-token":
+            self._redirect("/redirect-target")
+            return
+        if path == "/redirect-target":
+            self._json(200, {"leaked": True})
+            return
+        if path == "/redirect-cross-host":
+            port = self.server.server_address[1]
+            self._redirect(f"http://localhost:{port}/credential-target")
+            return
+        if path == "/credential-target":
+            self._file(FILE_BODY, "credential-target.bin")
+            return
+        self._send(404, "not found", content_type="text/plain")
+
+    # ----------------------------------------------------------------- POST
+    def do_POST(self):  # noqa: N802
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        raw_body = self.rfile.read(length) if length else b""
+        path, _query = self._record(raw_body)
+        base = self.server.base  # type: ignore[attr-defined]
+
+        if path == "/mediafire/api/unversioned/file/get_info.php":
+            form = parse_qs(raw_body.decode("utf-8", "replace"))
+            key = (form.get("quick_key") or [""])[0]
+            if key == "missing":
+                self._json(200, {"response": {"action": "file/get_info", "result": "Error", "error": 101, "message": "File not found"}})
+                return
+            info = {
+                "quickkey": key, "filename": "mediafire-demo.rar",
+                "size": str(len(FILE_BODY)), "mimetype": "application/x-rar-compressed",
+                "password_protected": "yes" if key == "protected" else "no",
+                "links": {"normal_download": base + "/mediafire/normal/mf123456"},
+            }
+            self._json(200, {"response": {"action": "file/get_info", "result": "Success", "file_info": info}})
+            return
+        if path == "/mediafire/api/unversioned/file/get_links.php":
+            form = parse_qs(raw_body.decode("utf-8", "replace"))
+            token = (form.get("session_token") or [""])[0]
+            if token != "mf-session-token":
+                self._json(200, {"response": {"action": "file/get_links", "result": "Error", "message": "Invalid session token"}})
+                return
+            self._json(200, {"response": {
+                "action": "file/get_links", "result": "Success",
+                "links": [{"quickkey": "mf123456", "direct_download": base + "/mediafire/direct/mf123456"}],
+            }})
+            return
+        if path == "/dropboxapi/2/sharing/get_shared_link_metadata":
+            if self.headers.get("Authorization") != "Bearer dropbox-token":
+                self._json(401, {"error_summary": "invalid_access_token/"})
+                return
+            try:
+                body = json.loads(raw_body.decode("utf-8"))
+                shared_url = body.get("url", "")
+            except Exception:
+                self._json(400, {"error_summary": "bad_request/"})
+                return
+            if "folder" in shared_url:
+                self._json(200, {".tag": "folder", "name": "Dropbox Folder"})
+                return
+            if "dbprivate" in shared_url:
+                self._json(200, {".tag": "file", "name": "private-demo.zip", "size": 2048})
+                return
+            if "dbfile" in shared_url:
+                self._json(200, {".tag": "file", "name": "dropbox-demo.zip", "size": len(FILE_BODY)})
+                return
+            self._json(409, {"error_summary": "shared_link_not_found/"})
+            return
+        if path == "/megaapi/cs":
+            try:
+                payload = json.loads(raw_body.decode("utf-8"))
+                handle = payload[0]["p"]
+            except Exception:
+                self._send(400, "bad request", content_type="text/plain")
+                return
+            if handle == "Missing1":
+                self._json(200, [{"e": -9}])
+                return
+            if handle == "QuotaFil":
+                self._json(200, [{"e": -17}])
+                return
+            if handle == "MegaFile1":
+                self._json(200, [{
+                    "s": 123456, "at": MEGA_ATTRIBUTES,
+                    "g": base + "/mega-encrypted/MegaFile1",
+                }])
+                return
+            self._json(200, [{"e": -9}])
+            return
+        self._send(404, "not found", content_type="text/plain")
+
+
+class ProviderTestBase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), ProviderFixtureHandler)
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        cls.server.base = cls.base  # type: ignore[attr-defined]
+        cls.server.requests = []  # type: ignore[attr-defined]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=5)
+
+    def setUp(self) -> None:
+        self.server.requests.clear()  # type: ignore[attr-defined]
+
+    def resolve_with(self, provider, url: str, env: dict[str, str] | None = None):
+        env_values = {name: "" for name in TOKEN_ENV_NAMES}
+        env_values.update(env or {})
+        options = ResolveOptions(timeout=5.0, sniff_bytes=256, max_html_bytes=100_000)
+        with mock.patch.dict(os.environ, env_values, clear=False):
+            with mock.patch.object(registry, "_PROVIDERS", (provider,)):
+                return Resolver(options).resolve(url)
+
+    def requests(self, path: str) -> list[dict]:
+        return [item for item in self.server.requests if item["path"] == path]  # type: ignore[attr-defined]
+
+    def assert_no_cookies(self) -> None:
+        for item in self.server.requests:  # type: ignore[attr-defined]
+            self.assertNotIn("cookie", item["headers"])
+
+
+class ProviderRegistryTests(ProviderTestBase):
+    def test_registry_order_and_detection(self) -> None:
+        self.assertEqual(
+            provider_ids(),
+            ("vikingfile", "pixeldrain", "gofile", "mediafire", "google_drive", "dropbox", "onedrive", "mega"),
+        )
+        self.assertEqual(
+            provider_names(),
+            ("VikingFile", "Pixeldrain", "GoFile", "MediaFire", "Google Drive", "Dropbox", "OneDrive", "MEGA"),
+        )
+        self.assertEqual(len(providers()), 8)
+        samples = {
+            "https://vikingfile.com/f/AbCdEfGhIj": "vikingfile",
+            "https://vik1ngf1le.online/f/AbCdEfGhIj": "vikingfile",
+            "https://pixeldrain.com/u/AbCdEf12": "pixeldrain",
+            "https://www.pixeldrain.com/l/AbCdEf12": "pixeldrain",
+            "https://gofile.io/d/AbCdEf12": "gofile",
+            "https://www.mediafire.com/file/abcdef123456/demo.zip/file": "mediafire",
+            "https://app.mediafire.com/folder/abcdef123456": "mediafire",
+            "https://drive.google.com/file/d/AbCdEfGhIjKlMnOp/view": "google_drive",
+            "https://docs.google.com/document/d/AbCdEfGhIjKlMnOp/edit": "google_drive",
+            "https://www.dropbox.com/scl/fi/abc/demo.zip?rlkey=xyz&dl=0": "dropbox",
+            "https://dl.dropboxusercontent.com/s/abc/demo.zip": "dropbox",
+            "https://1drv.ms/u/s!AbCdEf": "onedrive",
+            "https://onedrive.live.com/redir?resid=ABC&authKey=KEY": "onedrive",
+            "https://contoso.sharepoint.com/:w:/s/demo/AbCdEf": "onedrive",
+            "https://mega.nz/file/AbCdEfGh#AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfG": "mega",
+            "https://mega.nz/#!AbCdEfGh!AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfG": "mega",
+        }
+        for url, expected in samples.items():
+            with self.subTest(url=url):
+                matched = detect_provider(url)
+                self.assertIsNotNone(matched)
+                self.assertEqual(matched.id, expected)
+        self.assertIsNone(detect_provider("https://example.com/files/demo.zip"))
+        self.assertIsNone(detect_provider("https://download123.mediafire.com/download/abc/demo.zip"))
+        self.assertIsNone(detect_provider("https://store-eu-par-3.gofile.io/download/web/id/demo.bin"))
+        self.assertFalse(MediaFireProvider().matches("https://download123.mediafire.com/download/abc/demo.zip"))
+        self.assertTrue(MediaFireProvider().matches("https://www.mediafire.com/file/abc/demo.zip/file"))
+        self.assertFalse(GoFileProvider().matches("https://store-eu-par-3.gofile.io/download/web/id/demo.bin"))
+        self.assertTrue(GoFileProvider().matches("https://gofile.io/d/AbCdEf12"))
+        self.assertTrue(host_in_domains("store-1.gofile.io", ("gofile.io",)))
+        self.assertFalse(host_in_domains("localhost", ("127.0.0.1",)))
+
+    def test_provider_probe_credentials_are_stripped_on_cross_host_redirect(self) -> None:
+        class CredentialProbeProvider(Provider):
+            id = "credprobe"
+            name = "Credential Probe"
+            hosts = ("127.0.0.1",)
+
+            def __init__(self, base: str) -> None:
+                self.base = base
+
+            def resolve(self, ctx):
+                return ctx.probe(
+                    self.base + "/redirect-cross-host",
+                    credential_headers={
+                        "Authorization": "Bearer probe-secret",
+                        "Cookie": "accountToken=probe-secret",
+                        "X-Ignored": "should-not-be-sent",
+                    },
+                    credential_hosts=("127.0.0.1",),
+                )
+
+        result = self.resolve_with(
+            CredentialProbeProvider(self.base), self.base + "/redirect-cross-host"
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertTrue(result.final_url.startswith("http://localhost:"))
+        first = self.requests("/redirect-cross-host")[0]
+        self.assertEqual(first["headers"].get("authorization"), "Bearer probe-secret")
+        self.assertEqual(first["headers"].get("cookie"), "accountToken=probe-secret")
+        self.assertNotIn("x-ignored", first["headers"])
+        targets = self.requests("/credential-target")
+        self.assertTrue(targets)
+        for target in targets:
+            self.assertNotIn("authorization", target["headers"])
+            self.assertNotIn("cookie", target["headers"])
+
+    def test_api_redirect_is_not_followed_and_cookies_are_not_sent(self) -> None:
+        response = api_request(
+            "GET",
+            self.base + "/redirect-with-token",
+            timeout=5,
+            user_agent="test-agent",
+            headers={"Authorization": "Bearer top-secret", "Cookie": "session=secret"},
+        )
+        self.assertEqual(response.status, 302)
+        self.assertEqual([item["path"] for item in self.server.requests], ["/redirect-with-token"])  # type: ignore[attr-defined]
+        recorded = self.server.requests[0]["headers"]  # type: ignore[attr-defined]
+        self.assertEqual(recorded.get("authorization"), "Bearer top-secret")
+        self.assertNotIn("cookie", recorded)
+
+    def test_provider_endpoints_require_https_except_loopback(self) -> None:
+        with self.assertRaises(ValueError):
+            PixeldrainProvider(web_base="http://pixeldrain.com")
+        with self.assertRaises(ValueError):
+            PixeldrainProvider(web_base="https://pixeldrain.com?token=secret")
+        self.assertEqual(PixeldrainProvider(web_base="http://127.0.0.1:9").web_base, "http://127.0.0.1:9")
+
+
+class PixeldrainProviderTests(ProviderTestBase):
+    def provider(self) -> PixeldrainProvider:
+        return PixeldrainProvider(web_base=self.base + "/pixeldrain", api_base=self.base + "/pixeldrain/api")
+
+    def test_pixeldrain_api_metadata_and_direct_probe(self) -> None:
+        result = self.resolve_with(self.provider(), "https://pixeldrain.com/u/pd123456")
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.kind, ContentKind.FILE)
+        self.assertEqual(result.provider_name, "Pixeldrain")
+        self.assertEqual(result.host, "pixeldrain.com")
+        self.assertEqual(result.download_status, "Ready - direct file")
+        self.assertEqual(result.filename, "pixel-demo.zip")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertEqual(result.content_type, "application/zip")
+        self.assertEqual(result.final_url, self.base + "/pixeldrain/api/file/pd123456?download")
+        self.assertTrue(result.can_open_fdm)
+        self.assertTrue(any("Pixeldrain's official API" in note for note in result.notes))
+        self.assertEqual(len(self.requests("/pixeldrain/api/file/pd123456/info")), 1)
+        direct = self.requests("/pixeldrain/api/file/pd123456")[-1]
+        self.assertIn("download", direct["query"])
+        self.assertNotIn("authorization", direct["headers"])
+        self.assert_no_cookies()
+
+    def test_pixeldrain_missing_file_and_unavailable_file(self) -> None:
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(self.provider(), "https://pixeldrain.com/u/missing")
+        self.assertEqual(caught.exception.code, "provider_not_found")
+        self.assertIn("Pixeldrain", caught.exception.message)
+
+        result = self.resolve_with(self.provider(), "https://pixeldrain.com/u/limited")
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.download_status, "Action needed")
+        self.assertEqual(result.filename, "limited.bin")
+        self.assertFalse(result.can_open_fdm)
+        self.assertEqual(self.requests("/pixeldrain/api/file/limited"), [])
+
+    def test_pixeldrain_list_link_is_handled_gracefully(self) -> None:
+        result = self.resolve_with(self.provider(), "https://pixeldrain.com/l/AbCdEf12")
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("not supported", result.message)
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+
+    def test_pixeldrain_basic_auth_key_and_private_file_action(self) -> None:
+        result = self.resolve_with(
+            self.provider(),
+            "https://pixeldrain.com/u/pdprivate",
+            env={"PIXELDRAIN_API_KEY": "pixel-secret-key"},
+        )
+        expected_basic = "Basic " + base64.b64encode(b":pixel-secret-key").decode("ascii")
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.kind, ContentKind.FILE)
+        self.assertEqual(result.download_status, "Action needed")
+        self.assertEqual(result.filename, "pixel-private.bin")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertEqual(result.final_url, "https://pixeldrain.com/u/pdprivate")
+        self.assertNotIn("pixel-secret-key", result.final_url)
+        self.assertTrue(result.can_copy)
+        self.assertFalse(result.can_open_fdm)
+        self.assertIn("PIXELDRAIN_API_KEY", result.hint or "")
+        self.assertTrue(any("authenticated Pixeldrain probe" in note for note in result.notes))
+        info = self.requests("/pixeldrain/api/file/pdprivate/info")[0]
+        self.assertEqual(info["headers"].get("authorization"), expected_basic)
+        downloads = self.requests("/pixeldrain/api/file/pdprivate")
+        self.assertEqual(len(downloads), 2)
+        self.assertNotIn("authorization", downloads[0]["headers"])
+        self.assertEqual(downloads[1]["headers"].get("authorization"), expected_basic)
+        self.assertNotIn("authorization", info["query"])
+        self.assert_no_cookies()
+
+    def test_pixeldrain_bad_api_key_is_reported(self) -> None:
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(
+                self.provider(),
+                "https://pixeldrain.com/u/pdprivate",
+                env={"PIXELDRAIN_API_KEY": "pixel-wrong-key"},
+            )
+        self.assertEqual(caught.exception.code, "provider_auth")
+        self.assertIn("PIXELDRAIN_API_KEY", caught.exception.message)
+        self.assertEqual(self.requests("/pixeldrain/api/file/pdprivate"), [])
+
+
+class GoFileProviderTests(ProviderTestBase):
+    def provider(self) -> GoFileProvider:
+        return GoFileProvider(
+            api_base=self.base + "/gofile", download_hosts=("127.0.0.1",)
+        )
+
+    def test_gofile_without_token_asks_for_token(self) -> None:
+        result = self.resolve_with(self.provider(), "https://gofile.io/d/AbCdEf12")
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.provider_name, "GoFile")
+        self.assertEqual(result.host, "gofile.io")
+        self.assertIn("GOFILE_TOKEN", result.hint or "")
+        self.assertIn("Open in browser", result.hint or "")
+        self.assertFalse(result.can_open_fdm)
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+
+    def test_gofile_authenticated_download_stays_action_needed_without_leaking_token(self) -> None:
+        result = self.resolve_with(
+            self.provider(),
+            "https://gofile.io/d/AbCdEf12",
+            env={"GOFILE_TOKEN": "gofile-secret-token"},
+        )
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.kind, ContentKind.FILE)
+        self.assertEqual(result.download_status, "Action needed")
+        self.assertEqual(result.filename, "gofile-demo.iso")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertEqual(result.final_url, "https://gofile.io/d/AbCdEf12")
+        self.assertNotIn("gofile-secret-token", result.final_url)
+        self.assertTrue(result.can_copy)
+        self.assertFalse(result.can_open_fdm)
+        self.assertIn("GOFILE_TOKEN", result.hint or "")
+        api = self.requests("/gofile/contents/AbCdEf12")[0]
+        self.assertEqual(api["headers"].get("authorization"), "Bearer gofile-secret-token")
+        self.assertNotIn("cookie", api["headers"])
+        downloads = self.requests("/gofile-download/gofile-demo.iso")
+        self.assertEqual(len(downloads), 2)
+        self.assertNotIn("authorization", downloads[0]["headers"])
+        self.assertNotIn("cookie", downloads[0]["headers"])
+        self.assertIn("accountToken=gofile-secret-token", downloads[1]["headers"].get("cookie", ""))
+        self.assertNotIn("gofile-secret-token", json.dumps(downloads[0]["query"]))
+        self.assertTrue(any("GoFile hosts" in note for note in result.notes))
+
+    def test_gofile_public_download_with_token_is_ready(self) -> None:
+        result = self.resolve_with(
+            self.provider(),
+            "https://gofile.io/d/public12",
+            env={"GOFILE_TOKEN": "gofile-secret-token"},
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.filename, "gofile-public.bin")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertEqual(result.final_url, self.base + "/gofile-download/gofile-public.bin")
+        self.assertTrue(result.can_open_fdm)
+        api = self.requests("/gofile/contents/public12")[0]
+        self.assertEqual(api["headers"].get("authorization"), "Bearer gofile-secret-token")
+        download = self.requests("/gofile-download/gofile-public.bin")[0]
+        self.assertNotIn("authorization", download["headers"])
+        self.assertNotIn("cookie", download["headers"])
+        self.assertTrue(any("api.gofile.io" in note for note in result.notes))
+
+    def test_gofile_authenticated_redirect_to_signed_host_becomes_ready(self) -> None:
+        result = self.resolve_with(
+            self.provider(),
+            "https://gofile.io/d/signed12",
+            env={"GOFILE_TOKEN": "gofile-secret-token"},
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.filename, "gofile-signed.iso")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertTrue(result.can_open_fdm)
+        self.assertTrue(result.final_url.startswith("http://localhost:"))
+        self.assertTrue(result.final_url.endswith("/gofile-signed/signed.iso"))
+        self.assertNotIn("gofile-secret-token", result.final_url)
+        signed_requests = self.requests("/gofile-signed/signed.iso")
+        self.assertTrue(signed_requests)
+        for item in signed_requests:
+            self.assertNotIn("authorization", item["headers"])
+            self.assertNotIn("cookie", item["headers"])
+        store_requests = self.requests("/gofile-download/signed.iso")
+        self.assertGreaterEqual(len(store_requests), 2)
+        self.assertNotIn("authorization", store_requests[0]["headers"])
+        self.assertNotIn("cookie", store_requests[0]["headers"])
+        self.assertIn(
+            "accountToken=gofile-secret-token", store_requests[1]["headers"].get("cookie", "")
+        )
+
+    def test_gofile_premium_and_folder_and_missing(self) -> None:
+        result = self.resolve_with(
+            self.provider(), "https://gofile.io/d/notprem1", env={"GOFILE_TOKEN": "gofile-secret-token"}
+        )
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("Premium", result.message)
+
+        result = self.resolve_with(
+            self.provider(), "https://gofile.io/d/folder12", env={"GOFILE_TOKEN": "gofile-secret-token"}
+        )
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("2 files", result.message)
+        self.assertEqual(self.requests("/gofile-download/a.bin"), [])
+
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(
+                self.provider(), "https://gofile.io/d/missing1", env={"GOFILE_TOKEN": "gofile-secret-token"}
+            )
+        self.assertEqual(caught.exception.code, "provider_not_found")
+
+
+class MediaFireProviderTests(ProviderTestBase):
+    def provider(self) -> MediaFireProvider:
+        return MediaFireProvider(api_base=self.base + "/mediafire")
+
+    def test_mediafire_public_metadata_without_token_shows_action(self) -> None:
+        result = self.resolve_with(
+            self.provider(), "https://www.mediafire.com/file/mf123456/demo.rar/file"
+        )
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.provider_name, "MediaFire")
+        self.assertEqual(result.host, "www.mediafire.com")
+        self.assertEqual(result.filename, "mediafire-demo.rar")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertIn("MEDIAFIRE_SESSION_TOKEN", result.hint or "")
+        self.assertFalse(result.can_open_fdm)
+        self.assertEqual(result.final_url, self.base + "/mediafire/normal/mf123456")
+        info_request = self.requests("/mediafire/api/unversioned/file/get_info.php")[0]
+        self.assertEqual(info_request["method"], "POST")
+        self.assertEqual(self.requests("/mediafire/api/unversioned/file/get_links.php"), [])
+
+    def test_mediafire_session_token_returns_direct_link_without_leaking_token(self) -> None:
+        result = self.resolve_with(
+            self.provider(),
+            "https://www.mediafire.com/file/mf123456/demo.rar/file",
+            env={"MEDIAFIRE_SESSION_TOKEN": "mf-session-token"},
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.filename, "mediafire-demo.rar")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertEqual(result.final_url, self.base + "/mediafire/direct/mf123456")
+        self.assertTrue(result.can_open_fdm)
+        links_request = self.requests("/mediafire/api/unversioned/file/get_links.php")[0]
+        self.assertIn(b"session_token=mf-session-token", links_request["body"])
+        self.assertNotIn("token", links_request["path"])
+        download = self.requests("/mediafire/direct/mf123456")[0]
+        self.assertNotIn("authorization", download["headers"])
+        self.assertNotIn("cookie", download["headers"])
+        self.assertNotIn("token", json.dumps(download["query"]).lower())
+        self.assertNotIn(b"mf-session-token", download["body"])
+
+    def test_mediafire_folder_protected_and_missing(self) -> None:
+        result = self.resolve_with(
+            self.provider(), "https://www.mediafire.com/folder/abcdef123456/Demo"
+        )
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("folder", result.message.lower())
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+
+        result = self.resolve_with(
+            self.provider(), "https://www.mediafire.com/file/protected/demo.rar/file"
+        )
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("password", result.message.lower())
+
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(self.provider(), "https://www.mediafire.com/file/missing/demo.rar/file")
+        self.assertEqual(caught.exception.code, "provider_not_found")
+
+
+class GoogleDriveProviderTests(ProviderTestBase):
+    def provider(self) -> GoogleDriveProvider:
+        return GoogleDriveProvider(api_base=self.base + "/googleapi")
+
+    def test_google_drive_needs_api_credential(self) -> None:
+        result = self.resolve_with(
+            self.provider(), "https://drive.google.com/file/d/gd123456/view"
+        )
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.provider_name, "Google Drive")
+        self.assertEqual(result.host, "drive.google.com")
+        self.assertIn("GOOGLE_DRIVE_API_KEY", result.hint or "")
+        self.assertIn("GOOGLE_DRIVE_ACCESS_TOKEN", result.hint or "")
+        self.assertTrue(result.can_copy)
+        self.assertFalse(result.can_open_fdm)
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+
+    def test_google_drive_api_key_flow_and_content_host_isolation(self) -> None:
+        result = self.resolve_with(
+            self.provider(),
+            "https://drive.google.com/file/d/gd123456/view",
+            env={"GOOGLE_DRIVE_API_KEY": "google-api-key"},
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.filename, "drive-demo.pdf")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertEqual(result.content_type, "application/pdf")
+        self.assertEqual(result.final_url, self.base + "/drive-content/gd123456")
+        self.assertTrue(result.can_open_fdm)
+        api = self.requests("/googleapi/drive/v3/files/gd123456")[0]
+        self.assertEqual(api["query"].get("key"), ["google-api-key"])
+        self.assertNotIn("authorization", api["headers"])
+        content = self.requests("/drive-content/gd123456")[0]
+        self.assertNotIn("authorization", content["headers"])
+        self.assertNotIn("key", content["query"])
+        self.assert_no_cookies()
+        self.assertTrue(any("not part of the download link" in note for note in result.notes))
+
+    def test_google_drive_token_flow_web_confirm_page_is_action_needed(self) -> None:
+        result = self.resolve_with(
+            self.provider(),
+            "https://drive.google.com/file/d/gdhtml/view",
+            env={"GOOGLE_DRIVE_ACCESS_TOKEN": "google-access-token"},
+        )
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.kind, ContentKind.WEBPAGE)
+        self.assertEqual(result.download_status, "Action needed - web page")
+        self.assertEqual(result.filename, "drive-large.iso")
+        self.assertEqual(result.size_bytes, 999999)
+        self.assertIn("Open in browser", result.hint or "")
+        self.assertFalse(result.can_open_fdm)
+        api = self.requests("/googleapi/drive/v3/files/gdhtml")[0]
+        self.assertEqual(api["headers"].get("authorization"), "Bearer google-access-token")
+        content = self.requests("/drive-content/confirm")[0]
+        self.assertNotIn("authorization", content["headers"])
+        self.assertEqual(content["query"], {})
+
+    def test_google_drive_oauth_private_file_follows_signed_redirect_without_leaking_token(self) -> None:
+        result = self.resolve_with(
+            self.provider(),
+            "https://drive.google.com/file/d/gdprivate/view",
+            env={"GOOGLE_DRIVE_ACCESS_TOKEN": "google-access-token"},
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.filename, "drive-private.bin")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertTrue(result.final_url.startswith("http://localhost:"))
+        self.assertTrue(result.final_url.endswith("/drive-signed/gdprivate"))
+        self.assertTrue(result.can_open_fdm)
+        self.assertNotIn("google-access-token", result.final_url)
+        api_calls = self.requests("/googleapi/drive/v3/files/gdprivate")
+        self.assertEqual(len(api_calls), 2)
+        self.assertIsNone(api_calls[0]["query"].get("alt"))
+        self.assertEqual(api_calls[1]["query"].get("alt"), ["media"])
+        for item in api_calls:
+            self.assertEqual(item["headers"].get("authorization"), "Bearer google-access-token")
+        signed_requests = self.requests("/drive-signed/gdprivate")
+        self.assertTrue(signed_requests)
+        for item in signed_requests:
+            self.assertNotIn("authorization", item["headers"])
+            self.assertNotIn("cookie", item["headers"])
+        self.assert_no_cookies()
+
+    def test_google_drive_oauth_media_stream_needs_browser(self) -> None:
+        url = "https://drive.google.com/file/d/gdstream/view"
+        result = self.resolve_with(
+            self.provider(), url, env={"GOOGLE_DRIVE_ACCESS_TOKEN": "google-access-token"}
+        )
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.download_status, "Action needed")
+        self.assertEqual(result.filename, "drive-stream.bin")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertEqual(result.final_url, url)
+        self.assertNotIn("google-access-token", result.final_url)
+        self.assertIn("GOOGLE_DRIVE_ACCESS_TOKEN", result.hint or "")
+        self.assertTrue(result.can_copy)
+        self.assertFalse(result.can_open_fdm)
+        api_calls = self.requests("/googleapi/drive/v3/files/gdstream")
+        self.assertEqual(len(api_calls), 2)
+        self.assertEqual(api_calls[1]["query"].get("alt"), ["media"])
+        self.assertEqual(api_calls[1]["headers"].get("authorization"), "Bearer google-access-token")
+        self.assertEqual(self.requests("/drive-content/confirm"), [])
+        self.assert_no_cookies()
+
+    def test_google_drive_folder_editor_locked_and_missing(self) -> None:
+        folder = self.resolve_with(
+            self.provider(), "https://drive.google.com/drive/folders/gdfolder"
+        )
+        self.assertEqual(folder.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("folder", folder.message.lower())
+
+        editor = self.resolve_with(
+            self.provider(), "https://docs.google.com/document/d/gddocs/edit"
+        )
+        self.assertEqual(editor.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("export", editor.message.lower())
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+
+        locked = self.resolve_with(
+            self.provider(),
+            "https://drive.google.com/file/d/gdlocked/view",
+            env={"GOOGLE_DRIVE_API_KEY": "google-api-key"},
+        )
+        self.assertEqual(locked.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("disabled downloads", locked.message)
+        self.assertEqual(locked.filename, "drive-demo.pdf")
+        self.assertEqual(self.requests("/drive-content/gd123456"), [])
+
+        bad_token = self.resolve_with(
+            self.provider(),
+            "https://drive.google.com/file/d/gd123456/view",
+            env={"GOOGLE_DRIVE_ACCESS_TOKEN": "wrong-token"},
+        )
+        self.assertEqual(bad_token.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("401", bad_token.message)
+
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(
+                self.provider(),
+                "https://drive.google.com/file/d/gdmissing/view",
+                env={"GOOGLE_DRIVE_API_KEY": "google-api-key"},
+            )
+        self.assertEqual(caught.exception.code, "provider_not_found")
+
+
+class DropboxProviderTests(ProviderTestBase):
+    def provider(self) -> DropboxProvider:
+        return DropboxProvider(
+            api_base=self.base + "/dropboxapi", web_base=self.base
+        )
+
+    def test_dropbox_public_link_adds_dl_and_follows_redirects(self) -> None:
+        result = self.resolve_with(
+            self.provider(), "https://www.dropbox.com/s/legacy/demo.zip?dl=0"
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.provider_name, "Dropbox")
+        self.assertEqual(result.host, "www.dropbox.com")
+        self.assertEqual(result.filename, "legacy-demo.zip")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertEqual(result.final_url, self.base + "/s/legacy/demo.zip?dl=1")
+        self.assertTrue(result.can_open_fdm)
+        first = self.requests("/s/legacy/demo.zip")[0]
+        self.assertEqual(first["query"].get("dl"), ["1"])
+        self.assertEqual(self.requests("/dropboxapi/2/sharing/get_shared_link_metadata"), [])
+
+    def test_dropbox_token_metadata_preserves_rlkey_and_never_sends_token_to_content(self) -> None:
+        result = self.resolve_with(
+            self.provider(),
+            "https://www.dropbox.com/scl/fi/dbfile/dropbox-demo.zip?rlkey=abc123&dl=0",
+            env={"DROPBOX_ACCESS_TOKEN": "dropbox-token"},
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.filename, "dropbox-demo.zip")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertEqual(result.final_url, self.base + "/dropbox-content/dbfile")
+        self.assertTrue(result.can_open_fdm)
+        meta_request = self.requests("/dropboxapi/2/sharing/get_shared_link_metadata")[0]
+        self.assertEqual(meta_request["headers"].get("authorization"), "Bearer dropbox-token")
+        sent_url = json.loads(meta_request["body"].decode("utf-8"))["url"]
+        self.assertIn("rlkey=abc123", sent_url)
+        self.assertNotIn("dl=", sent_url)
+        first = self.requests("/scl/fi/dbfile/dropbox-demo.zip")[0]
+        self.assertEqual(first["query"].get("dl"), ["1"])
+        self.assertEqual(first["query"].get("rlkey"), ["abc123"])
+        self.assertNotIn("authorization", first["headers"])
+        content = self.requests("/dropbox-content/dbfile")[0]
+        self.assertNotIn("authorization", content["headers"])
+        self.assert_no_cookies()
+
+    def test_dropbox_private_page_folder_and_bad_token_fallback(self) -> None:
+        private = self.resolve_with(
+            self.provider(),
+            "https://www.dropbox.com/scl/fi/dbprivate/dropbox-demo.zip?rlkey=abc123&dl=0",
+            env={"DROPBOX_ACCESS_TOKEN": "dropbox-token"},
+        )
+        self.assertEqual(private.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(private.filename, "private-demo.zip")
+        self.assertEqual(private.size_bytes, 2048)
+        self.assertIn("Open in browser", private.hint or "")
+        self.assertFalse(private.can_open_fdm)
+
+        folder = self.resolve_with(
+            self.provider(), "https://www.dropbox.com/scl/fo/folderkey/abc?rlkey=xyz&dl=0"
+        )
+        self.assertEqual(folder.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("folder", folder.message.lower())
+
+        fallback = self.resolve_with(
+            self.provider(),
+            "https://www.dropbox.com/s/legacy/demo.zip?dl=0",
+            env={"DROPBOX_ACCESS_TOKEN": "wrong-token"},
+        )
+        self.assertEqual(fallback.state, ResolveState.READY)
+        self.assertTrue(any("not accepted" in note for note in fallback.notes))
+
+
+class OneDriveProviderTests(ProviderTestBase):
+    def provider(self, **kwargs) -> OneDriveProvider:
+        return OneDriveProvider(api_base=self.base + "/graph", **kwargs)
+
+    def test_onedrive_without_token_asks_for_token(self) -> None:
+        result = self.resolve_with(
+            self.provider(), "https://onedrive.live.com/redir?resid=ABC&authKey=KEY"
+        )
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.provider_name, "OneDrive")
+        self.assertEqual(result.host, "onedrive.live.com")
+        self.assertIn("ONEDRIVE_ACCESS_TOKEN", result.hint or "")
+        self.assertFalse(result.can_open_fdm)
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+
+    def test_onedrive_graph_item_and_download_host_isolation(self) -> None:
+        share_url = "https://onedrive.live.com/redir?resid=ABC&authKey=KEY"
+        result = self.resolve_with(
+            self.provider(),
+            share_url,
+            env={"ONEDRIVE_ACCESS_TOKEN": "onedrive-secret-token"},
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.filename, "onedrive-demo.docx")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertEqual(result.final_url, self.base + "/onedrive-download/item1?tempauth=1")
+        self.assertTrue(result.can_open_fdm)
+        graph_path = "/graph/v1.0/shares/" + encode_sharing_url(share_url) + "/driveItem"
+        graph_request = self.requests(graph_path)[0]
+        self.assertEqual(graph_request["headers"].get("authorization"), "Bearer onedrive-secret-token")
+        download = self.requests("/onedrive-download/item1")[0]
+        self.assertNotIn("authorization", download["headers"])
+        self.assert_no_cookies()
+        self.assertTrue(any("graph.microsoft.com" in note for note in result.notes))
+        self.assertTrue(any("expire" in note.lower() for note in result.notes))
+
+    def test_onedrive_short_link_retries_after_redirect_resolution(self) -> None:
+        calls: list[str] = []
+        resolved_url = "https://onedrive.live.com/redir?resid=RESOLVED&authKey=KEY"
+
+        def fake_short_resolver(_ctx, url: str) -> str:
+            calls.append(url)
+            return resolved_url
+
+        result = self.resolve_with(
+            self.provider(short_link_resolver=fake_short_resolver),
+            "https://1drv.ms/u/s!AbCdEf",
+            env={"ONEDRIVE_ACCESS_TOKEN": "onedrive-secret-token"},
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.filename, "onedrive-demo.docx")
+        self.assertEqual(calls, ["https://1drv.ms/u/s!AbCdEf"])
+        share_requests = [
+            item for item in self.server.requests if item["path"].startswith("/graph/v1.0/shares/")  # type: ignore[attr-defined]
+        ]
+        self.assertEqual(len(share_requests), 2)
+
+    def test_onedrive_folder_denied_not_found_and_bad_token(self) -> None:
+        token_env = {"ONEDRIVE_ACCESS_TOKEN": "onedrive-secret-token"}
+        folder = self.resolve_with(
+            self.provider(),
+            "https://onedrive.live.com/redir?resid=folder&authKey=KEY",
+            env=token_env,
+        )
+        self.assertEqual(folder.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("folder", folder.message.lower())
+
+        denied = self.resolve_with(
+            self.provider(),
+            "https://onedrive.live.com/redir?resid=denied&authKey=KEY",
+            env=token_env,
+        )
+        self.assertEqual(denied.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("403", denied.message)
+
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(
+                self.provider(),
+                "https://onedrive.live.com/redir?resid=gone&authKey=KEY",
+                env=token_env,
+            )
+        self.assertEqual(caught.exception.code, "provider_not_found")
+
+        bad_token = self.resolve_with(
+            self.provider(),
+            "https://onedrive.live.com/redir?resid=ABC&authKey=KEY",
+            env={"ONEDRIVE_ACCESS_TOKEN": "wrong-token"},
+        )
+        self.assertEqual(bad_token.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("401", bad_token.message)
+
+
+class MegaProviderTests(ProviderTestBase):
+    def provider(self) -> MegaProvider:
+        return MegaProvider(api_base=self.base + "/megaapi")
+
+    def test_mega_public_file_decrypts_metadata_and_keeps_fdm_off(self) -> None:
+        url = f"https://mega.nz/file/MegaFile1#{MEGA_KEY_TEXT}"
+        result = self.resolve_with(self.provider(), url)
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.kind, ContentKind.OTHER)
+        self.assertEqual(result.download_status, "Action needed")
+        self.assertEqual(result.provider_name, "MEGA")
+        self.assertEqual(result.host, "mega.nz")
+        self.assertEqual(result.filename, "mega-demo.bin")
+        self.assertEqual(result.size_bytes, 123456)
+        self.assertIn("123,456 bytes", result.size_display or "")
+        self.assertEqual(result.final_url, url)
+        self.assertTrue(result.can_copy)
+        self.assertFalse(result.can_open_fdm)
+        self.assertIn("Open in browser", result.hint or "")
+        api_request_item = self.requests("/megaapi/cs")[0]
+        body = json.loads(api_request_item["body"].decode("utf-8"))
+        self.assertEqual(body[0]["p"], "MegaFile1")
+        self.assertNotIn(MEGA_KEY_TEXT, api_request_item["body"].decode("utf-8", "replace"))
+        self.assertEqual(self.requests("/mega-encrypted/MegaFile1"), [])
+        self.assert_no_cookies()
+        self.assertTrue(any("decrypted" in note for note in result.notes))
+
+    def test_mega_legacy_link_and_unsupported_forms(self) -> None:
+        legacy = self.resolve_with(
+            self.provider(), f"https://mega.nz/#!MegaFile1!{MEGA_KEY_TEXT}"
+        )
+        self.assertEqual(legacy.filename, "mega-demo.bin")
+        self.assertEqual(legacy.size_bytes, 123456)
+
+        folder = self.resolve_with(
+            self.provider(), f"https://mega.nz/folder/Folder01#{MEGA_KEY_TEXT}"
+        )
+        self.assertEqual(folder.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("folder", folder.message.lower())
+
+        self.server.requests.clear()  # type: ignore[attr-defined]
+        keyless = self.resolve_with(self.provider(), "https://mega.nz/file/MegaFile1")
+        self.assertEqual(keyless.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("decryption key", keyless.message.lower())
+
+        protected = self.resolve_with(self.provider(), "https://mega.nz/file/MegaFile1#P!secret")
+        self.assertEqual(protected.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("password", protected.message.lower())
+        self.assertEqual(self.requests("/megaapi/cs"), [])
+
+    def test_mega_bad_key_and_api_errors(self) -> None:
+        wrong_key = base64.urlsafe_b64encode(b"\x01" * 32).decode("ascii").rstrip("=")
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(self.provider(), f"https://mega.nz/file/MegaFile1#{wrong_key}")
+        self.assertEqual(caught.exception.code, "provider_bad_key")
+
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(self.provider(), f"https://mega.nz/file/Missing1#{MEGA_KEY_TEXT}")
+        self.assertEqual(caught.exception.code, "provider_not_found")
+
+        quota = self.resolve_with(self.provider(), f"https://mega.nz/file/QuotaFil#{MEGA_KEY_TEXT}")
+        self.assertEqual(quota.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("transfer quota", quota.message.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,398 @@
+"""Google Drive provider using the official Google Drive API v3."""
+
+from __future__ import annotations
+
+import re
+import urllib.parse
+
+from ..models import ContentKind, ResolveResult, ResolveState, ResolverError
+from ..url_safety import host_in_domains
+from .base import (
+    Provider,
+    ProviderContext,
+    clean_filename,
+    env_setting,
+    parse_size,
+    safe_http_url,
+    validate_endpoint,
+)
+
+_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+_FOLDER_MIME = "application/vnd.google-apps.folder"
+_EDITOR_MIME_PREFIX = "application/vnd.google-apps."
+
+
+def _parse_drive_url(url: str) -> tuple[str, str | None, str | None]:
+    """Return (kind, file_id, direct_candidate_url)."""
+    parts = urllib.parse.urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".")
+    segments = [urllib.parse.unquote(item) for item in parts.path.split("/") if item]
+    lower = [item.lower() for item in segments]
+    query = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+
+    if host == "docs.google.com":
+        if (
+            len(segments) >= 3
+            and lower[0] in ("document", "spreadsheets", "presentation", "forms")
+            and lower[1] == "d"
+        ):
+            return "editor", segments[2], None
+        return "unknown", None, None
+
+    if host == "drive.usercontent.google.com":
+        file_id = query.get("id", "").strip()
+        if file_id:
+            return "file", file_id, url
+        return "unknown", None, None
+
+    if host != "drive.google.com" and not host.endswith(".drive.google.com"):
+        return "unknown", None, None
+
+    if "folders" in lower:
+        position = lower.index("folders")
+        if position + 1 < len(segments):
+            return "folder", segments[position + 1], None
+        return "folder", None, None
+
+    if "file" in lower:
+        start = lower.index("file")
+        for position in range(start + 1, len(segments) - 1):
+            if lower[position] == "d" and segments[position + 1]:
+                return "file", segments[position + 1], None
+
+    if lower and lower[0] in ("open", "uc"):
+        file_id = query.get("id", "").strip()
+        if file_id:
+            return "file", file_id, None
+
+    return "unknown", None, None
+
+
+class GoogleDriveProvider(Provider):
+    id = "google_drive"
+    name = "Google Drive"
+    hosts = ("drive.google.com", "docs.google.com", "drive.usercontent.google.com")
+
+    def __init__(
+        self,
+        *,
+        api_base: str = "https://www.googleapis.com",
+        access_token_env: str = "GOOGLE_DRIVE_ACCESS_TOKEN",
+        api_key_env: str = "GOOGLE_DRIVE_API_KEY",
+    ) -> None:
+        self.api_base = validate_endpoint(api_base, label="Google Drive API endpoint")
+        self.access_token_env = access_token_env
+        self.api_key_env = api_key_env
+
+    def matches(self, url: str) -> bool:
+        try:
+            host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+        except ValueError:
+            return False
+        return host in self.hosts or host.endswith(".drive.google.com")
+
+    def _needs_action(
+        self,
+        ctx: ProviderContext,
+        message: str,
+        hint: str,
+        *,
+        filename: str | None = None,
+        size_bytes: int | None = None,
+        content_type: str | None = None,
+        notes: tuple[str, ...] = (),
+    ) -> ResolveResult:
+        return ctx.make_result(
+            state=ResolveState.NEEDS_ACTION,
+            kind=ContentKind.OTHER,
+            reason="API check",
+            filename=filename,
+            size_bytes=size_bytes,
+            content_type=content_type,
+            message=message,
+            hint=hint,
+            notes=notes,
+        )
+
+    def resolve(self, ctx: ProviderContext) -> ResolveResult:
+        kind, file_id, direct_url = _parse_drive_url(ctx.input_url)
+        if kind == "folder":
+            return self._needs_action(
+                ctx,
+                "Google Drive folder links are not supported for single-file resolving.",
+                "Select Open in browser to open the folder and download its files there.",
+                notes=("This app resolves one file at a time.",),
+            )
+        if kind == "editor":
+            return self._needs_action(
+                ctx,
+                "Google Docs, Sheets, Slides and Forms need an export format, so this app cannot pass them as a single file.",
+                "Select Open in browser to open the file and download or export it there.",
+            )
+        if kind != "file" or not file_id or not _ID_RE.fullmatch(file_id):
+            return self._needs_action(
+                ctx,
+                "This Google Drive link is not a single-file link.",
+                "Paste a link such as https://drive.google.com/file/d/FILE_ID/view, or select Open in browser.",
+            )
+
+        token = env_setting(self.access_token_env)
+        api_key = env_setting(self.api_key_env)
+        if direct_url and not (token or api_key):
+            result = ctx.probe(direct_url)
+            result.notes = [
+                *result.notes,
+                "This direct Google Drive link was checked without the Drive API.",
+            ]
+            if result.state is ResolveState.READY:
+                result.message = "Direct Google Drive download link resolved."
+                return result
+            return self._customize_probe(result, used_credential=False, token_used=False)
+
+        if not (token or api_key):
+            return self._needs_action(
+                ctx,
+                "Google Drive needs a Google API key or OAuth access token.",
+                (
+                    f"Set {self.api_key_env} for public files or "
+                    f"{self.access_token_env} for private files, then restart the app "
+                    "and try again. You can also select Open in browser."
+                ),
+                notes=(
+                    "Google Drive has no documented sign-in-free metadata API. Browser cookies are not used for Google Drive.",
+                ),
+            )
+
+        params = {
+            "fields": "id,name,mimeType,size,webContentLink,capabilities/canDownload",
+            "supportsAllDrives": "true",
+        }
+        headers = {"Accept": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        else:
+            params["key"] = api_key or ""
+        url = (
+            f"{self.api_base}/drive/v3/files/{urllib.parse.quote(file_id, safe='')}?"
+            f"{urllib.parse.urlencode(params)}"
+        )
+        response = ctx.api_request("GET", url, headers=headers)
+        payload: object = None
+        if response.body:
+            try:
+                payload = response.json()
+            except ResolverError:
+                if response.status != 200:
+                    payload = None
+                else:
+                    raise
+
+        if response.status == 401:
+            return self._needs_action(
+                ctx,
+                "Google Drive did not accept the access credential (HTTP 401).",
+                (
+                    f"Set a current {self.access_token_env} or {self.api_key_env}, then "
+                    "restart the app and try again. You can also select Open in browser."
+                ),
+            )
+        if response.status == 403:
+            return self._needs_action(
+                ctx,
+                "Google Drive refused access to this file (HTTP 403).",
+                (
+                    "Check that the file is shared with you, that downloads are allowed, "
+                    "and that your Google API credential is valid. You can also select "
+                    "Open in browser."
+                ),
+            )
+        if response.status == 404:
+            raise ResolverError(
+                "Google Drive says this file was not found.",
+                hint="Check that the link is correct and the file is shared, or ask the owner for access.",
+                code="provider_not_found",
+            )
+        if response.status == 429:
+            raise ResolverError(
+                "Google Drive is limiting requests right now.",
+                hint="Wait a minute, then try again.",
+                code="rate_limited",
+            )
+        if response.status >= 500:
+            raise ResolverError(
+                f"Google Drive returned a server error (HTTP {response.status}).",
+                hint="Try again in a moment.",
+                code="provider_error",
+            )
+        if response.status != 200 or not isinstance(payload, dict):
+            raise ResolverError(
+                f"Google Drive returned an API error (HTTP {response.status}).",
+                hint="Try again later. If it keeps failing, open the link in your browser.",
+                code="provider_error",
+            )
+
+        name = clean_filename(payload.get("name"))
+        size = parse_size(payload.get("size"))
+        mime = payload.get("mimeType") if isinstance(payload.get("mimeType"), str) else None
+        api_notes = ["File details came from Google Drive's official API."]
+        if token:
+            api_notes.append(
+                f"Your {self.access_token_env} was sent only to the Google API host "
+                "and is not part of the download link."
+            )
+        else:
+            api_notes.append(
+                f"Your {self.api_key_env} was sent only to the Google API host and is "
+                "not part of the download link."
+            )
+
+        if mime == _FOLDER_MIME:
+            return self._needs_action(
+                ctx,
+                "Google Drive folder links are not supported for single-file resolving.",
+                "Select Open in browser to open the folder and download its files there.",
+                filename=name,
+                notes=tuple(api_notes),
+            )
+        if mime and mime.startswith(_EDITOR_MIME_PREFIX):
+            return self._needs_action(
+                ctx,
+                "Google Docs, Sheets, Slides and Forms need an export format, so this app cannot pass them as a single file.",
+                "Select Open in browser to open the file and download or export it there.",
+                filename=name,
+                content_type=mime,
+                notes=tuple(api_notes),
+            )
+        capabilities = payload.get("capabilities")
+        if isinstance(capabilities, dict) and capabilities.get("canDownload") is False:
+            return self._needs_action(
+                ctx,
+                "The owner has disabled downloads for this Google Drive file.",
+                "Select Open in browser to view the file, or ask the owner to allow downloads.",
+                filename=name,
+                size_bytes=size,
+                content_type=mime,
+                notes=tuple(api_notes),
+            )
+
+        if token:
+            # Official download path for files that need the OAuth token:
+            # files.get with alt=media. The bearer header is attached only to
+            # the Google API host and stripped if Google redirects elsewhere.
+            api_host = (urllib.parse.urlsplit(self.api_base).hostname or "").lower().rstrip(".")
+            media_url = (
+                f"{self.api_base}/drive/v3/files/{urllib.parse.quote(file_id, safe='')}"
+                "?alt=media&supportsAllDrives=true"
+            )
+            media_result = ctx.probe(
+                media_url,
+                credential_headers={"Authorization": f"Bearer {token}"},
+                credential_hosts=(api_host,),
+            )
+            if media_result.state is ResolveState.READY:
+                final_host = (
+                    urllib.parse.urlsplit(media_result.final_url).hostname or ""
+                ).lower().rstrip(".")
+                if not host_in_domains(final_host, (api_host,)):
+                    # The redirect left the API host, so the auth header was
+                    # stripped. Only call it ready when the final URL works
+                    # without the token.
+                    anonymous = ctx.probe(media_result.final_url)
+                    if anonymous.state is ResolveState.READY:
+                        ctx.apply_metadata(
+                            anonymous, filename=name, size_bytes=size, content_type=mime
+                        )
+                        anonymous.notes = [
+                            *anonymous.notes,
+                            *api_notes,
+                            f"The {self.access_token_env} was used only for the Google "
+                            "API metadata and media check, was stripped when Google "
+                            "redirected, and is not part of the download link.",
+                        ]
+                        anonymous.message = "Direct Google Drive file link resolved."
+                        return anonymous
+                effective_size = size if size is not None else media_result.size_bytes
+                return self._needs_action(
+                    ctx,
+                    "Google Drive confirmed this file with your OAuth token, but downloading it needs that token.",
+                    (
+                        f"{self.access_token_env} is never added to the link or shared "
+                        "with FDM or the browser. Select Open in browser to download "
+                        "the file with your Google session, or share it publicly for a "
+                        "direct link."
+                    ),
+                    filename=name or media_result.filename,
+                    size_bytes=effective_size,
+                    content_type=mime or media_result.content_type,
+                    notes=tuple(
+                        [
+                            *api_notes,
+                            "An authenticated files.get?alt=media probe confirmed the "
+                            "file; the token is not part of the final URL.",
+                        ]
+                    ),
+                )
+
+        web_link = safe_http_url(payload.get("webContentLink"))
+        if not web_link:
+            return self._needs_action(
+                ctx,
+                "Google Drive did not provide a browser download link for this file.",
+                (
+                    "The file may be private, or it may not have downloadable binary "
+                    "content. Select Open in browser to open it with your Google session."
+                ),
+                filename=name,
+                size_bytes=size,
+                content_type=mime,
+                notes=tuple(api_notes),
+            )
+
+        result = ctx.probe(web_link)
+        ctx.apply_metadata(result, filename=name, size_bytes=size, content_type=mime)
+        result.notes = [*result.notes, *api_notes]
+        if result.state is ResolveState.READY:
+            result.message = "Direct Google Drive file link resolved."
+            return result
+        return self._customize_probe(result, used_credential=True, token_used=bool(token))
+
+    def _customize_probe(
+        self, result: ResolveResult, *, used_credential: bool, token_used: bool
+    ) -> ResolveResult:
+        if result.state is ResolveState.NEEDS_ACTION:
+            result.message = "Google Drive returned a web page instead of the file."
+            if used_credential and token_used:
+                result.hint = (
+                    "The file may need your Google sign-in. Select Open in browser to "
+                    "download it with your browser's Google session; FDM cannot use "
+                    "this private link."
+                )
+            else:
+                result.hint = (
+                    "Google Drive can show a virus-scan warning, quota page or sign-in "
+                    "page. Select Open in browser to finish the download there; FDM "
+                    "cannot complete that browser step."
+                )
+            return result
+
+        status = result.status
+        if status == 404:
+            result.message = "Google Drive says this file is no longer available."
+            result.hint = "Resolve the Google Drive link again, or select Open in browser."
+        elif status in (401, 403):
+            result.message = f"Google Drive refused the download (HTTP {status})."
+            result.hint = (
+                "The file may be private, restricted, or rate-limited. Resolve the "
+                "Google Drive link again, or select Open in browser to download with "
+                "your browser's Google session."
+            )
+        elif status == 410:
+            result.message = "This Google Drive link has expired or the file was removed (HTTP 410)."
+            result.hint = "Ask the owner for a new link, or select Open in browser."
+        elif status == 429:
+            result.message = "Google Drive is limiting downloads right now (HTTP 429)."
+            result.hint = "Wait a while, then try again."
+        else:
+            result.message = f"Google Drive could not provide the file ({result.status_text})."
+            result.hint = "Select Open in browser to open the file page, or try again later."
+        return result
