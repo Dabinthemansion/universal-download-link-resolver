@@ -1,0 +1,41 @@
+name: Import pre-release source archive
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Download and extract source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, zipfile
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          def fetch(url, accept="application/vnd.github+json"):
+              req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token, "Accept": accept, "X-GitHub-Api-Version": "2022-11-28"})
+              return urllib.request.urlopen(req).read()
+          releases = json.loads(fetch("https://api.github.com/repos/" + repo + "/releases?per_page=100"))
+          rel = next(r for r in releases if r["tag_name"] == "v2.2.0-pre.1")
+          asset = next(a for a in rel["assets"] if a["name"] == "universal-download-link-resolver-2.2.0-pre.1-source.zip")
+          print("Found asset:", asset["name"], asset["size"], asset["state"])
+          data = fetch(asset["url"], "application/octet-stream")
+          with open("source.zip", "wb") as f:
+              f.write(data)
+          with zipfile.ZipFile("source.zip") as z:
+              z.extractall("extracted")
+          PY
+      - name: Commit source files
+        run: |
+          cp -a extracted/universal-download-link-resolver-2.2.0-pre.1/. .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Publish v2.2.0-pre.1 source archive" || true
+          git push
