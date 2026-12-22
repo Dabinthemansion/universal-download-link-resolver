@@ -22,7 +22,9 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter.test", "test", "pytest"],
+    # Pillow is a developer-only dependency for tools/make_icon.py. Excluding
+    # PIL keeps the unused image library and its binaries out of the app bundle.
+    excludes=["tkinter.test", "test", "pytest", "PIL"],
     noarchive=False,
     optimize=0,
 )

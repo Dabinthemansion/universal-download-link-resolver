@@ -17,11 +17,10 @@ from typing import Callable
 
 import customtkinter as ctk
 
-from .download_managers import manager_ids
+from .download_managers import manager_display_name, manager_ids
 from .models import ResolveState
 from .queue_engine import DownloadQueue
 from .queue_models import (
-    MANAGER_NAMES,
     MANAGER_ORDER,
     PRIORITY_ORDER,
     QUEUE_STATUSES,
@@ -129,7 +128,7 @@ DARK = {
 }
 
 FILTER_OPTIONS = ("All",) + QUEUE_STATUSES
-MANAGER_TO_LABEL = {key: MANAGER_NAMES[key] for key in MANAGER_ORDER}
+MANAGER_TO_LABEL = {key: manager_display_name(key) for key in MANAGER_ORDER}
 LABEL_TO_MANAGER = {value: key for key, value in MANAGER_TO_LABEL.items()}
 STATUS_TONES = {
     "Waiting": ("info_bg", "info_border", "info_fg"),
@@ -958,7 +957,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
         ready: list[str] = []
         missing: list[str] = []
         for manager_id in MANAGER_ORDER:
-            name = MANAGER_NAMES[manager_id]
+            name = manager_display_name(manager_id)
             if self._manager_available.get(manager_id):
                 ready.append(name)
             else:
@@ -982,7 +981,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
             self.engine.update_settings({"default_manager": manager_id})
         except QueueError as exc:
             self._set_add_status(exc.message, "error")
-        self._set_add_status(f"New downloads will use {MANAGER_NAMES[manager_id]}.", "muted")
+        self._set_add_status(f"New downloads will use {manager_display_name(manager_id)}.", "muted")
 
     # ---------------------------------------------------------------- adding
     def _set_add_status(self, text: str, tone: str = "muted") -> None:
@@ -1223,7 +1222,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
                         item.provider,
                         item.host,
                         item.manager_id,
-                        MANAGER_NAMES.get(item.manager_id, ""),
+                        manager_display_name(item.manager_id) if item.manager_id else "",
                         item.status,
                     ]
                 ).lower()
@@ -1348,7 +1347,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
         ctk.CTkLabel(
             meta, text="Manager", font=ctk.CTkFont(family=UI_FONT, size=10), text_color=c["muted"]
         ).pack(side="left", padx=(0, 5))
-        manager_var = tk.StringVar(value=MANAGER_TO_LABEL.get(item.manager_id, MANAGER_NAMES["aria2"]))
+        manager_var = tk.StringVar(value=MANAGER_TO_LABEL.get(item.manager_id, MANAGER_TO_LABEL["aria2"]))
         manager_menu = self._option_menu(
             meta,
             manager_var,
@@ -1501,7 +1500,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
         manager_id = LABEL_TO_MANAGER.get(choice, "aria2")
         self._run_action(
             self.engine.set_manager(item_id, manager_id),
-            success=f"Manager set to {MANAGER_NAMES.get(manager_id, manager_id)}.",
+            success=f"Manager set to {manager_display_name(manager_id)}.",
         )
 
     # --------------------------------------------------------- drag and drop
@@ -1660,7 +1659,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
                 "Failed": "error_fg",
                 "Cancelled": "cancelled_fg",
             }.get(entry.status, "muted")
-            manager_name = MANAGER_NAMES.get(entry.manager_id, entry.manager_id)
+            manager_name = manager_display_name(entry.manager_id)
             text = (
                 f"{format_time(entry.finished_at)} · {entry.status} · {entry.filename or entry.name} · "
                 f"{manager_name} · {format_size(entry.size_bytes)}"

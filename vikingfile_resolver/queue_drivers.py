@@ -238,6 +238,10 @@ class IdmQueueDriver(QueueDriver):
         self.env = clean_child_environment(env)
         self._process: subprocess.Popen[bytes] | None = None
         self.add_note(
+            "IDM is not live-tested in this release. Its integration is covered only by tests "
+            "with fake executables. Check IDM for the finished file and any errors."
+        )
+        self.add_note(
             "IDM uses its own connection settings. The queue tracks the target file for progress "
             "and completion. Pause, resume and cancel are not available through IDM's command line."
         )
@@ -343,7 +347,8 @@ class JDownloaderQueueDriver(QueueDriver):
             self.add_note(
                 "JDownloader 2 has no FolderWatch folder next to JDownloader2.exe, so the link is "
                 "sent to the LinkGrabber for confirmation. Completion and progress cannot be "
-                "tracked; pause and cancel are not available."
+                "tracked; pause and cancel are not available. FolderWatch adds tracked downloads "
+                "after you enable it in JDownloader and restart JDownloader once."
             )
 
     def start(self) -> None:
@@ -683,7 +688,8 @@ class FdmQueueDriver(QueueDriver):
         self.use_registry = use_registry
         self.add_note(
             "Free Download Manager receives only the URL. Its command line does not report "
-            "progress or completion, so this item is never marked completed automatically."
+            "progress or completion, so this item is never marked completed automatically. "
+            "Check FDM for the finished file, then select Mark done in the queue."
         )
 
     def start(self) -> None:

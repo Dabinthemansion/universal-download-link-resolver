@@ -216,8 +216,9 @@ class JDownloaderManager(DownloadManager):
         note=(
             "Handoff uses a .crawljob file when <JD home>\\folderwatch exists "
             "(FolderWatch add-on); otherwise JDownloader2.exe -a adds the link to "
-            "the LinkGrabber for confirmation. Benchmarking needs FolderWatch "
-            "enabled, and resume tests are skipped."
+            "the LinkGrabber for confirmation. FolderWatch must be enabled in "
+            "JDownloader and JDownloader restarted once before the folder appears. "
+            "Benchmarking needs FolderWatch, and resume tests are skipped."
         ),
     )
 
@@ -240,9 +241,9 @@ class JDownloaderManager(DownloadManager):
             raise ManagerError(
                 "JDownloader 2 benchmarking needs its FolderWatch add-on and watched folder.",
                 hint=(
-                    "In JDownloader, open Settings > Extensions and enable Folder Watch "
-                    f"(it creates the folderwatch folder), start JDownloader, then try again. "
-                    f"Expected folder: {folderwatch}"
+                    "In JDownloader, open Settings > Extensions and enable Folder Watch, "
+                    "then restart JDownloader once so it creates the folderwatch folder. "
+                    f"Then try again. Expected folder: {folderwatch}"
                 ),
                 code="jdownloader_folderwatch_missing",
             )
@@ -304,7 +305,9 @@ class JDownloaderManager(DownloadManager):
             0,
             "The folderwatch folder was not found, so the link was sent with the documented "
             "-a startup command to the LinkGrabber. Confirm and start it in JDownloader. "
-            "Folder, filename and chunk settings were not applied.",
+            "Folder, filename and chunk settings were not applied. To track downloads "
+            "automatically, enable the Folder Watch add-on in JDownloader, restart "
+            "JDownloader once, then Refresh detection.",
         )
         return HandoffResult(
             manager_id=self.id,

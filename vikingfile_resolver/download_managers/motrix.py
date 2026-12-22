@@ -324,6 +324,19 @@ class MotrixManager(DownloadManager):
 
         cli = find_motrix_cli(env=env, use_registry=use_registry)
         if cli is not None:
+            if cli.suffix.lower() in {".cmd", ".bat", ".js", ".mjs", ".cjs"}:
+                try:
+                    _find_node(cli, os.environ if env is None else env)
+                except ManagerError:
+                    return ManagerDetection(
+                        path=cli,
+                        usable=False,
+                        note=(
+                            "The Motrix command-line tool was found, but Node.js was not found. "
+                            "Install Node.js 22 or newer, then Refresh detection. You can also "
+                            "set the CLI path manually."
+                        ),
+                    )
             return ManagerDetection(path=cli, usable=True)
         desktop = find_motrix_desktop(env=env)
         if desktop is not None:

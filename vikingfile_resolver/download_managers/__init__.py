@@ -63,6 +63,17 @@ def get_manager(manager_id: str) -> DownloadManager:
     raise ManagerError(f"Unknown download manager: {manager_id!r}", code="unknown_manager")
 
 
+def manager_display_name(manager_id: str) -> str:
+    """Return the manager name with an untested marker when it is not live-verified."""
+    try:
+        manager = get_manager(manager_id)
+    except ManagerError:
+        return manager_id
+    if not manager.capabilities.live_verified:
+        return f"{manager.name} (untested)"
+    return manager.name
+
+
 def _manual_path(value: object) -> Path | None:
     if value is None:
         return None
@@ -228,6 +239,7 @@ __all__ = [
     "get_manager",
     "get_manager_info",
     "list_manager_info",
+    "manager_display_name",
     "manager_ids",
     "managers",
     "parse_header_input",

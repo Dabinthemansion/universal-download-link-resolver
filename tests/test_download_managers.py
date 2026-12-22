@@ -25,6 +25,7 @@ from vikingfile_resolver.download_managers import (
     get_manager,
     get_manager_info,
     list_manager_info,
+    manager_display_name,
     manager_ids,
     parse_header_input,
     sanitize_error_text,
@@ -120,6 +121,11 @@ class BaseAndRegistryTests(unittest.TestCase):
         self.assertFalse(idm.resume)
         self.assertFalse(idm.headers)
         self.assertFalse(idm.connections)
+        self.assertFalse(idm.live_verified)
+        self.assertTrue(fdm.live_verified)
+        self.assertEqual(manager_display_name("idm"), "Internet Download Manager (untested)")
+        self.assertEqual(manager_display_name("aria2"), "aria2c")
+        self.assertEqual(manager_display_name("unknown"), "unknown")
         aria2 = get_manager("aria2").capabilities
         self.assertTrue(aria2.benchmark and aria2.resume and aria2.headers)
         self.assertTrue(aria2.download_dir and aria2.connections)
@@ -457,6 +463,7 @@ class FdmAdapterTests(unittest.TestCase):
         self.assertTrue(any("filename" in note for note in result.notes))
         self.assertTrue(any("headers" in note for note in result.notes))
         self.assertTrue(any("folder" in note and "connection" in note for note in result.notes))
+        self.assertTrue(any("Mark done" in note for note in result.notes))
 
     def test_handoff_wraps_fdm_errors(self) -> None:
         def failing_open(url: str, **kwargs: object) -> Path:
@@ -563,6 +570,7 @@ class IdmAdapterTests(unittest.TestCase):
         self.assertNotIn("GOFILE_TOKEN", kwargs["env"])
         self.assertTrue(any("headers" in note for note in result.notes))
         self.assertTrue(any("connection limit" in note for note in result.notes))
+        self.assertTrue(any("not live-tested" in note for note in result.notes))
         self.assertFalse(any("already running" in note for note in result.notes))
 
         calls.clear()
@@ -577,6 +585,20 @@ class IdmAdapterTests(unittest.TestCase):
         self.assertTrue(
             any("did not pass /q" in note for note in running_result.notes)
         )
+
+    def test_idm_queue_driver_notes_untested(self) -> None:
+        from vikingfile_resolver.queue_drivers import IdmQueueDriver
+
+        driver = IdmQueueDriver(
+            self.exe,
+            self.url,
+            output_path=self.root / "out.bin",
+            download_dir=self.root / "dl",
+            filename="out.bin",
+        )
+        notes = " ".join(driver.notes())
+        self.assertIn("not live-tested", notes)
+        self.assertIn("Pause, resume and cancel", notes)
 
     def test_benchmark_driver_leaves_running_idm_open_and_skips_resume(self) -> None:
         task = DownloadTask(url=self.url, download_dir=self.root / "dl", filename="test.bin")
@@ -593,6 +615,7 @@ class IdmAdapterTests(unittest.TestCase):
         self.assertNotIn("/q", driver.command)
         self.assertNotIn("GOFILE_TOKEN", driver.env)
         notes = " ".join(driver.notes())
+        self.assertIn("not live-tested", notes)
         self.assertIn("already running", notes)
         self.assertIn("does not accept HTTP headers", notes)
         driver.cancel()
@@ -833,6 +856,7 @@ class JDownloaderAdapterTests(unittest.TestCase):
         self.assertNotIn("GOFILE_TOKEN", calls[0][1]["env"])
         self.assertTrue(any("not applied" in note for note in result.notes))
         self.assertTrue(any("headers" in note for note in result.notes))
+        self.assertTrue(any("restart" in note.lower() for note in result.notes))
 
     def test_queue_linkgrabber_exit_code_1_requires_running_instance_proof(self) -> None:
         class FakeProcess:
@@ -894,6 +918,7 @@ class JDownloaderAdapterTests(unittest.TestCase):
             self.manager.preflight_benchmark(self.exe)
         self.assertEqual(caught.exception.code, "jdownloader_folderwatch_missing")
         self.assertIn("folderwatch", (caught.exception.hint or "").lower())
+        self.assertIn("restart", (caught.exception.hint or "").lower())
         folderwatch_dir(self.exe).mkdir(parents=True)
         self.manager.preflight_benchmark(self.exe)
 
@@ -1048,10 +1073,37 @@ class MotrixAdapterTests(unittest.TestCase):
             build_motrix_invocation(js, ["list"], env=env_upper)[0], str(node)
         )
 
+    def test_detection_reports_missing_node_for_cli_shim(self) -> None:
+        appdata = self.root / "RoamingNoNode"
+        cli = _touch(appdata / "npm" / "motrix.cmd")
+        env = {
+            "LOCALAPPDATA": str(self.root / "LocalNoNode"),
+            "APPDATA": str(appdata),
+            "ProgramFiles": str(self.root / "NoPrograms"),
+            "ProgramFiles(x86)": "",
+            "PATH": str(self.root / "empty"),
+        }
+        self.assertEqual(find_motrix_cli(env=env, use_registry=False), cli)
+        detail = self.manager.detection_detail(env=env, use_registry=False)
+        self.assertEqual(detail.path, cli)
+        self.assertFalse(detail.usable)
+        self.assertIn("Node.js", detail.note)
+        info = get_manager_info("motrix", env=env, use_registry=False)
+        self.assertFalse(info.ready)
+        self.assertTrue(info.installed)
+        self.assertIn("Node.js", info.message)
+        self.assertIn("Refresh detection", info.message)
+        # Node.js in the standard Program Files folder makes the CLI usable.
+        program_files = self.root / "NodePrograms"
+        _touch(program_files / "nodejs" / "node.exe")
+        env_with_node = dict(env, ProgramFiles=str(program_files))
+        self.assertTrue(get_manager_info("motrix", env=env_with_node, use_registry=False).ready)
+
     def test_detection_cli_and_desktop_only(self) -> None:
         local = self.root / "LocalAppData"
         appdata = self.root / "Roaming"
         cli = _touch(appdata / "npm" / "motrix.cmd")
+        _touch(appdata / "npm" / "node.exe")
         env = {
             "LOCALAPPDATA": str(local),
             "APPDATA": str(appdata),

@@ -41,7 +41,7 @@ class FdmManager(DownloadManager):
         note=(
             "Handoff works with the final URL only. FDM has no documented CLI "
             "options for folder, headers, connection limits, or unattended "
-            "benchmarking."
+            "benchmarking. FDM does not report completion; confirm the file in FDM."
         ),
     )
 
@@ -76,7 +76,8 @@ class FdmManager(DownloadManager):
         env: Mapping[str, str] | None = None,
     ) -> HandoffResult:
         notes: list[str] = [
-            "FDM chooses the download folder and connection settings; the app sends only the final URL."
+            "FDM chooses the download folder and connection settings; the app sends only the final URL.",
+            "FDM does not report completion or progress. Confirm the finished file in FDM; in the queue, select Mark done when it is complete.",
         ]
         if task.filename:
             notes.append("FDM chooses the filename; the app sends only the final URL.")

@@ -1525,7 +1525,10 @@ class DownloadQueue:
                     current.manager_task_id = task_id
                 self._sync_driver_notes_locked(current, driver)
                 if untracked:
-                    current.status_detail = "Manager handoff sent; progress and completion are not tracked."
+                    current.status_detail = (
+                        "Manager handoff sent; progress and completion are not tracked. "
+                        "Check the manager, then select Mark done when the file is complete."
+                    )
                 else:
                     current.status_detail = "Downloading..."
                 self._active[item_id] = _ActiveTransfer(
@@ -1738,7 +1741,10 @@ class DownloadQueue:
                 elif item.status == "Downloading" and not tracking:
                     item.eta_seconds = None
                 if not tracking:
-                    item.status_detail = "Manager handoff sent; progress and completion are not tracked."
+                    item.status_detail = (
+                        "Manager handoff sent; progress and completion are not tracked. "
+                        "Check the manager, then select Mark done when the file is complete."
+                    )
                 elif driver_completed and not file_ok:
                     item.status_detail = "Manager reported completion; checking the file..."
                 else:

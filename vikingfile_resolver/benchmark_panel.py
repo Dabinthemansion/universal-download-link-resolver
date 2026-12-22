@@ -1050,12 +1050,15 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             if info.ready:
                 source_text = "manual path" if info.source == "manual" else "detected"
                 status_text = f"Ready · {source_text}: {executable}"
+                if not info.capabilities.live_verified:
+                    status_text = "Untested in this release · " + status_text
                 if manager_id == "jdownloader" and executable is not None:
                     if not folderwatch_dir(executable).is_dir():
                         can_benchmark = False
                         status_text = (
                             "Needs setup for benchmarking · FolderWatch folder not found next to "
-                            "JDownloader2.exe. Enable Folder Watch in JDownloader, then Refresh detection."
+                            "JDownloader2.exe. Enable Folder Watch in JDownloader, restart JDownloader "
+                            "once, then Refresh detection."
                         )
             else:
                 status_text = info.message
@@ -1101,6 +1104,8 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         parts.append("headers" if caps.headers else "no headers")
         parts.append("folder" if caps.download_dir else "no folder")
         parts.append("connection limit" if caps.connections else "no connection limit")
+        if not caps.live_verified:
+            parts.append("not live-tested")
         return "Capabilities: " + " · ".join(parts)
 
     def _on_manager_toggle(self) -> None:

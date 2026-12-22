@@ -70,6 +70,7 @@ class ManagerCapabilities:
     connections: bool = False
     benchmark: bool = False
     resume: bool = False
+    live_verified: bool = True
     note: str = ""
 
 

@@ -344,6 +344,7 @@ def main() -> int:
         assert len(panel.manager_status_labels) == 5
         assert panel.manager_checkboxes["fdm"].cget("state") == "disabled"
         assert "Handoff only" in panel.manager_status_labels["fdm"].cget("text")
+        assert "not live-tested" in panel.manager_capability_labels["idm"].cget("text")
         print("PASS Benchmark tab opens with all five manager rows and FDM marked handoff-only")
 
         # Manual executable path overrides failed detection and is saved.
@@ -356,6 +357,7 @@ def main() -> int:
         assert panel.manager_checkboxes["idm"].cget("state") == "normal"
         assert panel.manager_vars["idm"].get() is True
         assert "manual path" in panel.manager_status_labels["idm"].cget("text")
+        assert "Untested in this release" in panel.manager_status_labels["idm"].cget("text")
         assert panel._store.load_settings()["manager_paths"].get("idm") == str(fake_idm)
         panel.path_vars["idm"].set("")
         panel._apply_paths_from_entries(force_refresh=True)
@@ -615,6 +617,7 @@ def main() -> int:
         qpanel.poll(force=True)
         assert qpanel.default_manager_var.get() == "aria2c"
         assert len(qpanel.default_manager_menu.cget("values")) == 5
+        assert "Internet Download Manager (untested)" in qpanel.default_manager_menu.cget("values")
         assert "Program paths come from the Benchmark tab." in qpanel.managers_status.cget("text")
         assert "No downloads in the queue yet" in qpanel.empty_label.cget("text")
         assert qpanel._visible and app._active_tab == "queue"
