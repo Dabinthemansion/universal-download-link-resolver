@@ -19,9 +19,13 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from ..models import ContentKind, ResolveResult, ResolveState, ResolverError
 from .base import (
+    HostMatcher,
+    LinkInfo,
     Provider,
+    ProviderCapabilities,
     ProviderContext,
     clean_filename,
+    host_from_url,
     parse_size,
     validate_endpoint,
 )
@@ -97,19 +101,31 @@ class MegaProvider(Provider):
     id = "mega"
     name = "MEGA"
     hosts = ("mega.nz", "mega.co.nz")
+    host_matcher = HostMatcher(suffixes=("mega.nz", "mega.co.nz"))
+    capabilities = ProviderCapabilities(
+        link_detection=True,
+        metadata=True,
+        direct_download=False,
+        browser_fallback=True,
+        official_api=True,
+        public_access=True,
+    )
 
     def __init__(self, *, api_base: str = "https://g.api.mega.co.nz") -> None:
         self.api_base = validate_endpoint(api_base, label="MEGA API endpoint")
 
-    def matches(self, url: str) -> bool:
-        try:
-            host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
-        except ValueError:
-            return False
-        return host in self.hosts or host.endswith(".mega.nz") or host.endswith(".mega.co.nz")
+    def parse_link(self, url: str) -> LinkInfo:
+        kind, handle, key_text = _parse_mega_link(url)
+        details = {"key": key_text} if key_text is not None else {}
+        return LinkInfo(kind=kind, identifier=handle, details=details)
+
+    def allowed_api_hosts(self) -> tuple[str, ...]:
+        return (host_from_url(self.api_base),)
 
     def resolve(self, ctx: ProviderContext) -> ResolveResult:
-        kind, handle, key_text = _parse_mega_link(ctx.input_url)
+        kind = ctx.detection.kind
+        handle = ctx.detection.identifier
+        key_text = ctx.detection.detail("key")
         if kind == "folder":
             return ctx.make_result(
                 state=ResolveState.NEEDS_ACTION,

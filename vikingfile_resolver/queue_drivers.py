@@ -105,6 +105,7 @@ def build_aria2_queue_command(
     download_dir: str | os.PathLike[str],
     filename: str,
     connections: int = 4,
+    max_download_limit_kib: int = 0,
 ) -> list[str]:
     checked_url = validate_download_url(url)
     directory = ensure_directory(download_dir)
@@ -114,8 +115,17 @@ def build_aria2_queue_command(
         or not 1 <= connections <= 16
     ):
         raise ManagerError("Connection count must be between 1 and 16.", code="bad_connections")
+    if (
+        isinstance(max_download_limit_kib, bool)
+        or not isinstance(max_download_limit_kib, int)
+        or max_download_limit_kib < 0
+    ):
+        raise ManagerError(
+            "The aria2c speed limit must be a non-negative number of KiB/s.",
+            code="bad_speed_limit",
+        )
     safe_name = sanitize_filename(filename)
-    return [
+    command = [
         str(executable),
         "--no-conf=true",
         f"--dir={directory}",
@@ -138,8 +148,11 @@ def build_aria2_queue_command(
         "--summary-interval=0",
         "--show-console-readout=false",
         "--download-result=hide",
-        checked_url,
     ]
+    if max_download_limit_kib > 0:
+        command.append(f"--max-download-limit={max_download_limit_kib * 1024}")
+    command.append(checked_url)
+    return command
 
 
 class Aria2QueueDriver(ProcessBenchmarkDriver):
@@ -731,6 +744,7 @@ def create_queue_driver(
     env: Mapping[str, str] | None = None,
     existing_task_id: str = "",
     use_registry: bool = True,
+    max_download_limit_kib: int = 0,
 ) -> QueueDriver:
     """Build the queue driver for *manager_id* using an existing executable."""
     key = (manager_id or "").strip().lower()
@@ -741,6 +755,7 @@ def create_queue_driver(
             download_dir=download_dir,
             filename=filename,
             connections=connections,
+            max_download_limit_kib=max_download_limit_kib,
         )
         return Aria2QueueDriver(
             command, output_path=output_path, cwd=Path(download_dir), env=env

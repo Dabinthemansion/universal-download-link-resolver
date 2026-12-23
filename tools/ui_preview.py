@@ -96,6 +96,8 @@ def grab_window(app: App, out_path: Path, *, label: str) -> None:
 
 
 def capture(app: App, url: str, out_path: Path) -> None:
+    app._show_tab("resolver", focus_entry=False)
+    app.update()
     app.url_var.set(url)
     app._start_resolve()
     deadline = time.time() + 25
@@ -131,16 +133,20 @@ def scroll_panel_to(app: App, panel, widget, *, offset: int = 0) -> None:
 
 
 def capture_benchmark(app: App, out_dir: Path) -> None:
-    app._show_tab("benchmark")
+    app._show_tab("benchmark", focus_entry=False)
     app.update()
     panel = app.benchmark_panel
     panel._parent_canvas.yview_moveto(0.0)
     app.update()
+    grab_window(app, out_dir / "benchmark-settings.png", label="benchmark control and live trace")
+    scroll_panel_to(app, panel, panel.managers_note, offset=-88)
     grab_window(app, out_dir / "benchmark-managers.png", label="benchmark managers and handoff")
-    scroll_panel_to(app, panel, panel.handoff_link_label, offset=-76)
+    scroll_panel_to(app, panel, panel.handoff_link_label, offset=-88)
     grab_window(app, out_dir / "benchmark-handoff.png", label="send resolved link card")
+    scroll_panel_to(app, panel, panel.details_box, offset=-132)
+    grab_window(app, out_dir / "benchmark-details.png", label="detailed results")
     if not panel._can_benchmark.get("aria2"):
-        scroll_panel_to(app, panel, panel.graph_canvas, offset=-120)
+        scroll_panel_to(app, panel, panel.fastest_banner, offset=-76)
         grab_window(app, out_dir / "benchmark.png", label="benchmark tab (aria2c not detected)")
         return
     for manager_id, variable in panel.manager_vars.items():
@@ -167,7 +173,7 @@ def capture_benchmark(app: App, out_dir: Path) -> None:
                 and any(speed > 0.1 for _elapsed, speed in points)
             ):
                 break
-    scroll_panel_to(app, panel, panel.graph_canvas, offset=-210)
+    scroll_panel_to(app, panel, panel.graph_canvas, offset=-82)
     grab_window(app, out_dir / "benchmark-live.png", label="benchmark running (live graph)")
     deadline = time.time() + 60
     while panel._running and time.time() < deadline:
@@ -177,7 +183,7 @@ def capture_benchmark(app: App, out_dir: Path) -> None:
         app.update()
         time.sleep(0.025)
     panel._save_settings_from_ui()
-    scroll_panel_to(app, panel, panel.fastest_banner, offset=-96)
+    scroll_panel_to(app, panel, panel.fastest_banner, offset=-76)
     grab_window(
         app,
         out_dir / "benchmark.png",
@@ -186,7 +192,7 @@ def capture_benchmark(app: App, out_dir: Path) -> None:
 
 
 def capture_queue(app: App, out_dir: Path, preview_root: Path) -> None:
-    app._show_tab("queue")
+    app._show_tab("queue", focus_entry=False)
     app.update()
     panel = app.queue_panel
     downloads = preview_root / "queue-downloads"
@@ -212,7 +218,7 @@ def capture_queue(app: App, out_dir: Path, preview_root: Path) -> None:
         grab_window(app, out_dir / "queue-dark.png", label="queue tab dark (aria2c not detected)")
         return
 
-    size = 4 * 1024 * 1024
+    size = 8 * 1024 * 1024
     fixture = preview_root / "queue-fixture.bin"
     digest = generate_test_file(fixture, size)
     server = BenchmarkServer(
@@ -220,7 +226,7 @@ def capture_queue(app: App, out_dir: Path, preview_root: Path) -> None:
         filename="Design Archive.zip",
         sha256=digest,
         size_bytes=size,
-        throttle_bps=1_500_000,
+        throttle_bps=1_200_000,
         max_connections=2,
     ).start()
     try:
@@ -251,15 +257,21 @@ def capture_queue(app: App, out_dir: Path, preview_root: Path) -> None:
             if current and current.status == "Downloading" and current.downloaded_bytes >= size * 0.3:
                 break
         panel.poll(force=True)
-        scroll_panel_to(app, panel, panel.rows_frame, offset=-290)
+        scroll_panel_to(app, panel, panel.rows_frame, offset=-98)
         app.update()
         grab_window(app, out_dir / "queue-light.png", label="queue tab live light")
+        panel._parent_canvas.yview_moveto(0.0)
         panel._toggle_theme()
         app.update()
         panel.poll(force=True)
-        scroll_panel_to(app, panel, panel.rows_frame, offset=-290)
+        grab_window(app, out_dir / "queue-dark-add.png", label="queue tab dark add controls")
+        scroll_panel_to(app, panel, panel.rows_frame, offset=-98)
         app.update()
         grab_window(app, out_dir / "queue-dark.png", label="queue tab live dark")
+        try:
+            panel.engine.pause_all()
+        except Exception:
+            pass
     finally:
         server.close()
 
@@ -275,6 +287,7 @@ def main() -> int:
     os.environ["VIKINGFILE_RESOLVER_LOG_DIR"] = str(preview_root / "logs")
     os.environ["VIKINGFILE_RESOLVER_BENCHMARK_DIR"] = str(preview_root / "benchmark")
     os.environ["VIKINGFILE_RESOLVER_QUEUE_DIR"] = str(preview_root / "queue")
+    os.environ["VIKINGFILE_RESOLVER_UI_DIR"] = str(preview_root / "ui")
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), DemoHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -282,12 +295,43 @@ def main() -> int:
     app = App()
     app.update()
     try:
+        app._show_tab("overview", focus_entry=False)
+        app.update()
+        grab_window(app, out_dir / "overview-light.png", label="overview empty light")
+        for key, name in (
+            ("settings", "settings-light.png"),
+            ("managers", "managers-light.png"),
+            ("hosts", "hosts-light.png"),
+            ("history", "history-light.png"),
+        ):
+            app._show_tab(key, focus_entry=False)
+            app.update()
+            grab_window(app, out_dir / name, label=f"{key} light")
         capture(app, f"http://127.0.0.1:{server.server_address[1]}/demo", out_dir / "ready.png")
         capture_benchmark(app, out_dir)
         capture_queue(app, out_dir, preview_root)
         if args.live:
-            app._show_tab("resolver")
+            app._show_tab("resolver", focus_entry=False)
             capture(app, "https://vikingfile.com/f/0NIvZlfmqX", out_dir / "live-page.png")
+        # Dark theme and accent passes for visual review.
+        app.set_accent("ember")
+        app.set_theme("dark")
+        app.update()
+        app._show_tab("overview", focus_entry=False)
+        app.update()
+        grab_window(app, out_dir / "overview-dark.png", label="overview dark")
+        app._show_tab("resolver", focus_entry=False)
+        app.update()
+        grab_window(app, out_dir / "resolver-dark.png", label="resolver dark")
+        app._show_tab("benchmark", focus_entry=False)
+        app.update()
+        app.benchmark_panel._parent_canvas.yview_moveto(0.0)
+        app.update()
+        grab_window(app, out_dir / "benchmark-dark.png", label="benchmark dark")
+        app._show_tab("settings", focus_entry=False)
+        app.set_accent("tide")
+        app.update()
+        grab_window(app, out_dir / "settings-tide-dark.png", label="settings tide dark")
     finally:
         app._on_close()
         server.shutdown()

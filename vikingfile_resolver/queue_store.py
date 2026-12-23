@@ -9,15 +9,20 @@ import tempfile
 from pathlib import Path
 
 from .queue_models import (
+    AUTO_MANAGER,
     HISTORY_LIMIT,
+    MANAGER_NAMES,
+    MANAGER_ORDER,
     MAX_QUEUE_ITEMS,
     NOTIFICATION_LIMIT,
     QueueError,
     QueueItem,
+    ROUTING_PREFERENCES,
     QueueSettings,
     HistoryEntry,
     Notification,
     default_download_dir,
+    sanitize_speed_limit_kib,
 )
 
 log = logging.getLogger(__name__)
@@ -66,8 +71,15 @@ def _sanitize_settings(raw: object) -> QueueSettings:
         mode = defaults.mode
 
     manager = str(data.get("default_manager") or defaults.default_manager).strip().lower()
-    if manager not in {"fdm", "idm", "aria2", "jdownloader", "motrix"}:
+    allowed_managers = set(MANAGER_NAMES) | {AUTO_MANAGER}
+    if manager not in allowed_managers:
         manager = defaults.default_manager
+
+    routing_preference = (
+        str(data.get("routing_preference") or defaults.routing_preference).strip().lower()
+    )
+    if routing_preference not in ROUTING_PREFERENCES:
+        routing_preference = defaults.routing_preference
 
     retry_interval = data.get("retry_interval_seconds", defaults.retry_interval_seconds)
     if isinstance(retry_interval, bool) or not isinstance(retry_interval, (int, float)):
@@ -77,6 +89,15 @@ def _sanitize_settings(raw: object) -> QueueSettings:
     theme = str(data.get("theme") or defaults.theme).strip().lower()
     if theme not in {"light", "dark"}:
         theme = "light"
+
+    global_speed_limit = sanitize_speed_limit_kib(data.get("global_speed_limit_kib"))
+    raw_manager_limits = data.get("manager_speed_limits_kib")
+    manager_speed_limits: dict[str, int] = {}
+    if isinstance(raw_manager_limits, dict):
+        for manager_id in MANAGER_ORDER:
+            limit = sanitize_speed_limit_kib(raw_manager_limits.get(manager_id))
+            if limit > 0:
+                manager_speed_limits[manager_id] = limit
 
     return QueueSettings(
         download_dir=download_dir,
@@ -100,6 +121,9 @@ def _sanitize_settings(raw: object) -> QueueSettings:
             data.get("delete_temp_on_cancel"), defaults.delete_temp_on_cancel
         ),
         default_manager=manager,
+        routing_preference=routing_preference,
+        global_speed_limit_kib=global_speed_limit,
+        manager_speed_limits_kib=manager_speed_limits,
         notify_started=_choice_bool(data.get("notify_started"), True),
         notify_completed=_choice_bool(data.get("notify_completed"), True),
         notify_failed=_choice_bool(data.get("notify_failed"), True),

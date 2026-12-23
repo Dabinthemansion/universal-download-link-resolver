@@ -144,9 +144,10 @@ class Aria2Manager(DownloadManager):
         connections=True,
         benchmark=True,
         resume=True,
+        speed_limit=True,
         note=(
-            "aria2c command line: folder, filename, allowed HTTP headers and "
-            "connection count are passed. Resume is tested by stopping and "
+            "aria2c command line: folder, filename, allowed HTTP headers, connection count "
+            "and a per-download speed limit are passed. Resume is tested by stopping and "
             "restarting aria2c with --continue=true."
         ),
     )

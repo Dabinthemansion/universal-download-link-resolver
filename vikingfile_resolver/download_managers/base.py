@@ -71,6 +71,7 @@ class ManagerCapabilities:
     benchmark: bool = False
     resume: bool = False
     live_verified: bool = True
+    speed_limit: bool = False
     note: str = ""
 
 

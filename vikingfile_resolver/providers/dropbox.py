@@ -6,10 +6,14 @@ import urllib.parse
 
 from ..models import ContentKind, ResolveResult, ResolveState, ResolverError
 from .base import (
+    CredentialSpec,
+    HostMatcher,
+    LinkInfo,
     Provider,
+    ProviderCapabilities,
     ProviderContext,
     clean_filename,
-    env_setting,
+    host_from_url,
     parse_size,
     validate_endpoint,
 )
@@ -19,6 +23,15 @@ class DropboxProvider(Provider):
     id = "dropbox"
     name = "Dropbox"
     hosts = ("dropbox.com", "dropboxusercontent.com")
+    host_matcher = HostMatcher(suffixes=("dropbox.com", "dropboxusercontent.com"))
+    capabilities = ProviderCapabilities(
+        link_detection=True,
+        metadata=True,
+        direct_download=True,
+        browser_fallback=True,
+        official_api=True,
+        public_access=True,
+    )
 
     def __init__(
         self,
@@ -31,28 +44,49 @@ class DropboxProvider(Provider):
         self.web_base = validate_endpoint(web_base, label="Dropbox web endpoint")
         self.token_env = token_env
 
-    def matches(self, url: str) -> bool:
-        try:
-            host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
-        except ValueError:
-            return False
-        if host in ("dropbox.com", "www.dropbox.com", "m.dropbox.com"):
-            return True
-        if host.endswith(".dropbox.com") or host.endswith(".dropboxusercontent.com"):
-            return True
-        return False
-
     @staticmethod
     def _is_content_host(host: str) -> bool:
         return host == "dropboxusercontent.com" or host.endswith(".dropboxusercontent.com")
+
+    def parse_link(self, url: str) -> LinkInfo:
+        parts = urllib.parse.urlsplit(url)
+        host = (parts.hostname or "").lower().rstrip(".")
+        segments = [urllib.parse.unquote(item) for item in parts.path.split("/") if item]
+        lower = [item.lower() for item in segments]
+        if self._is_content_host(host):
+            return LinkInfo(kind="content")
+        if (lower and lower[0] == "sh") or (
+            len(lower) >= 2 and lower[0] == "scl" and lower[1] == "fo"
+        ):
+            return LinkInfo(kind="folder")
+        if (len(lower) >= 2 and lower[0] == "s") or (
+            len(lower) >= 3 and lower[0] == "scl" and lower[1] == "fi"
+        ):
+            return LinkInfo(kind="file")
+        return LinkInfo()
+
+    def allowed_api_hosts(self) -> tuple[str, ...]:
+        return (host_from_url(self.api_base),)
+
+    def credentials(self) -> tuple[CredentialSpec, ...]:
+        return (
+            CredentialSpec(
+                self.token_env,
+                required=False,
+                transport="bearer",
+                allowed_hosts=self.allowed_api_hosts(),
+                description="Optional Dropbox access token for shared-link metadata.",
+            ),
+        )
 
     def resolve(self, ctx: ProviderContext) -> ResolveResult:
         parts = urllib.parse.urlsplit(ctx.input_url)
         host = (parts.hostname or "").lower().rstrip(".")
         segments = [urllib.parse.unquote(item) for item in parts.path.split("/") if item]
         lower = [item.lower() for item in segments]
+        kind = ctx.detection.kind
 
-        if self._is_content_host(host):
+        if self._is_content_host(host) or kind == "content":
             result = ctx.probe(ctx.input_url)
             result.notes = [
                 *result.notes,
@@ -62,22 +96,14 @@ class DropboxProvider(Provider):
                 result.message = "Direct Dropbox file link resolved."
             return self._customize_probe(result)
 
-        is_folder = bool(
-            (lower and lower[0] == "sh")
-            or (len(lower) >= 2 and lower[0] == "scl" and lower[1] == "fo")
-        )
-        if is_folder:
+        if kind == "folder":
             return ctx.make_result(
                 state=ResolveState.NEEDS_ACTION,
                 message="Dropbox folder links are not supported for single-file resolving.",
                 hint="Select Open in browser to open the folder and download its files there.",
                 notes=("This app resolves one file at a time.",),
             )
-        is_file = bool(
-            (len(lower) >= 2 and lower[0] == "s")
-            or (len(lower) >= 3 and lower[0] == "scl" and lower[1] == "fi")
-        )
-        if not is_file:
+        if kind != "file":
             return ctx.make_result(
                 state=ResolveState.NEEDS_ACTION,
                 message="This Dropbox link is not a shared file link.",
@@ -91,7 +117,7 @@ class DropboxProvider(Provider):
         clean_pairs = [(key, value) for key, value in query_pairs if key.lower() != "dl"]
         clean_query = urllib.parse.urlencode(clean_pairs)
 
-        token = env_setting(self.token_env)
+        token = ctx.credential(self.token_env)
         meta_name: str | None = None
         meta_size: int | None = None
         notes: list[str] = []

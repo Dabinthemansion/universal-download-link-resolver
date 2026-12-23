@@ -24,14 +24,19 @@ if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import vikingfile_resolver.benchmark_panel as panel_module  # noqa: E402
+import vikingfile_resolver.download_tools.collections_section as tools_collections_module  # noqa: E402
+import vikingfile_resolver.download_tools.health_section as tools_health_module  # noqa: E402
 import vikingfile_resolver.ui as ui_module  # noqa: E402
 from ui_preview import DemoHandler  # noqa: E402
 from vikingfile_resolver.benchmark import CSV_COLUMNS, BenchmarkSession  # noqa: E402
 from vikingfile_resolver.browser_sessions import available_browsers  # noqa: E402
 from vikingfile_resolver.download_managers import HandoffResult  # noqa: E402
+from vikingfile_resolver.duplicates import url_fingerprint  # noqa: E402
 from vikingfile_resolver.models import ContentKind, ResolveResult, ResolveState  # noqa: E402
 from vikingfile_resolver.queue_engine import DownloadQueue  # noqa: E402
+from vikingfile_resolver.queue_models import HistoryEntry  # noqa: E402
 from vikingfile_resolver.queue_store import QueueStore  # noqa: E402
+from vikingfile_resolver.theme import load_prefs  # noqa: E402
 from vikingfile_resolver.ui import App  # noqa: E402
 from tests.test_queue import FakeFactory, FakeManagerInfo, ready_result  # noqa: E402
 
@@ -51,6 +56,7 @@ def main() -> int:
     os.environ["VIKINGFILE_RESOLVER_LOG_DIR"] = str(smoke_root / "logs")
     os.environ["VIKINGFILE_RESOLVER_BENCHMARK_DIR"] = str(smoke_root / "benchmark")
     os.environ["VIKINGFILE_RESOLVER_QUEUE_DIR"] = str(smoke_root / "queue")
+    os.environ["VIKINGFILE_RESOLVER_UI_DIR"] = str(smoke_root / "ui")
     server = ThreadingHTTPServer(("127.0.0.1", 0), DemoHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -68,6 +74,9 @@ def main() -> int:
     original_send = panel_module.send_with_manager
     original_ask_panel = panel_module.messagebox.askyesno
     original_save_dialog = panel_module.filedialog.asksaveasfilename
+    original_tools_save = tools_collections_module.filedialog.asksaveasfilename
+    original_tools_open = tools_collections_module.filedialog.askopenfilename
+    original_tools_ask = tools_health_module.messagebox.askyesno
     try:
         # 0. The Browser list includes Auto and every detected supported browser.
         detected = available_browsers()
@@ -256,8 +265,16 @@ def main() -> int:
         assert app.browser_button.cget("state") == "normal"
         assert app.fdm_button.cget("state") == "disabled"
         assert app._focus_entry_on_return
-        app._on_app_focus_in()
+        app.lift()
+        app.focus_force()
         app.update()
+        app._on_app_focus_in()
+        focus_deadline = time.monotonic() + 3.0
+        while time.monotonic() < focus_deadline:
+            app.update()
+            if app.focus_get() is app.url_entry._entry:
+                break
+            time.sleep(0.02)
         assert app.focus_get() is app.url_entry._entry
         assert app.url_entry._entry.selection_present()
         assert not app._focus_entry_on_return
@@ -494,6 +511,11 @@ def main() -> int:
             assert session.files_deleted and not session.files_kept
             assert panel._graph_series, "live graph has no recorded series"
             assert any(len(item["points"]) > 1 for item in panel._graph_series if isinstance(item.get("points"), list))
+            assert any(
+                isinstance(item.get("progress_points"), list) and len(item["progress_points"]) > 1
+                for item in panel._graph_series
+            ), "live progress samples were not recorded"
+            assert panel.progress_canvas.find_all(), "progress-over-time graph was not drawn"
             saved_settings = panel._store.load_settings()
             assert saved_settings["size_bytes"] == 4 * 1024 * 1024
             assert saved_settings["throttle_bps"] == 2 * 1024 * 1024
@@ -615,14 +637,17 @@ def main() -> int:
         app._show_tab("queue")
         app.update()
         qpanel.poll(force=True)
-        assert qpanel.default_manager_var.get() == "aria2c"
-        assert len(qpanel.default_manager_menu.cget("values")) == 5
+        assert qpanel.default_manager_var.get() == "Auto (recommended)"
+        assert len(qpanel.default_manager_menu.cget("values")) == 6
+        assert "Auto (recommended)" in qpanel.default_manager_menu.cget("values")
         assert "Internet Download Manager (untested)" in qpanel.default_manager_menu.cget("values")
+        assert qpanel.routing_pref_var.get() == "Balanced"
+        assert "Auto routing" in qpanel.routing_hint.cget("text")
         assert "Program paths come from the Benchmark tab." in qpanel.managers_status.cget("text")
         assert "No downloads in the queue yet" in qpanel.empty_label.cget("text")
         assert qpanel._visible and app._active_tab == "queue"
         assert qpanel.theme_button.cget("text") == "Dark theme"
-        print("PASS Queue tab opens with add controls, five managers, theme toggle and empty state")
+        print("PASS Queue tab opens with add controls, six manager choices including auto routing, theme toggle and empty state")
 
         # Add multiple links. The first stays active; the second waits because of the limit.
         qfactory.block_urls.update({"https://cdn.test/queue-1.bin", "https://cdn.test/queue-2.bin"})
@@ -790,6 +815,38 @@ def main() -> int:
         assert completed_after == completed_before, (completed_before, completed_after)
         qpanel.poll(force=True)
         app.update()
+
+        # Analytics combines live state, benchmark history and real queue history.
+        app._show_tab("analytics")
+        app.update()
+        apanel = app.analytics_panel
+        apanel.on_show()
+        app.update()
+        history_before_clear = qengine.snapshot().history
+        assert history_before_clear and all(
+            entry.duration_seconds is not None
+            for entry in history_before_clear
+            if entry.status == "Completed"
+        )
+        assert "No active queue downloads" in apanel._queue_live[0].cget("text")
+        assert "benchmark session" in apanel._bench_summary.cget("text")
+        assert len(apanel._bench_frame.winfo_children()) > 0
+        assert len(apanel._provider_frame.winfo_children()) > 0
+        assert len(apanel._real_manager_frame.winfo_children()) > 0
+        assert len(apanel._session_frame.winfo_children()) > 0
+        app.set_theme("dark")
+        app.update()
+        apanel = app.analytics_panel
+        assert "benchmark session" in apanel._bench_summary.cget("text")
+        assert len(apanel._provider_frame.winfo_children()) > 0
+        app.set_theme("light")
+        app.update()
+        app._show_tab("queue")
+        app.update()
+        qpanel.poll(force=True)
+        app.update()
+        print("PASS Analytics tab shows benchmark history, real provider/manager history and live queue state")
+
         qpanel._on_clear_notifications()
         app.update()
         assert qengine.snapshot().notifications == []
@@ -804,6 +861,456 @@ def main() -> int:
         assert qengine.snapshot().items == []
         assert "No downloads in the queue yet" in qpanel.empty_label.cget("text")
         print("PASS queue notification preferences, clear notifications/history and clear completed")
+
+        # Auto routing applies from the Queue add card and saves its reason.
+        qpanel.default_manager_var.set("Auto (recommended)")
+        qpanel._on_default_manager_changed("Auto (recommended)")
+        qpanel.routing_pref_var.set("Prefer resume support")
+        qpanel._on_settings_changed()
+        app.update()
+        assert qpanel.engine.settings.default_manager == "auto"
+        assert qpanel.engine.settings.routing_preference == "resume"
+        qpanel.add_box.insert("1.0", "https://host.test/share/auto\n")
+        qpanel._on_add_links()
+        app.update()
+        auto_items = qengine.snapshot().items
+        assert len(auto_items) == 1
+        auto_item = auto_items[0]
+        assert "auto routing:" in qpanel.add_status.cget("text")
+        assert auto_item.manager_id in {"aria2", "motrix"}
+        assert any(note.startswith("Auto routing selected") for note in auto_item.notes)
+        qengine.remove_item(auto_item.id)
+        qpanel.poll(force=True)
+        app.update()
+        print("PASS Queue auto routing recommends a ready manager and saves its reason")
+
+        # Batch Link Inspector: local validation, grouping, duplicates and add selected.
+        app._show_tab("batch", focus_entry=False)
+        app.update()
+        bpanel = app.batch_inspector_panel
+        assert app._active_tab == "batch"
+        bpanel.online_var.set(False)
+        bpanel._on_online_toggle()
+        bpanel.links_box.insert(
+            "1.0",
+            "https://host.test/share/batch-one\n"
+            "https://host.test/share/batch-one#again\n"
+            "https://pixeldrain.com/u/demo\n"
+            "ftp://bad.test/file\n",
+        )
+        bpanel._on_inspect()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            app.update()
+            bpanel.poll()
+            if bpanel._report is not None and not bpanel._running:
+                break
+            time.sleep(0.02)
+        assert bpanel._report is not None
+        batch_report = bpanel._report
+        assert batch_report.total == 4, batch_report.total
+        assert batch_report.addable_count == 2, batch_report.addable_count
+        assert batch_report.duplicate_count == 1, batch_report.duplicate_count
+        assert batch_report.unsupported_count == 1, batch_report.unsupported_count
+        assert [group.provider_name for group in batch_report.groups] == [
+            "Pixeldrain",
+            "Other sites",
+            "Unsupported links",
+        ]
+        assert bpanel.progress_bar.get() == 1.0
+        assert "Inspection complete" in bpanel.progress_label.cget("text")
+        assert "Selected 2 of 2" in bpanel.selection_label.cget("text")
+        assert bpanel.add_button.cget("state") == "normal"
+        assert bpanel._selected == {1, 3}
+        bpanel._on_add_selected()
+        app.update()
+        batch_urls = {"https://host.test/share/batch-one", "https://pixeldrain.com/u/demo"}
+        batch_items = [item for item in qengine.snapshot().items if item.original_url in batch_urls]
+        assert len(batch_items) == 2, len(batch_items)
+        assert "Added 2 link(s)" in bpanel.queue_status_label.cget("text")
+        assert bpanel._added == {1, 3}
+        for item in batch_items:
+            qengine.remove_item(item.id)
+        qpanel.poll(force=True)
+        app.update()
+        app.set_theme("dark")
+        app.update()
+        bpanel = app.batch_inspector_panel
+        assert bpanel._report is not None and bpanel._report.total == 4
+        assert "batch-one" in bpanel.links_box.get("1.0", "end-1c")
+        assert len(bpanel.groups_frame.winfo_children()) == 3
+        bpanel.links_box.delete("1.0", "end")
+        bpanel._on_text_changed()
+        bpanel._on_inspect()
+        app.update()
+        assert bpanel._report is None and not bpanel._running
+        assert bpanel.add_button.cget("state") == "disabled"
+        assert "Paste at least one link" in bpanel.progress_label.cget("text")
+        assert "No links inspected yet" in bpanel.summary_label.cget("text")
+        app.set_theme("light")
+        app.update()
+        print("PASS Batch Link Inspector validates, groups, finds duplicates and adds selected links")
+
+        # Download Tools: duplicates, hashes, speed limits, collections and host health.
+        assert len(app.NAV_ITEMS) == 11, len(app.NAV_ITEMS)
+        assert any(key == "tools" for key, _label, _group in app.NAV_ITEMS)
+        app._show_tab("tools", focus_entry=False)
+        app.update()
+        tpanel = app.download_tools_panel
+        assert app._active_tab == "tools"
+        old_entry = HistoryEntry(
+            id="smoke-old",
+            item_id="smoke-old",
+            name="old",
+            filename="old.bin",
+            provider="TestHost",
+            host="host.test",
+            manager_id="aria2",
+            size_bytes=123,
+            status="Completed",
+            finished_at=time.time(),
+            url_hash=url_fingerprint("https://host.test/share/old"),
+            sha256="a" * 64,
+        )
+        with qengine._lock:
+            qengine.history.insert(0, old_entry)
+            qengine._save_state_locked()
+        tpanel.dup_box.insert(
+            "1.0",
+            "https://host.test/share/old\nhttps://host.test/share/old#again\n",
+        )
+        tpanel._on_check_duplicates()
+        app.update()
+        assert tpanel._dup_report is not None
+        assert tpanel._dup_report.checked == 2
+        assert tpanel._dup_report.duplicate_count == 2, tpanel._dup_report.duplicate_count
+        assert "2 duplicate(s) would be skipped" in tpanel.dup_status.cget("text")
+        assert len(tpanel.dup_frame.winfo_children()) == 2
+        tpanel._refresh_previous_downloads(force=True)
+        app.update()
+        history_texts = []
+        stack = list(tpanel.history_frame.winfo_children())
+        while stack:
+            widget = stack.pop()
+            try:
+                text = widget.cget("text")
+                if text:
+                    history_texts.append(str(text))
+            except Exception:
+                pass
+            stack.extend(widget.winfo_children())
+        assert any("a" * 64 in text for text in history_texts), history_texts
+        assert any("SHA-256 SAVED" in text for text in history_texts), history_texts
+        tpanel._on_clear_duplicates()
+        app.update()
+        assert tpanel._dup_report is None
+
+        # Queue add and the Batch Inspector callback skip an already-downloaded URL.
+        qpanel.default_manager_var.set("aria2c")
+        qpanel.add_box.insert("1.0", "https://host.test/share/old\n")
+        qpanel._on_add_links()
+        app.update()
+        assert "1 duplicate(s) skipped" in qpanel.add_status.cget("text")
+        assert not any(
+            item.original_url == "https://host.test/share/old"
+            for item in qengine.snapshot().items
+        )
+        qpanel.add_box.delete("1.0", "end")
+        added_urls, batch_message = app._add_batch_links(
+            ["https://host.test/share/old", "https://host.test/share/batch-new"]
+        )
+        app.update()
+        assert added_urls == ["https://host.test/share/batch-new"], added_urls
+        assert "1 duplicate(s) skipped" in batch_message
+        for item in qengine.snapshot().items:
+            if item.original_url == "https://host.test/share/batch-new":
+                qengine.remove_item(item.id)
+        qpanel.poll(force=True)
+        app.update()
+
+        tpanel._global_limit_var.set("1024")
+        tpanel._speed_vars["aria2"].set("512")
+        tpanel._on_apply_speed()
+        app.update()
+        assert qengine.settings.global_speed_limit_kib == 1024
+        assert qengine.settings.manager_speed_limits_kib.get("aria2") == 512
+        assert "Limits saved" in tpanel.speed_status.cget("text")
+        tpanel._global_limit_var.set("abc")
+        tpanel._on_apply_speed()
+        app.update()
+        assert "whole number" in tpanel.speed_status.cget("text")
+        assert qengine.settings.global_speed_limit_kib == 1024
+        tpanel._on_unlimited_speed()
+        app.update()
+        assert qengine.settings.global_speed_limit_kib == 0
+        assert qengine.settings.manager_speed_limits_kib.get("aria2", 0) == 0
+
+        tpanel._collection_name_var.set("Smoke Set")
+        tpanel.collection_box.insert(
+            "1.0",
+            "https://host.test/share/coll-one\nhttps://host.test/share/coll-two\n",
+        )
+        tpanel._on_create_collection()
+        app.update()
+        store = tpanel._collection_store()
+        assert len(store.collections) == 1, len(store.collections)
+        assert store.collections[0].name == "Smoke Set"
+        assert "Saved" in tpanel.collections_status.cget("text")
+        collection_id = store.collections[0].id
+        tpanel._on_restore_collection(collection_id)
+        app.update()
+        restored = [
+            item
+            for item in qengine.snapshot().items
+            if item.original_url in {
+                "https://host.test/share/coll-one",
+                "https://host.test/share/coll-two",
+            }
+        ]
+        assert len(restored) == 2, len(restored)
+        assert "Queued 2 of 2" in tpanel.collections_status.cget("text")
+        # Wait until the restored links are no longer just legacy state, then restore again.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            app.update()
+            view = qengine.snapshot()
+            if all(i.status in {"Completed", "Failed"} for i in view.items) and view.active_count == 0:
+                break
+            time.sleep(0.02)
+        tpanel._on_restore_collection(collection_id)
+        app.update()
+        assert "duplicate(s) skipped" in tpanel.collections_status.cget("text")
+        restored_urls = {
+            "https://host.test/share/coll-one",
+            "https://host.test/share/coll-two",
+        }
+        for item in qengine.snapshot().items:
+            if item.original_url in restored_urls:
+                qengine.remove_item(item.id)
+        qpanel.poll(force=True)
+        app.update()
+
+        export_path = smoke_root / "smoke-collection.json"
+        tools_collections_module.filedialog.asksaveasfilename = lambda *args, **kwargs: str(export_path)
+        tpanel._on_export_collection(collection_id)
+        app.update()
+        assert export_path.is_file()
+        assert "Exported" in tpanel.collections_status.cget("text")
+        assert store.delete(collection_id)
+        tpanel._refresh_collections(force=True)
+        tools_collections_module.filedialog.askopenfilename = lambda *args, **kwargs: str(export_path)
+        tpanel._on_import_collections()
+        app.update()
+        assert len(store.collections) == 1
+        assert store.collections[0].name == "Smoke Set"
+        assert "Imported 1 collection" in tpanel.collections_status.cget("text")
+        imported_id = store.collections[0].id
+        tools_health_module.messagebox.askyesno = lambda *args, **kwargs: True
+        tpanel._on_delete_collection(imported_id)
+        app.update()
+        assert store.collections == []
+        assert "Deleted" in tpanel.collections_status.cget("text")
+
+        health = qengine.host_health_report()
+        assert health.hosts, "queue resolutions should record host health"
+        tpanel._refresh_health(force=True)
+        app.update()
+        assert len(tpanel.health_frame.winfo_children()) > 0
+        assert "host(s)" in tpanel.health_summary.cget("text")
+        tpanel._on_clear_health()
+        app.update()
+        assert qengine.host_health_report().hosts == ()
+        assert "cleared" in tpanel.health_status.cget("text")
+
+        tpanel.dup_box.insert("1.0", "https://host.test/share/theme-kept")
+        tpanel._remember_dup_text()
+        tpanel._global_limit_var.set("256")
+        tpanel._on_apply_speed()
+        app.set_theme("dark")
+        app.update()
+        tpanel = app.download_tools_panel
+        assert "theme-kept" in tpanel.dup_box.get("1.0", "end-1c")
+        assert qengine.settings.global_speed_limit_kib == 256
+        tpanel._on_unlimited_speed()
+        app.set_theme("light")
+        app.update()
+        tpanel = app.download_tools_panel
+        print("PASS Download Tools checks duplicates, hashes, speed limits, collections and host health")
+
+        # Clipboard monitoring is off by default, optional, and never downloads by itself.
+        app._show_tab("settings", focus_entry=False)
+        app.update()
+        sp = app.settings_panel
+        assert app._clipboard_enabled is False
+        assert sp.clipboard_var.get() is False
+        assert "off" in sp.clipboard_status.cget("text").lower()
+        assert app.clipboard_notice.winfo_manager() == ""
+        # Enabling uses the already-copied link as a silent baseline.
+        baseline_url = "https://pixeldrain.com/u/Baseline123"
+        app.clipboard_clear()
+        app.clipboard_append(baseline_url)
+        app.update()
+        sp.clipboard_var.set(True)
+        sp._on_clipboard_toggle()
+        app.update()
+        assert app._clipboard_enabled is True
+        assert load_prefs().clipboard_monitor is True
+        assert "on" in sp.clipboard_status.cget("text").lower()
+        app._poll_clipboard()
+        app.update()
+        assert app.clipboard_notice.winfo_manager() == ""
+        assert app._clipboard_pending is None
+        # Unrelated clipboard text is ignored, shows nothing and is kept only as a digest.
+        app.clipboard_clear()
+        app.clipboard_append("grocery list: milk, eggs")
+        app.update()
+        app._poll_clipboard()
+        app.update()
+        assert app.clipboard_notice.winfo_manager() == ""
+        assert app._clipboard_pending is None
+        assert len(app._clipboard_last_digest or "") == 64
+        assert "grocery" not in (app._clipboard_last_digest or "")
+        assert not hasattr(app, "_clipboard_last_text")
+        # A copied supported link shows a notice with the URL query redacted.
+        copied_url = "https://pixeldrain.com/u/CopiedLink123?token=CLIP_SECRET"
+        app.clipboard_clear()
+        app.clipboard_append(copied_url)
+        app.update()
+        app._poll_clipboard()
+        app.update()
+        assert app._clipboard_pending is not None
+        assert app._clipboard_pending.url == copied_url
+        assert app._clipboard_pending.provider_id == "pixeldrain"
+        assert app.clipboard_notice.winfo_manager() == "grid"
+        assert "Link copied to clipboard" in app.clipboard_notice_title.cget("text")
+        notice_text = " ".join(
+            str(label.cget("text"))
+            for label in (
+                app.clipboard_notice_title,
+                app.clipboard_notice_link,
+                app.clipboard_notice_hint,
+            )
+        )
+        assert "Pixeldrain" in notice_text
+        assert "pixeldrain.com/u/CopiedLink123" in notice_text
+        assert "CLIP_SECRET" not in notice_text
+        assert "without your click" in notice_text
+        items_before = tuple(qengine.snapshot().items)
+        history_before = tuple(qengine.snapshot().history)
+        assert not app._resolving
+        # Ignore dismisses the notice and suppresses the unchanged clipboard text.
+        app._ignore_clipboard_link()
+        app.update()
+        assert app.clipboard_notice.winfo_manager() == ""
+        assert app._clipboard_pending is None
+        app._poll_clipboard()
+        app.update()
+        assert app.clipboard_notice.winfo_manager() == ""
+        # An unreadable clipboard snapshot keeps the Ignore choice.
+        app._check_clipboard_text(None)
+        app.update()
+        app._poll_clipboard()
+        app.update()
+        assert app.clipboard_notice.winfo_manager() == ""
+        assert app._clipboard_pending is None
+        # Copying a direct file link shows a new notice. Resolve only fills the
+        # resolver and starts a resolve; it queues and downloads nothing.
+        local_url = (
+            f"http://127.0.0.1:{server.server_address[1]}"
+            "/downloads/VikingQuest%20Setup.exe?token=CLIP_SECRET"
+        )
+        app.clipboard_clear()
+        app.clipboard_append(local_url)
+        app.update()
+        app._poll_clipboard()
+        app.update()
+        assert app._clipboard_pending is not None
+        assert app.clipboard_notice.winfo_manager() == "grid"
+        assert app._clipboard_pending.provider_id == "direct"
+        assert app._active_tab == "settings"
+        assert not app._resolving
+        app._resolve_clipboard_link()
+        app.update()
+        assert app._active_tab == "resolver"
+        assert app.clipboard_notice.winfo_manager() == ""
+        assert app.url_var.get() == local_url
+        pump_until_done(app)
+        app.update()
+        assert app._result is not None and app._result.state is ResolveState.READY
+        snapshot = qengine.snapshot()
+        assert tuple(snapshot.items) == items_before
+        assert tuple(snapshot.history) == history_before
+        # A self-copied URL closes a notice for another link and does not notify.
+        app.clipboard_clear()
+        app.clipboard_append("https://pixeldrain.com/u/OtherCopy456")
+        app.update()
+        app._poll_clipboard()
+        app.update()
+        assert app.clipboard_notice.winfo_manager() == "grid"
+        app._copy_url()
+        app.update()
+        app._poll_clipboard()
+        app.update()
+        assert app.clipboard_notice.winfo_manager() == ""
+        assert app._clipboard_pending is None
+        # The master switch stops polling and clears in-memory clipboard state.
+        app._show_tab("settings", focus_entry=False)
+        app.update()
+        sp = app.settings_panel
+        sp.clipboard_var.set(False)
+        sp._on_clipboard_toggle()
+        app.update()
+        assert app._clipboard_enabled is False
+        assert app._clipboard_poll_job is None
+        assert app._clipboard_pending is None
+        assert app._clipboard_last_digest is None
+        assert load_prefs().clipboard_monitor is False
+        assert "off" in sp.clipboard_status.cget("text").lower()
+        prefs_text = (smoke_root / "ui" / "preferences.json").read_text(encoding="utf-8")
+        assert "CLIP_SECRET" not in prefs_text and "pixeldrain" not in prefs_text
+        app.clipboard_clear()
+        app.clipboard_append("https://pixeldrain.com/u/AfterDisable1")
+        app.update()
+        app._check_clipboard_text(app.clipboard_get())
+        app.update()
+        assert app.clipboard_notice.winfo_manager() == ""
+        assert app._clipboard_pending is None
+
+        # Lazy theme refresh recolours Overview's static chrome, active or hidden.
+        from vikingfile_resolver.theme import palette_for
+
+        app._show_tab("overview", focus_entry=False)
+        app.update()
+        original_theme = app._theme
+        app.toggle_theme()
+        app.update()
+        expected = palette_for(app._theme, app._accent)
+        assert expected["text"].upper() != palette_for(original_theme, app._accent)["text"].upper()
+        assert (
+            app.overview_panel.speed_value.cget("text_color").upper()
+            == expected["text"].upper()
+        )
+        assert (
+            app.overview_panel.footer.cget("text_color").upper()
+            == expected["text_dim"].upper()
+        )
+        app._show_tab("settings", focus_entry=False)
+        app.update()
+        app.toggle_theme()
+        app.update()
+        app._show_tab("overview", focus_entry=False)
+        app.update()
+        expected = palette_for(app._theme, app._accent)
+        assert (
+            app.overview_panel.speed_value.cget("text_color").upper()
+            == expected["text"].upper()
+        )
+        assert (
+            app.overview_panel.footer.cget("text_color").upper()
+            == expected["text_dim"].upper()
+        )
+        assert app._theme == original_theme
+        print("PASS Clipboard monitoring detects copied links, ignores unrelated text, never auto-downloads and turns off")
 
         # Window close must cancel and wait for the benchmark worker cleanup.
         worker_done = threading.Event()
@@ -831,6 +1338,9 @@ def main() -> int:
         panel_module.send_with_manager = original_send
         panel_module.messagebox.askyesno = original_ask_panel
         panel_module.filedialog.asksaveasfilename = original_save_dialog
+        tools_collections_module.filedialog.asksaveasfilename = original_tools_save
+        tools_collections_module.filedialog.askopenfilename = original_tools_open
+        tools_health_module.messagebox.askyesno = original_tools_ask
         try:
             if old_clipboard is not None:
                 app.clipboard_clear()

@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from vikingfile_resolver.benchmark_server import BenchmarkServer, generate_test_file
-from vikingfile_resolver.download_managers import ManagerError
+from vikingfile_resolver.download_managers import ManagerError, get_manager
 from vikingfile_resolver.download_managers.aria2 import find_aria2_executable
 from vikingfile_resolver.models import ContentKind, ResolveResult, ResolveState, ResolverError
 from vikingfile_resolver.queue_drivers import create_queue_driver
@@ -228,6 +228,7 @@ class FakeFactory:
         env: object,
         existing_task_id: str = "",
         use_registry: bool = True,
+        max_download_limit_kib: int = 0,
     ) -> FakeDriver:
         self.kwargs_seen.append(
             {
@@ -240,6 +241,7 @@ class FakeFactory:
                 "connections": connections,
                 "env": env,
                 "existing_task_id": existing_task_id,
+                "max_download_limit_kib": max_download_limit_kib,
             }
         )
         self.connections_seen.append(connections)
@@ -270,6 +272,9 @@ class FakeFactory:
 
 class FakeManagerInfo:
     def __init__(self, manager_id: str, *, missing: bool = False):
+        manager = get_manager(manager_id)
+        self.name = manager.name
+        self.capabilities = manager.capabilities
         if missing:
             self.ready = False
             self.executable = None
@@ -374,6 +379,8 @@ class QueueModelsAndStoreTests(QueueTestCase):
         self.assertEqual(defaults.mode, "parallel")
         self.assertEqual(defaults.max_simultaneous, 2)
         self.assertEqual(defaults.connections_per_download, 4)
+        self.assertEqual(defaults.default_manager, "auto")
+        self.assertEqual(defaults.routing_preference, "balanced")
         self.assertTrue(defaults.auto_retry)
         self.assertTrue(defaults.notify_completed)
         saved = store.save_settings(
@@ -389,6 +396,7 @@ class QueueModelsAndStoreTests(QueueTestCase):
                 "theme": "dark",
                 "notify_started": False,
                 "default_manager": "motrix",
+                "routing_preference": "resume",
             }
         )
         self.assertEqual(saved.download_dir, str(self.downloads))
@@ -402,13 +410,21 @@ class QueueModelsAndStoreTests(QueueTestCase):
         self.assertEqual(saved.theme, "dark")
         self.assertFalse(saved.notify_started)
         self.assertEqual(saved.default_manager, "motrix")
+        self.assertEqual(saved.routing_preference, "resume")
         reloaded = store.load_settings()
         self.assertEqual(reloaded, saved)
         # Bad values are sanitized instead of trusted.
-        bad = store.save_settings({"max_simultaneous": 99, "mode": "weird", "default_manager": "bad", "theme": "neon"})
+        bad = store.save_settings({
+            "max_simultaneous": 99,
+            "mode": "weird",
+            "default_manager": "bad",
+            "routing_preference": "bad",
+            "theme": "neon",
+        })
         self.assertEqual(bad.max_simultaneous, 2)
         self.assertEqual(bad.mode, "parallel")
-        self.assertEqual(bad.default_manager, "aria2")
+        self.assertEqual(bad.default_manager, "auto")
+        self.assertEqual(bad.routing_preference, "balanced")
         self.assertEqual(bad.theme, "light")
         # Corrupt JSON is ignored safely.
         store.settings_path.write_text("{not json", encoding="utf-8")
@@ -627,7 +643,7 @@ class QueueEngineTests(QueueTestCase):
 
     def test_pause_resume_cancel_remove_and_clear_completed(self) -> None:
         factory = FakeFactory()
-        result = ready_result(final_url="https://cdn.test/pause.bin", filename="pause.bin", size=2000)
+        result = ready_result(input_url="https://host.test/share/pause", final_url="https://cdn.test/pause.bin", filename="pause.bin", size=2000)
         factory.sizes[result.final_url] = 2000
         engine, _ = self._engine(lambda url, n: result, factory, settings=self._settings(max_simultaneous=1, max_per_host=1))
         item = engine.add_resolved(result, manager_id="aria2")
@@ -654,7 +670,7 @@ class QueueEngineTests(QueueTestCase):
 
         # Cancel an active aria2 download: partial file is cleaned.
         factory.block_urls.add("https://cdn.test/cancel.bin")
-        cancel_result = ready_result(final_url="https://cdn.test/cancel.bin", filename="cancel.bin", size=1000)
+        cancel_result = ready_result(input_url="https://host.test/share/cancel", final_url="https://cdn.test/cancel.bin", filename="cancel.bin", size=1000)
         factory.sizes[cancel_result.final_url] = 1000
         cancel_item = engine.add_resolved(cancel_result, manager_id="aria2")
         self._wait_item(engine, cancel_item.id, "Downloading")
@@ -664,7 +680,7 @@ class QueueEngineTests(QueueTestCase):
         self.assertTrue(any(n.kind == "failed" for n in engine.snapshot().notifications) is False)
 
         # Remove a waiting item, and clear completed items without deleting files.
-        waiting_result = ready_result(final_url="https://cdn.test/wait.bin", filename="wait.bin", size=100)
+        waiting_result = ready_result(input_url="https://host.test/share/wait", final_url="https://cdn.test/wait.bin", filename="wait.bin", size=100)
         factory.sizes[waiting_result.final_url] = 100
         waiting = engine.add_resolved(waiting_result, manager_id="aria2")
         engine.remove_item(waiting.id)
@@ -675,7 +691,7 @@ class QueueEngineTests(QueueTestCase):
         self.assertEqual(len(engine.snapshot().history), 2)
 
         # FDM is untracked: it launches but never completes automatically, and pause is refused.
-        fdm_result = ready_result(final_url="https://cdn.test/fdm.bin", filename="fdm.bin", size=100)
+        fdm_result = ready_result(input_url="https://host.test/share/fdm", final_url="https://cdn.test/fdm.bin", filename="fdm.bin", size=100)
         engine.update_settings({"max_simultaneous": 2, "max_per_host": 2})
         fdm = engine.add_resolved(fdm_result, manager_id="fdm")
         self._wait_item(engine, fdm.id, "Downloading")
@@ -749,7 +765,7 @@ class QueueEngineTests(QueueTestCase):
 
     def test_retry_temporary_bounded_and_disabled(self) -> None:
         factory = FakeFactory()
-        result = ready_result(final_url="https://cdn.test/retry.bin", filename="retry.bin", size=100)
+        result = ready_result(input_url="https://host.test/share/retry", final_url="https://cdn.test/retry.bin", filename="retry.bin", size=100)
         factory.sizes[result.final_url] = 100
         factory.failures[result.final_url] = [
             "aria2c exited with code 6. network problem",
@@ -771,7 +787,7 @@ class QueueEngineTests(QueueTestCase):
 
         # Always failing download stops after retry_limit retries.
         fail_url = "https://cdn.test/fail.bin"
-        fail_result = ready_result(final_url=fail_url, filename="fail.bin", size=100)
+        fail_result = ready_result(input_url="https://host.test/share/fail", final_url=fail_url, filename="fail.bin", size=100)
         factory.sizes[fail_url] = 100
         factory.fail_always[fail_url] = "aria2c exited with code 7. network connection closed"
         engine.update_settings({"retry_limit": 2})
@@ -792,7 +808,7 @@ class QueueEngineTests(QueueTestCase):
 
         # Automatic retry disabled: temporary failure becomes Failed at once.
         off_url = "https://cdn.test/off.bin"
-        off_result = ready_result(final_url=off_url, filename="off.bin", size=90)
+        off_result = ready_result(input_url="https://host.test/share/off", final_url=off_url, filename="off.bin", size=90)
         factory.sizes[off_url] = 90
         factory.fail_always[off_url] = "timed out while connecting"
         engine.update_settings({"auto_retry": False})
@@ -800,6 +816,90 @@ class QueueEngineTests(QueueTestCase):
         off_failed = self._wait_item(engine, off_item.id, "Failed")
         self.assertEqual(off_failed.attempts, 1)
         self.assertIn("Automatic retry is off", off_failed.error)
+
+    def test_attempt_history_resets_on_restart_and_retry(self) -> None:
+        factory = FakeFactory()
+        url = "https://cdn.test/attempt.bin"
+        result = ready_result(input_url="https://host.test/share/attempt", final_url=url, filename="attempt.bin", size=400)
+        factory.sizes[url] = 400
+        engine, _ = self._engine(
+            lambda _url, _n: result,
+            factory,
+            settings=self._settings(
+                max_simultaneous=1,
+                max_per_host=1,
+                auto_retry=False,
+                retry_limit=0,
+            ),
+        )
+        item = engine.add_resolved(result, manager_id="aria2")
+        engine.start()
+        self._wait_item(engine, item.id, "Completed")
+        first = engine.snapshot().history[0]
+        self.assertEqual(first.status, "Completed")
+        self.assertIsNotNone(first.started_at)
+        self.assertGreater(first.duration_seconds or 0.0, 0.0)
+        self.assertGreater(first.average_speed_mib_s or 0.0, 0.0)
+
+        # A restart starts a new measurement and does not carry the old peak.
+        with engine._lock:
+            _, current = engine._find_locked(item.id)
+            assert current is not None
+            current.peak_speed_mib_s = 77.0
+        time.sleep(0.08)
+        self.assertIsNone(engine.restart_item(item.id))
+        self._wait_item(engine, item.id, "Completed")
+        restarted = engine.snapshot().history[0]
+        self.assertNotEqual(restarted.id, first.id)
+        self.assertGreaterEqual(restarted.started_at or 0.0, first.finished_at or 0.0)
+        self.assertGreater(restarted.duration_seconds or 0.0, 0.0)
+        self.assertLess(restarted.peak_speed_mib_s or 0.0, 77.0)
+
+        # Manual retry after a failure also starts a fresh attempt measurement.
+        retry_url = "https://cdn.test/attempt-retry.bin"
+        retry_result = ready_result(input_url="https://host.test/share/attempt-retry", final_url=retry_url, filename="attempt-retry.bin", size=400)
+        factory.sizes[retry_url] = 400
+        factory.failures[retry_url] = ["Something odd happened"]
+        retry_item = engine.add_resolved(retry_result, manager_id="aria2")
+        engine.start()
+        self._wait_item(engine, retry_item.id, "Failed")
+        failed_entry = engine.snapshot().history[0]
+        with engine._lock:
+            _, current = engine._find_locked(retry_item.id)
+            assert current is not None
+            current.peak_speed_mib_s = 88.0
+        time.sleep(0.08)
+        self.assertIsNone(engine.retry_item(retry_item.id))
+        self._wait_item(engine, retry_item.id, "Completed")
+        retried = engine.snapshot().history[0]
+        self.assertEqual(retried.status, "Completed")
+        self.assertGreaterEqual(retried.started_at or 0.0, failed_entry.finished_at or 0.0)
+        self.assertGreater(retried.duration_seconds or 0.0, 0.0)
+        self.assertGreater(retried.average_speed_mib_s or 0.0, 0.0)
+        self.assertLess(retried.peak_speed_mib_s or 0.0, 88.0)
+
+        # Changing the manager of a failed item starts a new measured attempt.
+        change_url = "https://cdn.test/attempt-change.bin"
+        change_result = ready_result(input_url="https://host.test/share/attempt-change", final_url=change_url, filename="attempt-change.bin", size=400)
+        factory.sizes[change_url] = 400
+        factory.failures[change_url] = ["Something odd happened"]
+        change_item = engine.add_resolved(change_result, manager_id="aria2")
+        engine.start()
+        self._wait_item(engine, change_item.id, "Failed")
+        change_failed = engine.snapshot().history[0]
+        with engine._lock:
+            _, current = engine._find_locked(change_item.id)
+            assert current is not None
+            current.peak_speed_mib_s = 66.0
+        time.sleep(0.08)
+        self.assertIsNone(engine.set_manager(change_item.id, "idm"))
+        self._wait_item(engine, change_item.id, "Completed", timeout=8)
+        changed = engine.snapshot().history[0]
+        self.assertEqual(changed.manager_id, "idm")
+        self.assertEqual(changed.status, "Completed")
+        self.assertGreaterEqual(changed.started_at or 0.0, change_failed.finished_at or 0.0)
+        self.assertGreater(changed.duration_seconds or 0.0, 0.0)
+        self.assertLess(changed.peak_speed_mib_s or 0.0, 66.0)
 
     def test_expired_link_re_resolves_and_recovers(self) -> None:
         factory = FakeFactory()
@@ -904,7 +1004,7 @@ class QueueEngineTests(QueueTestCase):
     def test_missing_manager_is_permanent_and_manual(self) -> None:
         factory = FakeFactory()
         factory.manager_missing.add("motrix")
-        result = ready_result(final_url="https://cdn.test/missing.bin", filename="missing.bin", size=100)
+        result = ready_result(input_url="https://host.test/share/missing", final_url="https://cdn.test/missing.bin", filename="missing.bin", size=100)
         engine, _ = self._engine(lambda url, n: result, factory, settings=self._settings(auto_retry=True, retry_limit=2, retry_interval_seconds=0.05))
         item = engine.add_resolved(result, manager_id="motrix")
         engine.start()
@@ -916,7 +1016,7 @@ class QueueEngineTests(QueueTestCase):
         self.assertEqual(failed.attempts, 1)
         # A manager that fails at launch is also permanent and manual.
         factory.raise_missing = True
-        result2 = ready_result(final_url="https://cdn.test/missing2.bin", filename="missing2.bin", size=100)
+        result2 = ready_result(input_url="https://host.test/share/missing2", final_url="https://cdn.test/missing2.bin", filename="missing2.bin", size=100)
         second = engine.add_resolved(result2, manager_id="aria2")
         failed2 = self._wait_item(engine, second.id, "Failed")
         self.assertEqual(failed2.error_kind, "manager")
@@ -1064,8 +1164,8 @@ class QueueEngineTests(QueueTestCase):
         factory = FakeFactory()
         idm_url = "https://cdn.test/idm.bin"
         pre_url = "https://cdn.test/pre.bin"
-        idm_result = ready_result(final_url=idm_url, filename="idm.bin", size=400)
-        pre_result = ready_result(final_url=pre_url, filename="pre.bin", size=1000)
+        idm_result = ready_result(input_url="https://host.test/share/idm", final_url=idm_url, filename="idm.bin", size=400)
+        pre_result = ready_result(input_url="https://host.test/share/pre", final_url=pre_url, filename="pre.bin", size=1000)
         factory.sizes[idm_url] = 400
         factory.sizes[pre_url] = 1000
         factory.preallocate_urls.add(pre_url)
@@ -1187,18 +1287,27 @@ class QueueEngineTests(QueueTestCase):
         self._wait_item(engine, fdm.id, "Downloading")
         self.assertIn("not tracked", engine.get_item(fdm.id).status_detail.lower())
         self.assertNotIn("queue_completed", [n.kind for n in engine.snapshot().notifications])
+        # A file at the planned path is unverified for an untracked handoff and is not hashed.
+        assert (done_path := engine.get_item(fdm.id).output_path)
+        Path(done_path).write_bytes(b"planned path bytes")
         self.assertIsNone(engine.mark_completed(fdm.id))
         done = engine.get_item(fdm.id)
         self.assertEqual(done.status, "Completed")
         self.assertEqual(done.status_detail, "Marked completed by user.")
         self.assertEqual(engine.snapshot().history[0].status, "Completed")
+        self.assertEqual(engine.snapshot().history[0].sha256, "")
         kinds = [n.kind for n in engine.snapshot().notifications]
         self.assertIn("completed", kinds)
         self.assertIn("queue_completed", kinds)
 
         # Tracked downloads must finish through their manager and file checks.
         tracked_url = "https://cdn.test/tracked.bin"
-        tracked_result = ready_result(final_url=tracked_url, filename="tracked.bin", size=100)
+        tracked_result = ready_result(
+            input_url="https://host.test/share/tracked",
+            final_url=tracked_url,
+            filename="tracked.bin",
+            size=100,
+        )
         factory.sizes[tracked_url] = 100
         factory.block_urls.add(tracked_url)
         engine.update_settings({"max_simultaneous": 2, "max_per_host": 2})
@@ -1312,8 +1421,8 @@ class QueueEngineTests(QueueTestCase):
         factory = FakeFactory()
         first_url = "https://cdn.test/idm-one.bin"
         second_url = "https://cdn.test/idm-two.bin"
-        first_result = ready_result(final_url=first_url, filename="shared.bin", size=300)
-        second_result = ready_result(final_url=second_url, filename="shared.bin", size=300)
+        first_result = ready_result(input_url="https://host.test/share/first", final_url=first_url, filename="shared.bin", size=300)
+        second_result = ready_result(input_url="https://host.test/share/second", final_url=second_url, filename="shared.bin", size=300)
         factory.sizes[first_url] = 300
         factory.sizes[second_url] = 300
         factory.block_urls.add(first_url)
@@ -1341,8 +1450,8 @@ class QueueEngineTests(QueueTestCase):
     def test_restart_restores_queue_and_interrupted_downloads(self) -> None:
         factory1 = FakeFactory()
         factory1.block_all = True
-        result_a = ready_result(final_url="https://cdn.test/a.bin", filename="a.bin", size=400)
-        result_b = ready_result(final_url="https://cdn.test/b.bin", filename="b.bin", size=400)
+        result_a = ready_result(input_url="https://host.test/share/a", final_url="https://cdn.test/a.bin", filename="a.bin", size=400)
+        result_b = ready_result(input_url="https://host.test/share/b", final_url="https://cdn.test/b.bin", filename="b.bin", size=400)
         factory1.sizes[result_a.final_url] = 400
         factory1.sizes[result_b.final_url] = 400
         settings = self._settings(max_simultaneous=1, max_per_host=1)

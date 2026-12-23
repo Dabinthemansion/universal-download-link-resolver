@@ -8,10 +8,14 @@ import urllib.parse
 from ..models import ContentKind, ResolveResult, ResolveState, ResolverError
 from .base import (
     ApiResponse,
+    CredentialSpec,
+    HostMatcher,
+    LinkInfo,
     Provider,
+    ProviderCapabilities,
     ProviderContext,
     clean_filename,
-    env_setting,
+    host_from_url,
     parse_size,
     safe_http_url,
     validate_endpoint,
@@ -41,6 +45,19 @@ class MediaFireProvider(Provider):
     id = "mediafire"
     name = "MediaFire"
     hosts = ("mediafire.com",)
+    # Direct download hosts such as download123.mediafire.com are generic
+    # direct links; only these share-page hosts use MediaFire link parsing.
+    host_matcher = HostMatcher(
+        exact=("mediafire.com", "www.mediafire.com", "app.mediafire.com", "m.mediafire.com")
+    )
+    capabilities = ProviderCapabilities(
+        link_detection=True,
+        metadata=True,
+        direct_download=True,
+        browser_fallback=True,
+        official_api=True,
+        public_access=True,
+    )
 
     def __init__(
         self,
@@ -51,18 +68,22 @@ class MediaFireProvider(Provider):
         self.api_base = validate_endpoint(api_base, label="MediaFire API endpoint")
         self.session_token_env = session_token_env
 
-    def matches(self, url: str) -> bool:
-        try:
-            host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
-        except ValueError:
-            return False
-        # Direct download hosts such as download123.mediafire.com are generic
-        # direct links; only share-page hosts use MediaFire link parsing.
-        return host in (
-            "mediafire.com",
-            "www.mediafire.com",
-            "app.mediafire.com",
-            "m.mediafire.com",
+    def parse_link(self, url: str) -> LinkInfo:
+        kind, quick_key = _parse_link(url)
+        return LinkInfo(kind=kind, identifier=quick_key)
+
+    def allowed_api_hosts(self) -> tuple[str, ...]:
+        return (host_from_url(self.api_base),)
+
+    def credentials(self) -> tuple[CredentialSpec, ...]:
+        return (
+            CredentialSpec(
+                self.session_token_env,
+                required=False,
+                transport="form",
+                allowed_hosts=self.allowed_api_hosts(),
+                description="Optional MediaFire session token for direct-link retrieval.",
+            ),
         )
 
     def _endpoint(self, name: str) -> str:
@@ -157,7 +178,8 @@ class MediaFireProvider(Provider):
             return None, "MediaFire's direct-link API could not be used for this file."
 
     def resolve(self, ctx: ProviderContext) -> ResolveResult:
-        kind, quick_key = _parse_link(ctx.input_url)
+        kind = ctx.detection.kind
+        quick_key = ctx.detection.identifier
         if kind == "folder":
             return ctx.make_result(
                 state=ResolveState.NEEDS_ACTION,
@@ -213,7 +235,7 @@ class MediaFireProvider(Provider):
                 notes=tuple(notes),
             )
 
-        token = env_setting(self.session_token_env)
+        token = ctx.credential(self.session_token_env)
         direct_url: str | None = None
         token_note: str | None = None
         if token:

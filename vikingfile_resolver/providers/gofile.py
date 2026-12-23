@@ -7,10 +7,14 @@ import urllib.parse
 from ..models import ContentKind, ResolveResult, ResolveState, ResolverError
 from ..url_safety import host_in_domains
 from .base import (
+    CredentialSpec,
+    HostMatcher,
+    LinkInfo,
     Provider,
+    ProviderCapabilities,
     ProviderContext,
     clean_filename,
-    env_setting,
+    host_from_url,
     parse_size,
     safe_http_url,
     validate_endpoint,
@@ -46,6 +50,17 @@ class GoFileProvider(Provider):
     id = "gofile"
     name = "GoFile"
     hosts = ("gofile.io",)
+    # Storage hosts such as store-1.gofile.io are direct CDN links and go
+    # through the generic direct-link probe instead of share-link parsing.
+    host_matcher = HostMatcher(exact=("gofile.io", "www.gofile.io"))
+    capabilities = ProviderCapabilities(
+        link_detection=True,
+        metadata=True,
+        direct_download=True,
+        browser_fallback=True,
+        official_api=True,
+        public_access=False,
+    )
 
     def __init__(
         self,
@@ -58,14 +73,26 @@ class GoFileProvider(Provider):
         self.token_env = token_env
         self.download_hosts = download_hosts
 
-    def matches(self, url: str) -> bool:
-        try:
-            host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
-        except ValueError:
-            return False
-        # Storage hosts such as store-1.gofile.io are direct CDN links and go
-        # through the generic direct-link probe instead of share-link parsing.
-        return host in ("gofile.io", "www.gofile.io")
+    def parse_link(self, url: str) -> LinkInfo:
+        code = _share_code(url)
+        if code:
+            return LinkInfo(kind="file", identifier=code)
+        return LinkInfo()
+
+    def allowed_api_hosts(self) -> tuple[str, ...]:
+        return (host_from_url(self.api_base),)
+
+    def credentials(self) -> tuple[CredentialSpec, ...]:
+        allowed = tuple(dict.fromkeys((*self.allowed_api_hosts(), *self.download_hosts)))
+        return (
+            CredentialSpec(
+                self.token_env,
+                required=True,
+                transport="bearer",
+                allowed_hosts=allowed,
+                description="GoFile account token for the contents API and GoFile download hosts.",
+            ),
+        )
 
     def _token_needed(self, ctx: ProviderContext, code: str | None) -> ResolveResult:
         return ctx.make_result(
@@ -145,7 +172,7 @@ class GoFileProvider(Provider):
         )
 
     def resolve(self, ctx: ProviderContext) -> ResolveResult:
-        code = _share_code(ctx.input_url)
+        code = ctx.detection.identifier if ctx.detection.kind == "file" else None
         if not code:
             return ctx.make_result(
                 state=ResolveState.NEEDS_ACTION,
@@ -155,7 +182,7 @@ class GoFileProvider(Provider):
                     "Open in browser."
                 ),
             )
-        token = env_setting(self.token_env)
+        token = ctx.credential(self.token_env)
         if not token:
             return self._token_needed(ctx, code)
 

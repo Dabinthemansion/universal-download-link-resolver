@@ -8,10 +8,14 @@ from typing import Callable
 
 from ..models import ContentKind, ResolveResult, ResolveState, ResolverError
 from .base import (
+    CredentialSpec,
+    HostMatcher,
+    LinkInfo,
     Provider,
+    ProviderCapabilities,
     ProviderContext,
     clean_filename,
-    env_setting,
+    host_from_url,
     parse_size,
     safe_http_url,
     validate_endpoint,
@@ -34,6 +38,18 @@ class OneDriveProvider(Provider):
     id = "onedrive"
     name = "OneDrive"
     hosts = ("1drv.ms", "onedrive.live.com", "onedrive.com", "sharepoint.com")
+    host_matcher = HostMatcher(
+        exact=("onedrive.live.com",),
+        suffixes=("sharepoint.com", "onedrive.com", "1drv.ms"),
+    )
+    capabilities = ProviderCapabilities(
+        link_detection=True,
+        metadata=True,
+        direct_download=True,
+        browser_fallback=True,
+        official_api=True,
+        public_access=False,
+    )
 
     def __init__(
         self,
@@ -46,17 +62,24 @@ class OneDriveProvider(Provider):
         self.token_env = token_env
         self._short_link_resolver = short_link_resolver
 
-    def matches(self, url: str) -> bool:
-        try:
-            host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
-        except ValueError:
-            return False
-        if host in self.hosts:
-            return True
+    def parse_link(self, url: str) -> LinkInfo:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
+        if _is_short_link(host):
+            return LinkInfo(kind="short_link")
+        return LinkInfo(kind="share")
+
+    def allowed_api_hosts(self) -> tuple[str, ...]:
+        return (host_from_url(self.api_base),)
+
+    def credentials(self) -> tuple[CredentialSpec, ...]:
         return (
-            host.endswith(".sharepoint.com")
-            or host.endswith(".onedrive.com")
-            or host.endswith(".1drv.ms")
+            CredentialSpec(
+                self.token_env,
+                required=True,
+                transport="bearer",
+                allowed_hosts=self.allowed_api_hosts(),
+                description="Microsoft Graph access token for OneDrive sharing links.",
+            ),
         )
 
     def _resolve_short_link(self, ctx: ProviderContext, url: str) -> str:
@@ -99,7 +122,7 @@ class OneDriveProvider(Provider):
         return None, response.status
 
     def resolve(self, ctx: ProviderContext) -> ResolveResult:
-        token = env_setting(self.token_env)
+        token = ctx.credential(self.token_env)
         if not token:
             return ctx.make_result(
                 state=ResolveState.NEEDS_ACTION,

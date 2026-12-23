@@ -18,17 +18,27 @@ import uuid
 from collections import Counter, deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Sequence
 from urllib.parse import urlparse
 
 from .child_env import clean_child_environment
-from .download_managers import ManagerError, get_manager_info
+from .download_managers import ManagerError, get_manager, get_manager_info
 from .download_managers.base import measure_downloaded_bytes, sanitize_error_text, validate_download_url
+from .duplicates import (
+    DuplicateFinding,
+    DuplicateReport,
+    find_duplicates,
+    hash_file_sha256,
+    url_fingerprint,
+)
+from .host_health import HostHealthReport, HostHealthStore
 from .models import ResolveResult, ResolveState, ResolverError
 from .queue_drivers import create_queue_driver
 from .queue_models import (
+    AUTO_MANAGER,
     HISTORY_LIMIT,
     MANAGER_NAMES,
+    MANAGER_ORDER,
     MAX_QUEUE_ITEMS,
     NOTIFICATION_KINDS,
     NOTIFICATION_LIMIT,
@@ -42,13 +52,16 @@ from .queue_models import (
     Notification,
     cleanup_partial_files,
     format_size,
+    format_speed_limit_kib,
     sanitize_provider_folder,
+    sanitize_speed_limit_kib,
     safe_filename,
     unique_output_path,
     validate_download_directory,
 )
 from .queue_store import QueueStore, _sanitize_settings
-from .resolver import Resolver, redact_url
+from .resolver import Resolver, host_from_url, redact_url
+from .routing import recommend_manager
 
 log = logging.getLogger(__name__)
 
@@ -189,6 +202,53 @@ def _friendly_kind(kind: str) -> str:
     }.get(kind, "error")
 
 
+def _clean_queue_urls(urls: str | Sequence[str]) -> list[str]:
+    if isinstance(urls, str):
+        lines = urls.splitlines()
+    elif isinstance(urls, (list, tuple)):
+        lines = [str(value) for value in urls]
+    elif urls is None:
+        lines = []
+    else:
+        lines = [str(urls)]
+    cleaned: list[str] = []
+    for line in lines:
+        for part in str(line).split():
+            text = part.strip()
+            if text:
+                cleaned.append(text)
+    if not cleaned:
+        raise QueueError("Paste at least one link first.", code="empty_links")
+    checked: list[str] = []
+    for raw in cleaned:
+        try:
+            checked.append(validate_download_url(raw))
+        except ManagerError as exc:
+            raise QueueError(
+                f"One link is not valid: {exc.message}",
+                hint="Use an http:// or https:// link without a username or password.",
+                code="invalid_url",
+            ) from exc
+    return checked
+
+
+@dataclass
+class AddLinksResult:
+    """What happened when a group of links was offered to the queue."""
+
+    added: list[QueueItem]
+    skipped: list[DuplicateFinding]
+    flagged: list[DuplicateFinding]
+
+    @property
+    def skipped_count(self) -> int:
+        return len(self.skipped)
+
+    @property
+    def flagged_count(self) -> int:
+        return len(self.flagged)
+
+
 @dataclass
 class _ActiveTransfer:
     driver: object
@@ -223,6 +283,7 @@ class DownloadQueue:
         full_grace_seconds: float = 2.5,
         preallocated_stable_seconds: float = 2.5,
         stall_timeout: float = 300.0,
+        benchmark_history_provider: Callable[[], Sequence[object]] | None = None,
         autostart: bool = True,
     ):
         self.store = store or QueueStore()
@@ -242,6 +303,7 @@ class DownloadQueue:
         self._resolver_factory = resolver_factory or (lambda: Resolver())
         self._driver_factory = driver_factory or create_queue_driver
         self._manager_info_factory = manager_info_factory
+        self._benchmark_history_provider = benchmark_history_provider
         self.env = dict(os.environ if env is None else env)
         self.use_registry = bool(use_registry)
         self.manual_paths: dict[str, str] = {
@@ -259,6 +321,7 @@ class DownloadQueue:
         self.items: list[QueueItem] = self.store.load_state()
         self.history: list[HistoryEntry] = self.store.load_history()
         self.notifications: list[Notification] = self.store.load_notifications()
+        self.health = HostHealthStore(self.store.root)
         self._queue_complete_armed = False
 
         interrupted: list[str] = []
@@ -341,10 +404,18 @@ class DownloadQueue:
         self._wake.set()
 
     # ------------------------------------------------------------- snapshots
+    def host_health_report(self) -> HostHealthReport:
+        """Return passive host health totals recorded from queue resolutions."""
+        return self.health.report()
+
+    def clear_host_health(self) -> None:
+        self.health.clear()
+
     def snapshot(self) -> QueueView:
         with self._lock:
             items = [item.clone() for item in self.items]
             settings = QueueSettings(**self.settings.__dict__)
+            settings.manager_speed_limits_kib = dict(self.settings.manager_speed_limits_kib)
             history = list(self.history)
             notifications = list(self.notifications)
         counts = Counter(item.status for item in items)
@@ -428,6 +499,7 @@ class DownloadQueue:
         with self._lock:
             if isinstance(changes, QueueSettings):
                 raw = changes.__dict__.copy()
+                raw["manager_speed_limits_kib"] = dict(changes.manager_speed_limits_kib)
                 validate_dir = True
             else:
                 raw = self.settings.__dict__.copy()
@@ -463,7 +535,231 @@ class DownloadQueue:
             log.exception("Queue manager detection failed")
             return []
 
+    def _routing_manager_infos(self) -> list[object]:
+        if self._manager_info_factory is None:
+            return self.available_managers()
+        infos: list[object] = []
+        for manager_id in MANAGER_ORDER:
+            try:
+                infos.append(self._manager_info(manager_id))
+            except Exception:
+                log.debug("Routing manager info failed for %s", manager_id, exc_info=True)
+        return infos
+
+    def _benchmark_sessions(self) -> list[object]:
+        if self._benchmark_history_provider is not None:
+            try:
+                return list(self._benchmark_history_provider())
+            except Exception:
+                log.debug("Routing benchmark history provider failed", exc_info=True)
+                return []
+        try:
+            from .benchmark_store import BenchmarkStore
+
+            return list(BenchmarkStore().load_history())
+        except Exception:
+            log.debug("Routing benchmark history could not be read", exc_info=True)
+            return []
+
+    @staticmethod
+    def _routing_provider(url: str) -> str:
+        try:
+            from .providers import detect_provider
+
+            provider = detect_provider(url)
+            if provider is not None:
+                return str(getattr(provider, "name", "") or "")
+        except Exception:
+            log.debug("Local provider detection failed for routing", exc_info=True)
+        return ""
+
+    def recommend_manager(
+        self,
+        *,
+        provider: str = "",
+        host: str = "",
+        manager_infos: Sequence[object] | None = None,
+    ):
+        """Return an automatic routing recommendation from current local data."""
+        infos = list(manager_infos) if manager_infos is not None else self._routing_manager_infos()
+        sessions = self._benchmark_sessions()
+        with self._lock:
+            return recommend_manager(
+                provider=provider,
+                host=host,
+                manager_infos=infos,  # type: ignore[arg-type]
+                queue_items=list(self.items),
+                history=list(self.history),
+                sessions=sessions,  # type: ignore[arg-type]
+                preference=self.settings.routing_preference,
+            )
+
+    def _choose_manager_locked(
+        self,
+        *,
+        provider: str = "",
+        host: str = "",
+        manager_infos: Sequence[object] | None = None,
+        sessions: Sequence[object] | None = None,
+    ) -> tuple[str, str]:
+        """Return (manager_id, note) for an automatic choice. Caller holds the lock."""
+        recommendation = recommend_manager(
+            provider=provider,
+            host=host,
+            manager_infos=(
+                manager_infos if manager_infos is not None else self._routing_manager_infos()
+            ),  # type: ignore[arg-type]
+            queue_items=self.items,
+            history=self.history,
+            sessions=(
+                sessions if sessions is not None else self._benchmark_sessions()
+            ),  # type: ignore[arg-type]
+            preference=self.settings.routing_preference,
+        )
+        if recommendation.manager_id:
+            return (
+                recommendation.manager_id,
+                f"Auto routing selected {recommendation.manager_name}. {recommendation.reason}.",
+            )
+        return (
+            "aria2",
+            "Auto routing found no ready download manager. Queued for aria2c; "
+            "set a program path or select a manager.",
+        )
+
     # ---------------------------------------------------------------- adding
+    def check_duplicates(self, urls: str | list[str] | tuple[str, ...]) -> DuplicateReport:
+        """Check links against duplicates, the queue and completed history."""
+        checked = _clean_queue_urls(urls)
+        with self._lock:
+            return find_duplicates(
+                checked,
+                queue_items=list(self.items),
+                history=list(self.history),
+            )
+
+    def add_links_with_report(
+        self,
+        urls: str | list[str] | tuple[str, ...],
+        *,
+        manager_id: str | None = None,
+        priority: str = "Normal",
+    ) -> AddLinksResult:
+        """Add links and report skipped duplicates and previous-file warnings."""
+        checked = _clean_queue_urls(urls)
+        return self._add_validated_links(
+            [(url, manager_id, priority) for url in checked]
+        )
+
+    def add_collection_links(
+        self, entries: Sequence[tuple[str, str, str]]
+    ) -> AddLinksResult:
+        """Restore collection entries (url, manager_id, priority) in one batched add."""
+        validated: list[tuple[str, str, str]] = []
+        for raw_url, raw_manager, raw_priority in entries:
+            try:
+                checked = validate_download_url(str(raw_url or ""))
+            except ManagerError as exc:
+                raise QueueError(
+                    f"One link is not valid: {exc.message}",
+                    hint="Use an http:// or https:// link without a username or password.",
+                    code="invalid_url",
+                ) from exc
+            validated.append((checked, str(raw_manager or ""), str(raw_priority or "")))
+        return self._add_validated_links(validated)
+
+    def _add_validated_links(
+        self, entries: Sequence[tuple[str, object, object]]
+    ) -> AddLinksResult:
+        urls = [url for url, _manager, _priority in entries]
+        added: list[QueueItem] = []
+        with self._lock:
+            report = find_duplicates(
+                urls,
+                queue_items=list(self.items),
+                history=list(self.history),
+            )
+            skip_lines = {finding.line for finding in report.findings if finding.skip}
+            flagged_by_line = {
+                finding.line: finding for finding in report.findings if not finding.skip
+            }
+            skipped = list(report.skipped)
+            flagged = list(report.flagged)
+            new_entries = [
+                (index, url, raw_manager, raw_priority)
+                for index, (url, raw_manager, raw_priority) in enumerate(entries, start=1)
+                if index not in skip_lines
+            ]
+            if new_entries:
+                room = MAX_QUEUE_ITEMS - len(self.items)
+                if room <= 0:
+                    raise QueueError(
+                        f"The queue is full ({MAX_QUEUE_ITEMS} downloads). Remove some downloads first.",
+                        code="queue_full",
+                    )
+                limited = new_entries[:room]
+                needs_auto = False
+                for _index, _url, raw_manager, _raw_priority in limited:
+                    candidate = (
+                        str(raw_manager)
+                        if raw_manager is not None
+                        else (self.settings.default_manager or AUTO_MANAGER)
+                    ).strip().lower()
+                    if candidate not in MANAGER_NAMES and candidate != AUTO_MANAGER:
+                        candidate = self.settings.default_manager
+                    if candidate == AUTO_MANAGER:
+                        needs_auto = True
+                        break
+                routing_infos = self._routing_manager_infos() if needs_auto else []
+                routing_sessions = self._benchmark_sessions() if needs_auto else []
+                for _index, url, raw_manager, raw_priority in limited:
+                    manager = (
+                        str(raw_manager)
+                        if raw_manager is not None
+                        else (self.settings.default_manager or AUTO_MANAGER)
+                    ).strip().lower()
+                    if manager not in MANAGER_NAMES and manager != AUTO_MANAGER:
+                        manager = self.settings.default_manager
+                    auto = manager == AUTO_MANAGER
+                    chosen_priority = raw_priority if raw_priority in PRIORITY_ORDER else "Normal"
+                    host = urlparse(url).netloc
+                    label = Path(urlparse(url).path).name or host or "Download"
+                    selected_manager = manager
+                    auto_note = ""
+                    if auto:
+                        selected_manager, auto_note = self._choose_manager_locked(
+                            provider=self._routing_provider(url),
+                            host=host,
+                            manager_infos=routing_infos,
+                            sessions=routing_sessions,
+                        )
+                    item = QueueItem(
+                        id=uuid.uuid4().hex[:12],
+                        name=safe_filename(label, "Download") if label else "Download",
+                        filename="Resolving...",
+                        original_url=url,
+                        provider="Resolving",
+                        host=host,
+                        manager_id=selected_manager,
+                        priority=chosen_priority,
+                        status="Waiting",
+                        needs_resolve=True,
+                        source_filename="",
+                    )
+                    finding = flagged_by_line.get(_index)
+                    if finding is not None:
+                        self._append_note(item, "Duplicate check: " + finding.message)
+                    if auto_note:
+                        self._append_note(item, auto_note)
+                    self.items.append(item)
+                    added.append(item.clone())
+                if added:
+                    self._queue_complete_armed = True
+                    self._save_state_locked()
+        if added:
+            self._wake.set()
+        return AddLinksResult(added=added, skipped=skipped, flagged=flagged)
+
     def add_links(
         self,
         urls: str | list[str] | tuple[str, ...],
@@ -471,62 +767,9 @@ class DownloadQueue:
         manager_id: str | None = None,
         priority: str = "Normal",
     ) -> list[QueueItem]:
-        if isinstance(urls, str):
-            lines = urls.splitlines()
-        else:
-            lines = [str(value) for value in urls]
-        cleaned: list[str] = []
-        for line in lines:
-            for part in str(line).split():
-                text = part.strip()
-                if text:
-                    cleaned.append(text)
-        if not cleaned:
-            raise QueueError("Paste at least one link first.", code="empty_links")
-        checked: list[str] = []
-        for raw in cleaned:
-            try:
-                checked.append(validate_download_url(raw))
-            except ManagerError as exc:
-                raise QueueError(
-                    f"One link is not valid: {exc.message}",
-                    hint="Use an http:// or https:// link without a username or password.",
-                    code="invalid_url",
-                ) from exc
-        with self._lock:
-            manager = (manager_id or self.settings.default_manager or "aria2").strip().lower()
-            if manager not in MANAGER_NAMES:
-                manager = self.settings.default_manager
-            chosen_priority = priority if priority in PRIORITY_ORDER else "Normal"
-            room = MAX_QUEUE_ITEMS - len(self.items)
-            if room <= 0:
-                raise QueueError(
-                    f"The queue is full ({MAX_QUEUE_ITEMS} downloads). Remove some downloads first.",
-                    code="queue_full",
-                )
-            added: list[QueueItem] = []
-            for url in checked[:room]:
-                host = urlparse(url).netloc
-                label = Path(urlparse(url).path).name or host or "Download"
-                item = QueueItem(
-                    id=uuid.uuid4().hex[:12],
-                    name=safe_filename(label, "Download") if label else "Download",
-                    filename="Resolving...",
-                    original_url=url,
-                    provider="Resolving",
-                    host=host,
-                    manager_id=manager,
-                    priority=chosen_priority,
-                    status="Waiting",
-                    needs_resolve=True,
-                    source_filename="",
-                )
-                self.items.append(item)
-                added.append(item.clone())
-            self._queue_complete_armed = True
-            self._save_state_locked()
-        self._wake.set()
-        return added
+        return self.add_links_with_report(
+            urls, manager_id=manager_id, priority=priority
+        ).added
 
     def add_resolved(
         self,
@@ -547,18 +790,39 @@ class DownloadQueue:
             raise QueueError(exc.message, code=exc.code) from exc
         final_path = Path(urlparse(resolved_url).path).name
         source_name = safe_filename(result.filename or final_path or "download.bin")
+        original_url = result.input_url or resolved_url
         with self._lock:
+            candidates = [original_url]
+            if url_fingerprint(resolved_url) != url_fingerprint(original_url):
+                candidates.append(resolved_url)
+            duplicate_report = find_duplicates(
+                candidates, queue_items=list(self.items), history=list(self.history)
+            )
+            blocking = [finding for finding in duplicate_report.findings if finding.skip]
+            if blocking:
+                finding = blocking[0]
+                raise QueueError(
+                    finding.message,
+                    hint="This link is already in the queue or was downloaded before. Use Download Tools to review duplicates.",
+                    code="duplicate",
+                )
             if len(self.items) >= MAX_QUEUE_ITEMS:
                 raise QueueError(
                     f"The queue is full ({MAX_QUEUE_ITEMS} downloads). Remove some downloads first.",
                     code="queue_full",
                 )
-            manager = (manager_id or self.settings.default_manager or "aria2").strip().lower()
-            if manager not in MANAGER_NAMES:
+            manager = (manager_id or self.settings.default_manager or AUTO_MANAGER).strip().lower()
+            if manager not in MANAGER_NAMES and manager != AUTO_MANAGER:
                 manager = self.settings.default_manager
+            auto = manager == AUTO_MANAGER
             chosen_priority = priority if priority in PRIORITY_ORDER else "Normal"
-            original_url = result.input_url or resolved_url
             host = result.host or urlparse(resolved_url).netloc
+            selected_manager = manager
+            auto_note = ""
+            if auto:
+                selected_manager, auto_note = self._choose_manager_locked(
+                    provider=result.provider_name or "", host=host
+                )
             item = QueueItem(
                 id=uuid.uuid4().hex[:12],
                 name=Path(source_name).stem or source_name,
@@ -568,12 +832,17 @@ class DownloadQueue:
                 resolved_url=resolved_url,
                 provider=result.provider_name or host or "Other sites",
                 host=host,
-                manager_id=manager,
+                manager_id=selected_manager,
                 size_bytes=result.size_bytes if result.size_bytes and result.size_bytes > 0 else None,
                 priority=chosen_priority,
                 status="Waiting",
                 needs_resolve=False,
             )
+            for finding in duplicate_report.findings:
+                if not finding.skip:
+                    self._append_note(item, "Duplicate check: " + finding.message)
+            if auto_note:
+                self._append_note(item, auto_note)
             self.items.append(item)
             self._queue_complete_armed = True
             self._save_state_locked()
@@ -865,7 +1134,9 @@ class DownloadQueue:
                 f"{item.name} was marked completed by you.",
                 item.id,
             )
-            self._add_history_locked(item, "Completed")
+            # An untracked handoff shows a planned path only; never hash a file
+            # there because the app did not verify that the manager wrote it.
+            self._add_completed_history_locked(item, "")
             self._save_state_locked()
             self._check_queue_completed_locked()
             log.info("Queue item %s was marked completed by the user.", item.id)
@@ -1030,7 +1301,45 @@ class DownloadQueue:
         del self.notifications[NOTIFICATION_LIMIT:]
         self._save_notifications_locked()
 
-    def _add_history_locked(self, item: QueueItem, status: str, error: str = "") -> None:
+    def _add_completed_history_locked(self, item: QueueItem, content_hash: str) -> None:
+        if content_hash:
+            prior = next(
+                (
+                    entry
+                    for entry in self.history
+                    if entry.status == "Completed"
+                    and entry.sha256 == content_hash
+                    and entry.output_path
+                    and os.path.normcase(entry.output_path) != os.path.normcase(item.output_path)
+                ),
+                None,
+            )
+            if prior is not None:
+                self._append_note(
+                    item,
+                    f"Duplicate content: SHA-256 matches the earlier download “{prior.filename}”.",
+                )
+        self._add_history_locked(item, "Completed", sha256=content_hash or "")
+
+    def _add_history_locked(
+        self, item: QueueItem, status: str, error: str = "", *, sha256: str = ""
+    ) -> None:
+        finished_at = item.finished_at or time.time()
+        # Unreported, manually confirmed handoffs have no reliable transfer timing.
+        tracked = bool(item.tracking)
+        started_at = item.started_at if tracked else None
+        duration_seconds: float | None = None
+        if tracked and started_at is not None and started_at > 0 and finished_at > started_at:
+            duration_seconds = finished_at - started_at
+        average_speed_mib_s: float | None = None
+        peak_speed_mib_s: float | None = None
+        if status == "Completed" and tracked:
+            baseline = max(0, int(item.attempt_start_bytes))
+            bytes_done = max(0, int(item.downloaded_bytes) - baseline)
+            if duration_seconds is not None and duration_seconds > 0 and bytes_done > 0:
+                average_speed_mib_s = bytes_done / duration_seconds / (1024 * 1024)
+            if item.peak_speed_mib_s > 0:
+                peak_speed_mib_s = item.peak_speed_mib_s
         entry = HistoryEntry(
             id=uuid.uuid4().hex[:12],
             item_id=item.id,
@@ -1044,7 +1353,13 @@ class DownloadQueue:
             error=sanitize_error_text(error, limit=300),
             output_path=item.output_path,
             attempts=item.attempts,
-            finished_at=item.finished_at or time.time(),
+            finished_at=finished_at,
+            started_at=started_at,
+            duration_seconds=duration_seconds,
+            average_speed_mib_s=average_speed_mib_s,
+            peak_speed_mib_s=peak_speed_mib_s,
+            url_hash=url_fingerprint(item.original_url),
+            sha256=sha256 if status == "Completed" else "",
         )
         self.history.insert(0, entry)
         del self.history[HISTORY_LIMIT:]
@@ -1102,16 +1417,55 @@ class DownloadQueue:
             self._check_queue_completed_locked()
 
     # ---------------------------------------------------------- resolvers
+    def _record_host_health(
+        self,
+        host: str,
+        provider: str,
+        outcome: str,
+        duration_ms: float,
+        error: str = "",
+    ) -> None:
+        try:
+            self.health.record(host, provider, outcome, duration_ms, error=error)
+        except Exception:
+            log.debug("Host health could not be recorded", exc_info=True)
+
     def _resolve_worker(self, item_id: str, url: str) -> None:
+        started = time.monotonic()
+        host = host_from_url(url)
         try:
             resolver = self._resolver_factory()
             result = resolver.resolve(url)
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            if isinstance(result, ResolveResult):
+                report_host = result.host or host_from_url(result.final_url) or host
+                if result.state is ResolveState.READY:
+                    outcome = "ready"
+                elif result.state is ResolveState.NEEDS_ACTION:
+                    outcome = "action"
+                else:
+                    outcome = "failed"
+                self._record_host_health(
+                    report_host or host,
+                    result.provider_name or "",
+                    outcome,
+                    elapsed_ms,
+                    result.message if outcome == "failed" else "",
+                )
+            else:
+                self._record_host_health(
+                    host, "", "failed", elapsed_ms, "The resolver returned an invalid result."
+                )
             self._resolver_results.put((item_id, True, result, None))
         except ResolverError as exc:
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            self._record_host_health(host, "", "failed", elapsed_ms, exc.message)
             self._resolver_results.put(
                 (item_id, False, None, ("resolver", exc.message, exc.hint, exc.code))
             )
         except Exception:
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            self._record_host_health(host, "", "failed", elapsed_ms, "Unexpected resolver error.")
             log.exception("Queue resolver error")
             self._resolver_results.put(
                 (
@@ -1170,6 +1524,31 @@ class DownloadQueue:
         item.source_filename = source_name
         item.filename = source_name
         item.name = Path(source_name).stem or source_name
+        previous_file = next(
+            (
+                entry
+                for entry in self.history
+                if entry.status == "Completed"
+                and entry.filename
+                and entry.filename.casefold() == source_name.casefold()
+                and entry.output_path
+                and Path(entry.output_path).is_file()
+                and (
+                    entry.size_bytes is None
+                    or item.size_bytes is None
+                    or entry.size_bytes == item.size_bytes
+                )
+            ),
+            None,
+        )
+        if previous_file is not None:
+            note = (
+                f"Duplicate check: a file named “{previous_file.filename}” from a previous download "
+                "exists. A new copy gets a unique name unless the link was already downloaded."
+            )
+            if previous_file.sha256:
+                note += " SHA-256 will be compared after download."
+            self._append_note(item, note)
         item.needs_resolve = False
         item.manual_action_required = False
         item.error = ""
@@ -1424,6 +1803,43 @@ class DownloadQueue:
             use_registry=self.use_registry,
         )
 
+    @staticmethod
+    def _manager_supports_speed_limit(manager_id: str) -> bool:
+        try:
+            return bool(get_manager(manager_id).capabilities.speed_limit)
+        except Exception:
+            return manager_id == "aria2"
+
+    def _speed_limit_for_new_locked(self, manager_id: str) -> int:
+        """Return the aria2c per-task limit in KiB/s for a new start.
+
+        A global limit is split across active limited downloads at start time;
+        running downloads keep the limit they started with. Managers whose
+        documented CLI cannot set a speed limit are not limited by this app.
+        """
+        if not self._manager_supports_speed_limit(manager_id):
+            return 0
+        global_kib = sanitize_speed_limit_kib(self.settings.global_speed_limit_kib)
+        manager_kib = sanitize_speed_limit_kib(
+            (self.settings.manager_speed_limits_kib or {}).get(manager_id, 0)
+        )
+        if global_kib <= 0 and manager_kib <= 0:
+            return 0
+        limit = manager_kib
+        if global_kib > 0:
+            active_limited = 0
+            for active_id in self._active:
+                _, other = self._find_locked(active_id)
+                if (
+                    other is not None
+                    and other.status == "Downloading"
+                    and self._manager_supports_speed_limit(other.manager_id)
+                ):
+                    active_limited += 1
+            share = max(1, (global_kib + active_limited) // (active_limited + 1))
+            limit = share if limit <= 0 else min(limit, share)
+        return max(1, limit)
+
     def _start_item(self, item_id: str) -> None:
         with self._lock:
             _, item = self._find_locked(item_id)
@@ -1434,6 +1850,7 @@ class DownloadQueue:
             manager_id = item.manager_id
             item.attempts += 1
         driver = None
+        speed_limit_kib = 0
         try:
             checked_url = validate_download_url(url)
             base_dir = validate_download_directory(settings.download_dir)
@@ -1469,6 +1886,12 @@ class DownloadQueue:
                             current,
                             "Free Download Manager chooses its own folder and filename; the shown path is a plan only.",
                         )
+                    speed_limit_kib = self._speed_limit_for_new_locked(manager_id)
+                    if speed_limit_kib > 0:
+                        self._append_note(
+                            current,
+                            f"Speed limit {format_speed_limit_kib(speed_limit_kib)} applied by aria2c when this download started.",
+                        )
                     self._save_state_locked()
                 info = self._manager_info(manager_id)
                 if not info.ready or info.executable is None:
@@ -1479,18 +1902,20 @@ class DownloadQueue:
                         code="manager_unavailable",
                     )
                 child_env = clean_child_environment(self.env)
-                driver = self._driver_factory(
-                    manager_id,
-                    executable=info.executable,
-                    url=checked_url,
-                    output_path=output_path,
-                    download_dir=target_dir,
-                    filename=filename,
-                    connections=settings.connections_per_download,
-                    env=child_env,
-                    existing_task_id=existing_task_id,
-                    use_registry=self.use_registry,
-                )
+                driver_options: dict[str, object] = {
+                    "executable": info.executable,
+                    "url": checked_url,
+                    "output_path": output_path,
+                    "download_dir": target_dir,
+                    "filename": filename,
+                    "connections": settings.connections_per_download,
+                    "env": child_env,
+                    "existing_task_id": existing_task_id,
+                    "use_registry": self.use_registry,
+                }
+                if speed_limit_kib > 0:
+                    driver_options["max_download_limit_kib"] = speed_limit_kib
+                driver = self._driver_factory(manager_id, **driver_options)
                 driver.start()
 
             with self._lock:
@@ -1518,8 +1943,11 @@ class DownloadQueue:
                 current.finished_at = None
                 current.cancel_requested = False
                 current.pause_requested = False
-                if current.started_at is None:
-                    current.started_at = time.time()
+                # Each start is a measured attempt. Retry and resume can carry
+                # partial bytes, so keep the starting byte count for history.
+                current.started_at = time.time()
+                current.peak_speed_mib_s = 0.0
+                current.attempt_start_bytes = max(0, int(current.downloaded_bytes))
                 task_id = str(getattr(driver, "task_id", "") or "")
                 if task_id:
                     current.manager_task_id = task_id
@@ -1731,6 +2159,8 @@ class DownloadQueue:
                         delta = max(0, last_bytes - first_bytes)
                         speed = delta / dt / (1024 * 1024)
                         item.speed_mib_s = max(0.0, min(speed, 100000.0))
+                        if item.speed_mib_s > item.peak_speed_mib_s:
+                            item.peak_speed_mib_s = item.speed_mib_s
                     else:
                         item.speed_mib_s = 0.0
                 elif not tracking:
@@ -1833,6 +2263,7 @@ class DownloadQueue:
         except Exception:
             pass
         _ = delete_setting
+        content_hash = hash_file_sha256(output_path) if output_path is not None else None
         with self._lock:
             self._active.pop(item_id, None)
             self._paused_drivers.pop(item_id, None)
@@ -1863,7 +2294,7 @@ class DownloadQueue:
                 f"{item.name} finished with {manager_name}.",
                 item.id,
             )
-            self._add_history_locked(item, "Completed")
+            self._add_completed_history_locked(item, content_hash or "")
             self._save_state_locked()
             self._check_queue_completed_locked()
             log.info("Queue completed %s (%s).", item.filename, manager_name)

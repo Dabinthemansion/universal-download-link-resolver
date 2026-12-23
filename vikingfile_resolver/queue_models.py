@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import os
 import stat
 import time
@@ -27,6 +28,8 @@ PENDING_STATUSES = {"Waiting", "Resolving", "Downloading"}
 TERMINAL_STATUSES = {"Completed", "Failed", "Cancelled"}
 PRIORITY_ORDER = ("High", "Normal", "Low")
 PRIORITY_RANK = {"High": 0, "Normal": 1, "Low": 2}
+AUTO_MANAGER = "auto"
+ROUTING_PREFERENCES = ("balanced", "speed", "resume")
 MANAGER_ORDER = ("fdm", "idm", "aria2", "jdownloader", "motrix")
 MANAGER_NAMES = {
     "fdm": "Free Download Manager",
@@ -54,6 +57,8 @@ NOTIFICATION_LABELS = {
 HISTORY_LIMIT = 100
 NOTIFICATION_LIMIT = 60
 MAX_QUEUE_ITEMS = 500
+SPEED_LIMIT_OPTIONS_KIB = (0, 256, 512, 1024, 2048, 4096, 8192, 16384)
+SPEED_LIMIT_MAX_KIB = 1_048_576
 
 
 class QueueError(Exception):
@@ -71,6 +76,32 @@ def default_download_dir() -> str:
     return str(downloads if downloads.is_dir() else Path.home())
 
 
+def sanitize_speed_limit_kib(value: object) -> int:
+    """Return a bounded speed limit in KiB/s; 0 means unlimited."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(number) or number <= 0:
+        return 0
+    return max(0, min(SPEED_LIMIT_MAX_KIB, int(number)))
+
+
+def format_speed_limit_kib(value: int | float | None) -> str:
+    """Format a KiB/s limit for the interface."""
+    limit = sanitize_speed_limit_kib(value)
+    if limit <= 0:
+        return "Unlimited"
+    if limit >= 1024:
+        mib = limit / 1024.0
+        if abs(mib - round(mib)) < 0.005:
+            return f"{int(round(mib))} MiB/s"
+        return f"{mib:.2f} MiB/s"
+    return f"{limit} KiB/s"
+
+
 @dataclass
 class QueueSettings:
     download_dir: str = field(default_factory=default_download_dir)
@@ -83,7 +114,10 @@ class QueueSettings:
     retry_interval_seconds: float = 10.0
     organize_by_provider: bool = False
     delete_temp_on_cancel: bool = True
-    default_manager: str = "aria2"
+    default_manager: str = AUTO_MANAGER
+    routing_preference: str = "balanced"
+    global_speed_limit_kib: int = 0
+    manager_speed_limits_kib: dict[str, int] = field(default_factory=dict)
     notify_started: bool = True
     notify_completed: bool = True
     notify_failed: bool = True
@@ -115,6 +149,8 @@ class QueueItem:
     size_bytes: int | None = None
     downloaded_bytes: int = 0
     speed_mib_s: float = 0.0
+    peak_speed_mib_s: float = 0.0
+    attempt_start_bytes: int = 0
     eta_seconds: float | None = None
     status: str = "Waiting"
     priority: str = "Normal"
@@ -165,6 +201,8 @@ class QueueItem:
             "size_bytes": self.size_bytes,
             "downloaded_bytes": self.downloaded_bytes,
             "speed_mib_s": self.speed_mib_s,
+            "peak_speed_mib_s": self.peak_speed_mib_s,
+            "attempt_start_bytes": self.attempt_start_bytes,
             "eta_seconds": self.eta_seconds,
             "status": self.status,
             "priority": self.priority,
@@ -243,6 +281,8 @@ class QueueItem:
             size_bytes=size,
             downloaded_bytes=max(0, integer("downloaded_bytes") or 0),
             speed_mib_s=0.0,
+            peak_speed_mib_s=max(0.0, min(100000.0, number("peak_speed_mib_s", 0.0))),
+            attempt_start_bytes=max(0, integer("attempt_start_bytes") or 0),
             eta_seconds=None,
             status=status,
             priority=priority,
@@ -318,6 +358,12 @@ class HistoryEntry:
     output_path: str = ""
     attempts: int = 0
     finished_at: float = field(default_factory=time.time)
+    started_at: float | None = None
+    duration_seconds: float | None = None
+    average_speed_mib_s: float | None = None
+    peak_speed_mib_s: float | None = None
+    url_hash: str = ""
+    sha256: str = ""
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -334,6 +380,12 @@ class HistoryEntry:
             "output_path": self.output_path,
             "attempts": self.attempts,
             "finished_at": self.finished_at,
+            "started_at": self.started_at,
+            "duration_seconds": self.duration_seconds,
+            "average_speed_mib_s": self.average_speed_mib_s,
+            "peak_speed_mib_s": self.peak_speed_mib_s,
+            "url_hash": self.url_hash,
+            "sha256": self.sha256,
         }
 
     @classmethod
@@ -349,6 +401,23 @@ class HistoryEntry:
         size = raw.get("size_bytes")
         if isinstance(size, bool) or not isinstance(size, (int, float)):
             size = None
+
+        def positive_number(key: str, cap: float | None = None) -> float | None:
+            value = raw.get(key)
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return None
+            number = float(value)
+            if not math.isfinite(number) or number <= 0:
+                return None
+            if cap is not None:
+                number = min(number, cap)
+            return number
+
+        finished = raw.get("finished_at")
+        if isinstance(finished, bool) or not isinstance(finished, (int, float)):
+            finished_at = time.time()
+        else:
+            finished_at = float(finished) if math.isfinite(float(finished)) else time.time()
         return cls(
             id=str(raw.get("id") or uuid.uuid4().hex[:12]),
             item_id=item_id,
@@ -362,8 +431,25 @@ class HistoryEntry:
             error=str(raw.get("error") or "")[:400],
             output_path=str(raw.get("output_path") or ""),
             attempts=max(0, int(raw.get("attempts") or 0)) if isinstance(raw.get("attempts"), (int, float)) else 0,
-            finished_at=float(raw.get("finished_at") or time.time()),
+            finished_at=finished_at,
+            started_at=positive_number("started_at"),
+            duration_seconds=positive_number("duration_seconds"),
+            average_speed_mib_s=positive_number("average_speed_mib_s", 100000.0),
+            peak_speed_mib_s=positive_number("peak_speed_mib_s", 100000.0),
+            url_hash=valid_sha256_field(raw.get("url_hash")),
+            sha256=valid_sha256_field(raw.get("sha256")),
         )
+
+
+def valid_sha256_field(value: object) -> str:
+    text = str(value or "").strip().lower()
+    if len(text) != 64:
+        return ""
+    try:
+        int(text, 16)
+    except ValueError:
+        return ""
+    return text
 
 
 @dataclass

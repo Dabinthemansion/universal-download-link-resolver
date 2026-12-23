@@ -9,10 +9,14 @@ import urllib.parse
 from ..models import ContentKind, ResolveResult, ResolveState, ResolverError
 from ..url_safety import host_in_domains
 from .base import (
+    CredentialSpec,
+    HostMatcher,
+    LinkInfo,
     Provider,
+    ProviderCapabilities,
     ProviderContext,
     clean_filename,
-    env_setting,
+    host_from_url,
     parse_size,
     validate_endpoint,
 )
@@ -24,6 +28,15 @@ class PixeldrainProvider(Provider):
     id = "pixeldrain"
     name = "Pixeldrain"
     hosts = ("pixeldrain.com",)
+    host_matcher = HostMatcher(suffixes=("pixeldrain.com",))
+    capabilities = ProviderCapabilities(
+        link_detection=True,
+        metadata=True,
+        direct_download=True,
+        browser_fallback=True,
+        official_api=True,
+        public_access=True,
+    )
 
     def __init__(
         self,
@@ -39,29 +52,38 @@ class PixeldrainProvider(Provider):
         )
         self.api_key_env = api_key_env
 
-    def matches(self, url: str) -> bool:
-        try:
-            host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
-        except ValueError:
-            return False
-        return host == "pixeldrain.com" or host.endswith(".pixeldrain.com")
-
-    @staticmethod
-    def _parse(url: str) -> tuple[str, str | None]:
+    def parse_link(self, url: str) -> LinkInfo:
         parts = urllib.parse.urlsplit(url)
         segments = [urllib.parse.unquote(item) for item in parts.path.split("/") if item]
         if not segments:
-            return "unknown", None
+            return LinkInfo()
         head = segments[0].lower()
         if head == "u" and len(segments) >= 2:
-            return "file", segments[1]
+            return LinkInfo(kind="file", identifier=segments[1])
         if head == "api" and len(segments) >= 3 and segments[1].lower() == "file":
-            return "file", segments[2]
+            return LinkInfo(kind="file", identifier=segments[2])
         if head in ("l", "d") or (
             head == "api" and len(segments) >= 3 and segments[1].lower() == "list"
         ):
-            return "unsupported", None
-        return "unknown", None
+            return LinkInfo(kind="unsupported")
+        return LinkInfo()
+
+    def _api_host(self) -> str:
+        return host_from_url(self.api_base)
+
+    def allowed_api_hosts(self) -> tuple[str, ...]:
+        return (self._api_host(),)
+
+    def credentials(self) -> tuple[CredentialSpec, ...]:
+        return (
+            CredentialSpec(
+                self.api_key_env,
+                required=False,
+                transport="basic",
+                allowed_hosts=self._credential_hosts(),
+                description="Optional Pixeldrain API key for metadata and authenticated downloads.",
+            ),
+        )
 
     @staticmethod
     def _basic_auth(api_key: str) -> str:
@@ -107,7 +129,8 @@ class PixeldrainProvider(Provider):
         )
 
     def resolve(self, ctx: ProviderContext) -> ResolveResult:
-        kind, file_id = self._parse(ctx.input_url)
+        kind = ctx.detection.kind
+        file_id = ctx.detection.identifier
         if kind == "unsupported":
             return ctx.make_result(
                 state=ResolveState.NEEDS_ACTION,
@@ -128,7 +151,7 @@ class PixeldrainProvider(Provider):
                 ),
             )
 
-        api_key = env_setting(self.api_key_env)
+        api_key = ctx.credential(self.api_key_env)
         auth_header = self._basic_auth(api_key) if api_key else None
         headers = {"Authorization": auth_header} if auth_header else None
         quoted_id = urllib.parse.quote(file_id, safe="")

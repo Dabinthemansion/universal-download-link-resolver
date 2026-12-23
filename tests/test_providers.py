@@ -14,10 +14,13 @@ from urllib.parse import parse_qs, parse_qsl, urlsplit
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from vikingfile_resolver import providers as registry
+from vikingfile_resolver.catalog import provider_directory
 from vikingfile_resolver.models import ContentKind, ResolveState, ResolverError
 from vikingfile_resolver.providers import detect_provider, provider_ids, provider_names, providers
 from vikingfile_resolver.providers.base import Provider, api_request
+from vikingfile_resolver.providers.datanodes import DataNodesProvider
 from vikingfile_resolver.providers.dropbox import DropboxProvider
+from vikingfile_resolver.providers.filekeeper import FileKeeperProvider
 from vikingfile_resolver.providers.gofile import GoFileProvider
 from vikingfile_resolver.providers.google_drive import GoogleDriveProvider
 from vikingfile_resolver.providers.mediafire import MediaFireProvider
@@ -30,6 +33,8 @@ from vikingfile_resolver.url_safety import host_in_domains
 FILE_BODY = b"PROVIDER-TEST-FILE:" + b"x" * 200
 TOKEN_ENV_NAMES = (
     "PIXELDRAIN_API_KEY",
+    "DATANODES_API_KEY",
+    "FILEKEEPER_API_KEY",
     "GOFILE_TOKEN",
     "MEDIAFIRE_SESSION_TOKEN",
     "GOOGLE_DRIVE_ACCESS_TOKEN",
@@ -246,6 +251,110 @@ class ProviderFixtureHandler(BaseHTTPRequestHandler):
             return
         if path == "/gofile-signed/signed.iso":
             self._file(FILE_BODY, "gofile-signed.iso", "application/x-iso9660-image")
+            return
+
+        # DataNodes (the direct-link endpoint exists only to catch misuse in tests)
+        if path == "/datanodes/api/file/info":
+            key = (query.get("key") or [""])[0]
+            code = (query.get("file_code") or [""])[0]
+            if key == "dn-rate-key":
+                self._json(429, {"msg": "Too many requests", "status": 429})
+                return
+            if key == "dn-server-key":
+                self._send(500, "server error", content_type="text/plain")
+                return
+            if key == "dn-bad-json-key":
+                self._send(200, "not json", content_type="text/html")
+                return
+            if key != "dn-secret-key":
+                self._json(200, {"msg": "Invalid key", "status": 400})
+                return
+            if code == "dnwrong12345":
+                self._json(
+                    200,
+                    {
+                        "msg": "OK",
+                        "status": 200,
+                        "result": [
+                            {
+                                "filecode": "OTHERCODE999",
+                                "name": "wrong-file.zip",
+                                "status": 200,
+                                "size": 99,
+                            }
+                        ],
+                    },
+                )
+                return
+            if code == "dnforbid1234":
+                self._json(200, {"msg": "This function not allowed in API", "status": 403})
+                return
+            if code == "dnmissing1234":
+                self._json(200, {"msg": "File not found", "status": 404})
+                return
+            if code == "dnempty1234":
+                self._json(200, {"msg": "OK", "status": 200, "result": []})
+                return
+            if code == "dnbadentry123":
+                self._json(
+                    200,
+                    {
+                        "msg": "OK",
+                        "status": 200,
+                        "result": [{"filecode": code, "name": "gone.zip", "status": 404}],
+                    },
+                )
+                return
+            if code == "dnstring1234":
+                self._json(
+                    200,
+                    {
+                        "msg": "OK",
+                        "status": 200,
+                        "result": [
+                            {
+                                "filecode": code,
+                                "name": "datanodes-demo.zip",
+                                "status": 200,
+                                "size": str(len(FILE_BODY)),
+                            }
+                        ],
+                    },
+                )
+                return
+            self._json(
+                200,
+                {
+                    "msg": "OK",
+                    "status": 200,
+                    "result": [
+                        {
+                            "filecode": code,
+                            "name": "datanodes-demo.zip",
+                            "status": 200,
+                            "size": len(FILE_BODY),
+                            "uploaded": "2026-04-01 10:20:52",
+                            "downloads": 42,
+                        }
+                    ],
+                },
+            )
+            return
+        if path == "/datanodes/api/file/direct_link":
+            self._json(
+                200,
+                {
+                    "msg": "OK",
+                    "status": 200,
+                    "result": {
+                        "url": base + "/datanodes-cdn/should-not-be-used.zip",
+                        "size": len(FILE_BODY),
+                    },
+                },
+            )
+            return
+        if path == "/datanodes-cdn/should-not-be-used.zip":
+            self._file(FILE_BODY, "should-not-be-used.zip")
             return
 
         # MediaFire
@@ -516,13 +625,35 @@ class ProviderRegistryTests(ProviderTestBase):
     def test_registry_order_and_detection(self) -> None:
         self.assertEqual(
             provider_ids(),
-            ("vikingfile", "pixeldrain", "gofile", "mediafire", "google_drive", "dropbox", "onedrive", "mega"),
+            (
+                "vikingfile",
+                "pixeldrain",
+                "gofile",
+                "mediafire",
+                "google_drive",
+                "dropbox",
+                "onedrive",
+                "mega",
+                "datanodes",
+                "filekeeper",
+            ),
         )
         self.assertEqual(
             provider_names(),
-            ("VikingFile", "Pixeldrain", "GoFile", "MediaFire", "Google Drive", "Dropbox", "OneDrive", "MEGA"),
+            (
+                "VikingFile",
+                "Pixeldrain",
+                "GoFile",
+                "MediaFire",
+                "Google Drive",
+                "Dropbox",
+                "OneDrive",
+                "MEGA",
+                "DataNodes",
+                "FileKeeper",
+            ),
         )
-        self.assertEqual(len(providers()), 8)
+        self.assertEqual(len(providers()), 10)
         samples = {
             "https://vikingfile.com/f/AbCdEfGhIj": "vikingfile",
             "https://vik1ngf1le.online/f/AbCdEfGhIj": "vikingfile",
@@ -540,6 +671,12 @@ class ProviderRegistryTests(ProviderTestBase):
             "https://contoso.sharepoint.com/:w:/s/demo/AbCdEf": "onedrive",
             "https://mega.nz/file/AbCdEfGh#AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfG": "mega",
             "https://mega.nz/#!AbCdEfGh!AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfG": "mega",
+            "https://datanodes.to/r15jehizbocm/VikingQuest%20Setup.exe": "datanodes",
+            "https://datanodes.to/r15jehizbocm": "datanodes",
+            "https://www.datanodes.to/f/e22883fe38dcd95e40a76b222045d1bb": "datanodes",
+            "https://filekeeper.net/ejlzy0u1lrpv": "filekeeper",
+            "https://filekeeper.net/abcd1234/File.pdf": "filekeeper",
+            "https://filekeeper.net/preview/abcd1234": "filekeeper",
         }
         for url, expected in samples.items():
             with self.subTest(url=url):
@@ -549,6 +686,13 @@ class ProviderRegistryTests(ProviderTestBase):
         self.assertIsNone(detect_provider("https://example.com/files/demo.zip"))
         self.assertIsNone(detect_provider("https://download123.mediafire.com/download/abc/demo.zip"))
         self.assertIsNone(detect_provider("https://store-eu-par-3.gofile.io/download/web/id/demo.bin"))
+        self.assertIsNone(detect_provider("https://s1.datanodes.to/d/xuf4jz/demo.zip"))
+        self.assertIsNone(detect_provider("https://s1.filekeeper.net/upload/01"))
+        self.assertIsNone(detect_provider("https://edge01.fetchio.cc/f/token?sig=abc"))
+        self.assertFalse(DataNodesProvider().matches("https://s1.datanodes.to/d/xuf4jz/demo.zip"))
+        self.assertTrue(DataNodesProvider().matches("https://datanodes.to/r15jehizbocm/demo.zip"))
+        self.assertFalse(FileKeeperProvider().matches("https://s1.filekeeper.net/upload/01"))
+        self.assertTrue(FileKeeperProvider().matches("https://www.filekeeper.net/abcd1234/demo.zip"))
         self.assertFalse(MediaFireProvider().matches("https://download123.mediafire.com/download/abc/demo.zip"))
         self.assertTrue(MediaFireProvider().matches("https://www.mediafire.com/file/abc/demo.zip/file"))
         self.assertFalse(GoFileProvider().matches("https://store-eu-par-3.gofile.io/download/web/id/demo.bin"))
@@ -611,6 +755,14 @@ class ProviderRegistryTests(ProviderTestBase):
         with self.assertRaises(ValueError):
             PixeldrainProvider(web_base="https://pixeldrain.com?token=secret")
         self.assertEqual(PixeldrainProvider(web_base="http://127.0.0.1:9").web_base, "http://127.0.0.1:9")
+        with self.assertRaises(ValueError):
+            DataNodesProvider(web_base="http://datanodes.to")
+        with self.assertRaises(ValueError):
+            DataNodesProvider(api_base="https://datanodes.to?key=secret")
+        self.assertEqual(
+            DataNodesProvider(web_base="http://127.0.0.1:9").web_base,
+            "http://127.0.0.1:9",
+        )
 
 
 class PixeldrainProviderTests(ProviderTestBase):
@@ -1233,6 +1385,377 @@ class MegaProviderTests(ProviderTestBase):
         quota = self.resolve_with(self.provider(), f"https://mega.nz/file/QuotaFil#{MEGA_KEY_TEXT}")
         self.assertEqual(quota.state, ResolveState.NEEDS_ACTION)
         self.assertIn("transfer quota", quota.message.lower())
+
+
+class DataNodesProviderTests(ProviderTestBase):
+    def provider(self) -> DataNodesProvider:
+        return DataNodesProvider(
+            web_base=self.base + "/datanodes",
+            api_base=self.base + "/datanodes/api",
+        )
+
+    @staticmethod
+    def _result_text(result) -> str:
+        return "\n".join(
+            [
+                result.message or "",
+                result.hint or "",
+                " ".join(result.notes),
+                result.final_url or "",
+                result.filename or "",
+                result.provider_name,
+                result.status_text,
+            ]
+        )
+
+    def _assert_no_direct_link(self) -> None:
+        self.assertEqual(self.requests("/datanodes/api/file/direct_link"), [])
+        self.assertEqual(self.requests("/datanodes-cdn/should-not-be-used.zip"), [])
+        for item in self.server.requests:  # type: ignore[attr-defined]
+            self.assertEqual(item["path"], "/datanodes/api/file/info")
+
+    def test_datanodes_public_file_without_key_uses_browser_without_network(self) -> None:
+        url = "https://datanodes.to/r15jehizbocm/VikingQuest%20Setup.exe"
+        result = self.resolve_with(self.provider(), url)
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.kind, ContentKind.OTHER)
+        self.assertEqual(result.provider_name, "DataNodes")
+        self.assertEqual(result.host, "datanodes.to")
+        self.assertEqual(result.download_status, "Action needed")
+        self.assertEqual(result.filename, "VikingQuest Setup.exe")
+        self.assertEqual(result.final_url, url)
+        self.assertTrue(result.can_copy)
+        self.assertFalse(result.can_open_fdm)
+        self.assertIn("Open in browser", result.hint or "")
+        self.assertIn("DATANODES_API_KEY", result.hint or "")
+        self.assertTrue(any("direct-link" in note for note in result.notes))
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+        self.assert_no_cookies()
+
+    def test_datanodes_bare_code_folder_and_non_file_links(self) -> None:
+        bare = self.resolve_with(self.provider(), "https://datanodes.to/r15jehizbocm")
+        self.assertEqual(bare.state, ResolveState.NEEDS_ACTION)
+        self.assertIsNone(bare.filename)
+        self.assertIn("Open in browser", bare.hint or "")
+        self.assertEqual(bare.final_url, "https://datanodes.to/r15jehizbocm")
+
+        http_link = self.resolve_with(
+            self.provider(), "http://datanodes.to/r15jehizbocm/Setup.exe"
+        )
+        self.assertEqual(http_link.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(
+            http_link.final_url, "https://datanodes.to/r15jehizbocm/Setup.exe"
+        )
+        self.assertTrue(http_link.can_copy)
+        self.assertTrue(any("changed to https://" in note for note in http_link.notes))
+        self.assertIn("Open in browser", http_link.hint or "")
+
+        folder = self.resolve_with(
+            self.provider(),
+            "https://www.datanodes.to/f/e22883fe38dcd95e40a76b222045d1bb",
+        )
+        self.assertEqual(folder.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("folder", folder.message.lower())
+        self.assertIn("Open in browser", folder.hint or "")
+        self.assertFalse(folder.can_open_fdm)
+
+        for url in (
+            "https://datanodes.to/pages/api",
+            "https://datanodes.to/login",
+            "https://datanodes.to/abc",
+        ):
+            with self.subTest(url=url):
+                result = self.resolve_with(self.provider(), url)
+                self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+                self.assertIn("not a single-file", result.message.lower())
+                self.assertIn("Open in browser", result.hint or "")
+                self.assertTrue(result.can_copy)
+                self.assertFalse(result.can_open_fdm)
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+
+    def test_datanodes_api_key_reads_metadata_and_never_calls_direct_link(self) -> None:
+        url = "https://datanodes.to/dnfile123456/datanodes-demo.zip"
+        with self.assertLogs("vikingfile_resolver", level="INFO") as logs:
+            result = self.resolve_with(
+                self.provider(), url, env={"DATANODES_API_KEY": "dn-secret-key"}
+            )
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.kind, ContentKind.OTHER)
+        self.assertEqual(result.provider_name, "DataNodes")
+        self.assertEqual(result.download_status, "Action needed")
+        self.assertEqual(result.filename, "datanodes-demo.zip")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertEqual(result.final_url, url)
+        self.assertTrue(result.can_copy)
+        self.assertFalse(result.can_open_fdm)
+        self.assertIn("Open in browser", result.hint or "")
+        self.assertTrue(any("official API" in note for note in result.notes))
+        self.assertTrue(any("DATANODES_API_KEY" in note for note in result.notes))
+        self.assertTrue(any("never part of the final URL" in note for note in result.notes))
+        self.assertNotIn("dn-secret-key", self._result_text(result))
+        self.assertNotIn("dn-secret-key", "\n".join(logs.output))
+        info_calls = self.requests("/datanodes/api/file/info")
+        self.assertEqual(len(info_calls), 1)
+        self.assertEqual(info_calls[0]["query"].get("file_code"), ["dnfile123456"])
+        self.assertEqual(info_calls[0]["query"].get("key"), ["dn-secret-key"])
+        self.assertNotIn("cookie", info_calls[0]["headers"])
+        self._assert_no_direct_link()
+        self.assert_no_cookies()
+
+    def test_datanodes_api_errors_keep_browser_fallback_and_hide_key(self) -> None:
+        cases = (
+            (
+                "bad_key",
+                "https://datanodes.to/dnfile123456/datanodes-demo.zip",
+                "dn-wrong-key",
+                ("did not accept", "DATANODES_API_KEY"),
+            ),
+            (
+                "forbidden",
+                "https://datanodes.to/dnforbid1234/datanodes-demo.zip",
+                "dn-secret-key",
+                ("did not allow",),
+            ),
+            (
+                "missing",
+                "https://datanodes.to/dnmissing1234/datanodes-demo.zip",
+                "dn-secret-key",
+                ("did not return file details",),
+            ),
+            (
+                "rate_limited",
+                "https://datanodes.to/dnfile123456/datanodes-demo.zip",
+                "dn-rate-key",
+                ("limiting",),
+            ),
+            (
+                "server_error",
+                "https://datanodes.to/dnfile123456/datanodes-demo.zip",
+                "dn-server-key",
+                ("not available right now", "500"),
+            ),
+            (
+                "bad_format",
+                "https://datanodes.to/dnfile123456/datanodes-demo.zip",
+                "dn-bad-json-key",
+                ("unexpected format",),
+            ),
+        )
+        for label, url, key, expected_parts in cases:
+            with self.subTest(case=label):
+                self.server.requests.clear()  # type: ignore[attr-defined]
+                result = self.resolve_with(
+                    self.provider(), url, env={"DATANODES_API_KEY": key}
+                )
+                self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+                self.assertEqual(result.final_url, url)
+                self.assertTrue(result.can_copy)
+                self.assertFalse(result.can_open_fdm)
+                self.assertIn("Open in browser", result.hint or "")
+                message = result.message.lower()
+                for part in expected_parts:
+                    self.assertIn(part.lower(), message)
+                self.assertNotIn(key, self._result_text(result))
+                self._assert_no_direct_link()
+                self.assert_no_cookies()
+
+    def test_datanodes_empty_bad_entry_and_string_size(self) -> None:
+        empty = self.resolve_with(
+            self.provider(),
+            "https://datanodes.to/dnempty1234/demo.zip",
+            env={"DATANODES_API_KEY": "dn-secret-key"},
+        )
+        self.assertEqual(empty.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("did not return file details", empty.message.lower())
+        self.assertIn("Open in browser", empty.hint or "")
+
+        gone = self.resolve_with(
+            self.provider(),
+            "https://datanodes.to/dnbadentry123/demo.zip",
+            env={"DATANODES_API_KEY": "dn-secret-key"},
+        )
+        self.assertEqual(gone.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("did not return file details", gone.message.lower())
+        self.assertIn("Open in browser", gone.hint or "")
+
+        string_size = self.resolve_with(
+            self.provider(),
+            "https://datanodes.to/dnstring1234/demo.zip",
+            env={"DATANODES_API_KEY": "dn-secret-key"},
+        )
+        self.assertEqual(string_size.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(string_size.filename, "datanodes-demo.zip")
+        self.assertEqual(string_size.size_bytes, len(FILE_BODY))
+        self.assertIn("Open in browser", string_size.hint or "")
+        self._assert_no_direct_link()
+        self.assert_no_cookies()
+
+    def test_datanodes_http_link_upgrades_with_key_and_mismatched_filecode_is_ignored(self) -> None:
+        url = "http://datanodes.to/dnfile123456/datanodes-demo.zip"
+        result = self.resolve_with(
+            self.provider(), url, env={"DATANODES_API_KEY": "dn-secret-key"}
+        )
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(
+            result.final_url,
+            "https://datanodes.to/dnfile123456/datanodes-demo.zip",
+        )
+        self.assertEqual(result.filename, "datanodes-demo.zip")
+        self.assertTrue(any("changed to https://" in note for note in result.notes))
+        self.assertNotIn("dn-secret-key", self._result_text(result))
+
+        mismatch = self.resolve_with(
+            self.provider(),
+            "https://datanodes.to/dnwrong12345/demo.zip",
+            env={"DATANODES_API_KEY": "dn-secret-key"},
+        )
+        self.assertEqual(mismatch.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("did not return file details", mismatch.message.lower())
+        self.assertEqual(mismatch.filename, "demo.zip")
+        self.assertNotIn("wrong-file.zip", self._result_text(mismatch))
+        self.assertIsNone(mismatch.size_bytes)
+        self.assertIn("Open in browser", mismatch.hint or "")
+        self._assert_no_direct_link()
+        self.assert_no_cookies()
+
+    def test_datanodes_network_error_keeps_browser_fallback_without_leaking_key(self) -> None:
+        url = "https://datanodes.to/dnfile123456/datanodes-demo.zip"
+        failure = ResolverError(
+            "connection failed for https://datanodes.to/api/file/info?key=dn-secret-key",
+            code="provider_network",
+        )
+        with mock.patch(
+            "vikingfile_resolver.providers.base.api_request", side_effect=failure
+        ) as fake_request:
+            result = self.resolve_with(
+                self.provider(), url, env={"DATANODES_API_KEY": "dn-secret-key"}
+            )
+        fake_request.assert_called_once()
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.kind, ContentKind.OTHER)
+        self.assertEqual(result.final_url, url)
+        self.assertEqual(result.filename, "datanodes-demo.zip")
+        self.assertTrue(result.can_copy)
+        self.assertFalse(result.can_open_fdm)
+        self.assertIn("could not be checked", result.message.lower())
+        self.assertIn("Open in browser", result.hint or "")
+        self.assertIn("official API", " ".join(result.notes))
+        self.assertNotIn("dn-secret-key", self._result_text(result))
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+        self.assert_no_cookies()
+
+
+class FileKeeperProviderTests(ProviderTestBase):
+    def provider(self) -> FileKeeperProvider:
+        return FileKeeperProvider()
+
+    def test_filekeeper_public_links_use_browser_only_and_never_call_api(self) -> None:
+        forms = (
+            ("https://filekeeper.net/ejlzy0u1lrpv", None, "https://filekeeper.net/ejlzy0u1lrpv"),
+            (
+                "https://www.filekeeper.net/abcd1234/File.pdf",
+                "File.pdf",
+                "https://www.filekeeper.net/abcd1234/File.pdf",
+            ),
+            ("https://filekeeper.net/preview/abcd1234", None, "https://filekeeper.net/preview/abcd1234"),
+            ("https://filekeeper.net/abc123", None, "https://filekeeper.net/abc123"),
+            ("http://filekeeper.net/abc123/File.pdf", "File.pdf", "https://filekeeper.net/abc123/File.pdf"),
+            ("http://filekeeper.net/abc123", None, "https://filekeeper.net/abc123"),
+        )
+        for url, expected_filename, expected_final in forms:
+            with self.subTest(url=url):
+                result = self.resolve_with(
+                    self.provider(),
+                    url,
+                    env={"FILEKEEPER_API_KEY": "fk-should-not-be-used"},
+                )
+                self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+                self.assertEqual(result.kind, ContentKind.OTHER)
+                self.assertEqual(result.provider_name, "FileKeeper")
+                self.assertEqual(result.host, urlsplit(url).hostname)
+                self.assertEqual(result.download_status, "Action needed")
+                self.assertEqual(result.filename, expected_filename)
+                self.assertEqual(result.final_url, expected_final)
+                if expected_final != url:
+                    self.assertTrue(any("changed to https://" in note for note in result.notes))
+                self.assertTrue(result.can_copy)
+                self.assertFalse(result.can_open_fdm)
+                self.assertIn("browser", result.message.lower())
+                self.assertIn("Open in browser", result.hint or "")
+                notes = " ".join(result.notes)
+                self.assertIn("direct_link", notes)
+                self.assertIn("key query parameter", notes)
+                self.assertIn("not verified", notes)
+                self.assertNotIn("account-scoped", notes)
+                self.assertNotIn("own files", notes)
+                self.assertNotIn("short-lived", notes)
+                self.assertNotIn("fk-should-not-be-used", " ".join([result.message, result.hint or "", notes]))
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+        self.assert_no_cookies()
+
+    def test_filekeeper_folder_and_other_links_are_browser_actions(self) -> None:
+        folder = self.resolve_with(
+            self.provider(), "https://filekeeper.net/folder/abc123"
+        )
+        self.assertEqual(folder.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("folder", folder.message.lower())
+        self.assertIn("Open in browser", folder.hint or "")
+        self.assertFalse(folder.can_open_fdm)
+
+        for url in (
+            "https://filekeeper.net/",
+            "https://filekeeper.net/pages/api",
+            "https://filekeeper.net/preview/",
+            "https://filekeeper.net/abc123/File.pdf/extra",
+        ):
+            with self.subTest(url=url):
+                result = self.resolve_with(self.provider(), url)
+                self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+                self.assertIn("not a single-file", result.message.lower())
+                self.assertIn("Open in browser", result.hint or "")
+                self.assertTrue(result.can_copy)
+                self.assertFalse(result.can_open_fdm)
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+        self.assert_no_cookies()
+
+    def test_filekeeper_subdomains_and_cdn_links_are_not_share_pages(self) -> None:
+        self.assertFalse(FileKeeperProvider().matches("https://s1.filekeeper.net/upload/01"))
+        self.assertFalse(FileKeeperProvider().matches("https://edge01.fetchio.cc/f/token?sig=abc"))
+        self.assertIsNone(detect_provider("https://s1.filekeeper.net/upload/01"))
+        self.assertIsNone(detect_provider("https://edge01.fetchio.cc/f/token?sig=abc"))
+
+
+class ProviderCatalogTests(unittest.TestCase):
+    def test_provider_directory_lists_browser_flows_and_key_states(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            rows = provider_directory()
+        self.assertEqual(len(rows), 10)
+        self.assertEqual([row["id"] for row in rows[-2:]], ["datanodes", "filekeeper"])
+        by_id = {row["id"]: row for row in rows}
+        self.assertEqual(by_id["datanodes"]["status"], "BROWSER STEP")
+        self.assertEqual(by_id["datanodes"]["tone"], "info")
+        self.assertIn("DATANODES_API_KEY", by_id["datanodes"]["detail"])
+        self.assertEqual(by_id["filekeeper"]["status"], "BROWSER STEP")
+        self.assertEqual(by_id["filekeeper"]["tone"], "info")
+
+        with mock.patch.dict(
+            os.environ, {"DATANODES_API_KEY": "dn-secret-value"}, clear=True
+        ):
+            rows = provider_directory()
+        by_id = {row["id"]: row for row in rows}
+        self.assertEqual(by_id["datanodes"]["status"], "KEY SET")
+        self.assertEqual(by_id["datanodes"]["tone"], "success")
+        self.assertIn("DATANODES_API_KEY", by_id["datanodes"]["detail"])
+        self.assertNotIn("dn-secret-value", str(rows))
+        self.assertEqual(by_id["filekeeper"]["status"], "BROWSER STEP")
+
+        with mock.patch.dict(
+            os.environ, {"FILEKEEPER_API_KEY": "fk-should-not-be-used"}, clear=True
+        ):
+            rows = provider_directory()
+        by_id = {row["id"]: row for row in rows}
+        self.assertEqual(by_id["filekeeper"]["status"], "BROWSER STEP")
+        self.assertNotIn("fk-should-not-be-used", str(rows))
 
 
 if __name__ == "__main__":

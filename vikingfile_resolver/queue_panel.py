@@ -21,8 +21,10 @@ from .download_managers import manager_display_name, manager_ids
 from .models import ResolveState
 from .queue_engine import DownloadQueue
 from .queue_models import (
+    AUTO_MANAGER,
     MANAGER_ORDER,
     PRIORITY_ORDER,
+    ROUTING_PREFERENCES,
     QUEUE_STATUSES,
     QueueError,
     QueueItem,
@@ -33,103 +35,38 @@ from .queue_models import (
     format_time,
 )
 from .queue_store import QueueStore
+from .ui_kit import collect_tk_garbage, heading_text
+from .theme import (
+    FONT_DISPLAY,
+    FONT_MONO,
+    FONT_UI,
+    RADIUS_CONTROL,
+    normalize_accent,
+    palette_for,
+)
 
 log = logging.getLogger(__name__)
 
-UI_FONT = "Segoe UI"
-MONO_FONT = "Consolas"
+UI_FONT = FONT_UI
+MONO_FONT = FONT_MONO
+DISPLAY_FONT = FONT_DISPLAY
 
-LIGHT = {
-    "bg": "#F3F5FB",
-    "card": "#FFFFFF",
-    "ink": "#14203A",
-    "muted": "#667085",
-    "border": "#E1E7F2",
-    "soft": "#F8F9FD",
-    "soft_border": "#DDE3F0",
-    "accent": "#4353E8",
-    "accent_hover": "#3544CC",
-    "accent_fg": "#FFFFFF",
-    "accent_soft": "#EEF2FF",
-    "accent_text": "#3538CD",
-    "input": "#FAFBFE",
-    "input_border": "#D5DCEC",
-    "placeholder": "#98A2B3",
-    "menu_bg": "#EEF1F8",
-    "menu_button": "#E0E6F2",
-    "menu_hover": "#CFD7E9",
-    "dropdown": "#FFFFFF",
-    "dropdown_hover": "#EEF2FF",
-    "track": "#E8ECF5",
-    "scroll": "#C6CFE3",
-    "scroll_hover": "#AAB6D0",
-    "success_bg": "#EAF8F1",
-    "success_fg": "#0E7250",
-    "success_border": "#B5E7D0",
-    "warning_bg": "#FFF6E6",
-    "warning_fg": "#915100",
-    "warning_border": "#F2D39E",
-    "error_bg": "#FDEDEC",
-    "error_fg": "#A3261D",
-    "error_border": "#F3C0BC",
-    "info_bg": "#EEF2FF",
-    "info_fg": "#3538CD",
-    "info_border": "#C7D2FE",
-    "paused_bg": "#FFF6E6",
-    "paused_fg": "#915100",
-    "paused_border": "#F2D39E",
-    "cancelled_bg": "#EEF1F7",
-    "cancelled_fg": "#667085",
-    "cancelled_border": "#E1E7F2",
-}
-
-DARK = {
-    "bg": "#0F172A",
-    "card": "#162033",
-    "ink": "#F1F5F9",
-    "muted": "#94A3B8",
-    "border": "#26344B",
-    "soft": "#1B2740",
-    "soft_border": "#2D3B55",
-    "accent": "#6D83FF",
-    "accent_hover": "#5B70E8",
-    "accent_fg": "#FFFFFF",
-    "accent_soft": "#1E2A52",
-    "accent_text": "#A5B4FC",
-    "input": "#111B2E",
-    "input_border": "#334155",
-    "placeholder": "#64748B",
-    "menu_bg": "#1E2A44",
-    "menu_button": "#2A3956",
-    "menu_hover": "#344463",
-    "dropdown": "#1B2740",
-    "dropdown_hover": "#2A3A5C",
-    "track": "#24324B",
-    "scroll": "#3B4B68",
-    "scroll_hover": "#526587",
-    "success_bg": "#123528",
-    "success_fg": "#6EE7B7",
-    "success_border": "#1E5A43",
-    "warning_bg": "#3B2A12",
-    "warning_fg": "#FCD34D",
-    "warning_border": "#6B4A1F",
-    "error_bg": "#3A1B1B",
-    "error_fg": "#FCA5A5",
-    "error_border": "#6B2F2F",
-    "info_bg": "#1E2A52",
-    "info_fg": "#A5B4FC",
-    "info_border": "#33448A",
-    "paused_bg": "#332B12",
-    "paused_fg": "#FDE68A",
-    "paused_border": "#61501F",
-    "cancelled_bg": "#243044",
-    "cancelled_fg": "#CBD5E1",
-    "cancelled_border": "#3A4A63",
-}
+# Palette snapshots kept for compatibility with callers that import LIGHT / DARK.
+LIGHT = palette_for("light", "ember")
+DARK = palette_for("dark", "ember")
 
 FILTER_OPTIONS = ("All",) + QUEUE_STATUSES
+AUTO_MANAGER_LABEL = "Auto (recommended)"
 MANAGER_TO_LABEL = {key: manager_display_name(key) for key in MANAGER_ORDER}
+MANAGER_OPTION_LABELS = (AUTO_MANAGER_LABEL,) + tuple(MANAGER_TO_LABEL[key] for key in MANAGER_ORDER)
 LABEL_TO_MANAGER = {value: key for key, value in MANAGER_TO_LABEL.items()}
+LABEL_TO_MANAGER[AUTO_MANAGER_LABEL] = AUTO_MANAGER
+ROUTING_PREFERENCE_LABELS = {
+    "balanced": "Balanced",
+    "speed": "Prefer measured speed",
+    "resume": "Prefer resume support",
+}
+ROUTING_LABEL_TO_PREFERENCE = {value: key for key, value in ROUTING_PREFERENCE_LABELS.items()}
 STATUS_TONES = {
     "Waiting": ("info_bg", "info_border", "info_fg"),
     "Resolving": ("info_bg", "info_border", "info_fg"),
@@ -174,7 +111,8 @@ class QueuePanel(ctk.CTkScrollableFrame):
         on_theme_change: Callable[[bool], None] | None = None,
         store: QueueStore | None = None,
         engine: DownloadQueue | None = None,
-    ):
+        accent: str = "ember",
+    ) -> None:
         super().__init__(
             master,
             fg_color=LIGHT["bg"],
@@ -182,6 +120,8 @@ class QueuePanel(ctk.CTkScrollableFrame):
             scrollbar_button_color=LIGHT["scroll"],
             scrollbar_button_hover_color=LIGHT["scroll_hover"],
         )
+        self._accent = normalize_accent(accent)
+        self._last_view: QueueView | None = None
         self._get_result = get_result
         self._on_unread_change = on_unread_change
         self._on_theme_change = on_theme_change
@@ -219,8 +159,12 @@ class QueuePanel(ctk.CTkScrollableFrame):
             self._owns_engine = True
         settings = self.engine.settings
         self._theme = settings.theme if settings.theme in {"light", "dark"} else "light"
-        self.c = DARK if self._theme == "dark" else LIGHT
-        self.configure(fg_color=self.c["bg"])
+        self.c = palette_for(self._theme, self._accent)
+        self.configure(
+            fg_color=self.c["bg"],
+            scrollbar_button_color=self.c["scroll"],
+            scrollbar_button_hover_color=self.c["scroll_hover"],
+        )
         self._manager_infos: dict[str, object] = {}
         self._manager_available: dict[str, bool] = {}
         self._build_ui()
@@ -257,16 +201,11 @@ class QueuePanel(ctk.CTkScrollableFrame):
 
     def _card(self, *, top_pad: int = 12, bottom_pad: int = 0) -> tuple[ctk.CTkFrame, ctk.CTkFrame]:
         c = self.c
-        card = ctk.CTkFrame(
-            self,
-            fg_color=c["card"],
-            corner_radius=16,
-            border_width=1,
-            border_color=c["border"],
-        )
-        card.pack(fill="x", padx=24, pady=(top_pad, bottom_pad))
+        _ = c
+        card = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
+        card.pack(fill="x", padx=28, pady=(top_pad, bottom_pad))
         inner = ctk.CTkFrame(card, fg_color="transparent")
-        inner.pack(fill="x", padx=18, pady=(12, 12))
+        inner.pack(fill="x", pady=(8, 10))
         return card, inner
 
     def _section_header(
@@ -275,25 +214,42 @@ class QueuePanel(ctk.CTkScrollableFrame):
         c = self.c
         header = ctk.CTkFrame(parent, fg_color="transparent")
         header.pack(fill="x")
-        ctk.CTkLabel(
-            header,
-            text=title,
-            font=ctk.CTkFont(family=UI_FONT, size=11, weight="bold"),
-            text_color=c["muted"],
-            anchor="w",
-        ).pack(side="left")
+        if " / " in title:
+            index, label = title.split(" / ", 1)
+            ctk.CTkLabel(
+                header,
+                text=index.strip(),
+                font=ctk.CTkFont(family=MONO_FONT, size=9, weight="bold"),
+                text_color=c["accent_text"],
+                anchor="w",
+            ).pack(side="left", padx=(0, 5), anchor="s", pady=(0, 3))
+            ctk.CTkLabel(
+                header,
+                text=heading_text(label),
+                font=ctk.CTkFont(family=DISPLAY_FONT, size=16, weight="bold"),
+                text_color=c["ink"],
+                anchor="w",
+            ).pack(side="left", anchor="s")
+        else:
+            ctk.CTkLabel(
+                header,
+                text=heading_text(title),
+                font=ctk.CTkFont(family=DISPLAY_FONT, size=16, weight="bold"),
+                text_color=c["ink"],
+                anchor="w",
+            ).pack(side="left", anchor="s")
         sub_label = None
         if subtitle:
             sub_label = ctk.CTkLabel(
                 parent,
                 text=subtitle,
-                font=ctk.CTkFont(family=UI_FONT, size=11),
+                font=ctk.CTkFont(family=UI_FONT, size=10),
                 text_color=c["muted"],
                 anchor="w",
                 justify="left",
                 wraplength=max(300, self._width - 130),
             )
-            sub_label.pack(fill="x", pady=(4, 8))
+            sub_label.pack(fill="x", pady=(3, 9))
             self._wrap_labels.append(sub_label)
         return header, sub_label
 
@@ -306,13 +262,13 @@ class QueuePanel(ctk.CTkScrollableFrame):
             text=text,
             width=width,
             height=height,
-            corner_radius=9,
+            corner_radius=RADIUS_CONTROL,
             border_width=0,
             fg_color=c["accent"],
             hover_color=c["accent_hover"],
             text_color=c["accent_fg"],
             text_color_disabled=c["muted"],
-            font=ctk.CTkFont(family=UI_FONT, size=12, weight="bold"),
+            font=ctk.CTkFont(family=UI_FONT, size=11, weight="bold"),
             command=command,
         )
 
@@ -325,14 +281,14 @@ class QueuePanel(ctk.CTkScrollableFrame):
             text=text,
             width=width,
             height=height,
-            corner_radius=9,
+            corner_radius=RADIUS_CONTROL,
             border_width=1,
-            border_color=c["input_border"],
-            fg_color=c["card"],
-            hover_color=c["menu_bg"],
+            border_color=c["rule"],
+            fg_color="transparent",
+            hover_color=c["panel_alt"],
             text_color=c["ink"],
             text_color_disabled=c["muted"],
-            font=ctk.CTkFont(family=UI_FONT, size=12, weight="bold"),
+            font=ctk.CTkFont(family=UI_FONT, size=10, weight="bold"),
             command=command,
         )
 
@@ -347,28 +303,28 @@ class QueuePanel(ctk.CTkScrollableFrame):
         width: int = 68,
     ) -> ctk.CTkButton:
         c = self.c
-        fg = c["accent"] if primary else c["card"]
-        hover = c["accent_hover"] if primary else c["menu_bg"]
+        fg = c["accent"] if primary else "transparent"
+        hover = c["accent_hover"] if primary else c["panel_alt"]
         fg_text = c["accent_fg"] if primary else c["ink"]
-        border = c["accent"] if primary else c["input_border"]
+        border = c["accent"] if primary else c["bg"]
         if tone == "danger":
-            fg = c["error_bg"]
-            hover = c["error_border"]
+            fg = "transparent"
+            hover = c["error_bg"]
             fg_text = c["error_fg"]
-            border = c["error_border"]
+            border = c["bg"]
         return ctk.CTkButton(
             parent,
             text=text,
             width=width,
-            height=28,
-            corner_radius=8,
-            border_width=1,
+            height=26,
+            corner_radius=3,
+            border_width=0,
             border_color=border,
             fg_color=fg,
             hover_color=hover,
             text_color=fg_text,
             text_color_disabled=c["muted"],
-            font=ctk.CTkFont(family=UI_FONT, size=10, weight="bold"),
+            font=ctk.CTkFont(family=UI_FONT, size=9, weight="bold"),
             command=command,
         )
 
@@ -382,6 +338,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
         width: int = 130,
         height: int = 30,
         font_size: int = 11,
+        surface: str = "card",
     ) -> ctk.CTkOptionMenu:
         c = self.c
         return ctk.CTkOptionMenu(
@@ -391,10 +348,10 @@ class QueuePanel(ctk.CTkScrollableFrame):
             command=command,
             width=width,
             height=height,
-            corner_radius=8,
-            fg_color=c["menu_bg"],
-            button_color=c["menu_button"],
-            button_hover_color=c["menu_hover"],
+            corner_radius=4,
+            fg_color=c["bg"] if surface == "row" else c["panel_alt"],
+            button_color=c["bg"] if surface == "row" else c["menu_button"],
+            button_hover_color=c["panel_alt"] if surface == "row" else c["menu_hover"],
             text_color=c["ink"],
             text_color_disabled=c["muted"],
             dropdown_fg_color=c["dropdown"],
@@ -422,14 +379,14 @@ class QueuePanel(ctk.CTkScrollableFrame):
             onvalue=True,
             offvalue=False,
             command=command,
-            checkbox_width=19,
-            checkbox_height=19,
-            corner_radius=6,
+            checkbox_width=18,
+            checkbox_height=18,
+            corner_radius=3,
             border_width=2,
             border_color=c["placeholder"],
             fg_color=c["accent"],
             hover_color=c["accent_hover"],
-            checkmark_color="#FFFFFF",
+            checkmark_color=c["on_accent"],
             text_color=c["ink"],
             font=ctk.CTkFont(family=UI_FONT, size=font_size),
         )
@@ -448,7 +405,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
             textvariable=variable,
             placeholder_text=placeholder,
             height=height,
-            corner_radius=8,
+            corner_radius=4,
             border_width=1,
             border_color=c["input_border"],
             fg_color=c["input"],
@@ -474,21 +431,22 @@ class QueuePanel(ctk.CTkScrollableFrame):
                 "out of logs and are removed from every download-manager process. Completed, failed and "
                 "cancelled results are kept in local queue history."
             ),
-            font=ctk.CTkFont(family=UI_FONT, size=10),
-            text_color=self.c["muted"],
+            font=ctk.CTkFont(family=MONO_FONT, size=9),
+            text_color=self.c["text_dim"],
             anchor="center",
             justify="center",
             wraplength=max(300, self._width - 80),
-        ).pack(fill="x", padx=24, pady=(8, 10))
+        ).pack(fill="x", padx=28, pady=(12, 18))
+        self._wrap_labels.append(self.winfo_children()[-1])  # type: ignore[arg-type]
 
     def _build_header_card(self) -> None:
-        _card, inner = self._card(top_pad=14)
+        _card, inner = self._card(top_pad=4)
         header, subtitle = self._section_header(
             inner,
-            "SMART DOWNLOAD QUEUE",
+            "SYSTEM / QUEUE ENGINE",
             (
-                "Add several links, choose a manager for each item, and let the queue schedule, retry and "
-                "track them. A manager is never reported as completed only because it was launched."
+                "Resolve links anonymously, schedule real transfers and track actual manager state. "
+                "A process launch is never reported as a completed download."
             ),
         )
         _ = subtitle
@@ -497,17 +455,17 @@ class QueuePanel(ctk.CTkScrollableFrame):
             "Light theme" if self._theme == "dark" else "Dark theme",
             self._toggle_theme,
             width=104,
-            height=28,
+            height=27,
         )
         self.theme_button.pack(side="right")
         self.refresh_button = self._secondary_button(
-            header, "Refresh managers", self._on_refresh_managers, width=128, height=28
+            header, "Refresh managers", self._on_refresh_managers, width=128, height=27
         )
         self.refresh_button.pack(side="right", padx=(0, 8))
         self.managers_status = ctk.CTkLabel(
             inner,
             text="",
-            font=ctk.CTkFont(family=UI_FONT, size=11),
+            font=ctk.CTkFont(family=UI_FONT, size=10),
             text_color=self.c["muted"],
             anchor="w",
             justify="left",
@@ -520,10 +478,10 @@ class QueuePanel(ctk.CTkScrollableFrame):
         _card, inner = self._card()
         self._section_header(
             inner,
-            "ADD DOWNLOADS",
+            "01 / ADD DOWNLOADS",
             (
-                "Paste one or more links, one per line. Links are resolved in the background and can use "
-                "different managers. Supported hosts and direct file links are accepted."
+                "Paste one or more links, one per line. Each item can use a different manager and priority. "
+                "Supported hosts and direct file links are accepted."
             ),
         )
         form = ctk.CTkFrame(inner, fg_color="transparent")
@@ -537,19 +495,19 @@ class QueuePanel(ctk.CTkScrollableFrame):
         ctk.CTkLabel(
             left,
             text="LINKS (ONE PER LINE)",
-            font=ctk.CTkFont(family=UI_FONT, size=9, weight="bold"),
-            text_color=self.c["muted"],
+            font=ctk.CTkFont(family=MONO_FONT, size=8, weight="bold"),
+            text_color=self.c["text_dim"],
             anchor="w",
-        ).grid(row=0, column=0, sticky="w", pady=(0, 3))
+        ).grid(row=0, column=0, sticky="w", pady=(0, 4))
         self.add_box = ctk.CTkTextbox(
             left,
-            height=74,
-            corner_radius=9,
+            height=76,
+            corner_radius=4,
             border_width=1,
             border_color=self.c["input_border"],
             fg_color=self.c["input"],
             text_color=self.c["ink"],
-            font=ctk.CTkFont(family=UI_FONT, size=12),
+            font=ctk.CTkFont(family=MONO_FONT, size=10),
             wrap="word",
         )
         self.add_box.grid(row=1, column=0, sticky="ew")
@@ -561,18 +519,22 @@ class QueuePanel(ctk.CTkScrollableFrame):
         ctk.CTkLabel(
             right,
             text="MANAGER",
-            font=ctk.CTkFont(family=UI_FONT, size=9, weight="bold"),
-            text_color=self.c["muted"],
+            font=ctk.CTkFont(family=MONO_FONT, size=8, weight="bold"),
+            text_color=self.c["text_dim"],
             anchor="w",
-        ).grid(row=0, column=0, sticky="w", pady=(0, 3))
+        ).grid(row=0, column=0, sticky="w", pady=(0, 4))
         default_manager = self.engine.settings.default_manager
-        if default_manager not in MANAGER_TO_LABEL:
-            default_manager = "aria2"
-        self.default_manager_var = tk.StringVar(value=MANAGER_TO_LABEL[default_manager])
+        if default_manager == AUTO_MANAGER:
+            default_label = AUTO_MANAGER_LABEL
+        elif default_manager in MANAGER_TO_LABEL:
+            default_label = MANAGER_TO_LABEL[default_manager]
+        else:
+            default_label = AUTO_MANAGER_LABEL
+        self.default_manager_var = tk.StringVar(value=default_label)
         self.default_manager_menu = self._option_menu(
             right,
             self.default_manager_var,
-            [MANAGER_TO_LABEL[key] for key in MANAGER_ORDER],
+            list(MANAGER_OPTION_LABELS),
             self._on_default_manager_changed,
             width=184,
             height=30,
@@ -581,10 +543,10 @@ class QueuePanel(ctk.CTkScrollableFrame):
         ctk.CTkLabel(
             right,
             text="PRIORITY",
-            font=ctk.CTkFont(family=UI_FONT, size=9, weight="bold"),
-            text_color=self.c["muted"],
+            font=ctk.CTkFont(family=MONO_FONT, size=8, weight="bold"),
+            text_color=self.c["text_dim"],
             anchor="w",
-        ).grid(row=2, column=0, sticky="w", pady=(0, 3))
+        ).grid(row=2, column=0, sticky="w", pady=(2, 4))
         self.default_priority_var = tk.StringVar(value="Normal")
         self.default_priority_menu = self._option_menu(
             right,
@@ -608,46 +570,62 @@ class QueuePanel(ctk.CTkScrollableFrame):
         self.add_status = ctk.CTkLabel(
             actions,
             text="",
-            font=ctk.CTkFont(family=UI_FONT, size=11),
+            font=ctk.CTkFont(family=UI_FONT, size=10),
             text_color=self.c["muted"],
             anchor="w",
             justify="left",
-            wraplength=520,
+            wraplength=420,
         )
         self.add_status.pack(side="left", padx=(12, 0), fill="x", expand=True)
         self._wrap_labels.append(self.add_status)
+        self.routing_hint = ctk.CTkLabel(
+            inner,
+            text="",
+            font=ctk.CTkFont(family=UI_FONT, size=10),
+            text_color=self.c["muted"],
+            anchor="w",
+            justify="left",
+            wraplength=max(300, self._width - 130),
+        )
+        self.routing_hint.pack(fill="x", pady=(6, 0))
+        self._wrap_labels.append(self.routing_hint)
 
     def _build_overview_card(self) -> None:
         _card, inner = self._card()
-        header, _ = self._section_header(inner, "QUEUE OVERVIEW")
+        header, _ = self._section_header(inner, "02 / QUEUE MONITOR")
         self.overview_badge = ctk.CTkLabel(
             header,
             text="IDLE",
-            font=ctk.CTkFont(family=UI_FONT, size=9, weight="bold"),
+            font=ctk.CTkFont(family=MONO_FONT, size=9, weight="bold"),
             text_color=self.c["muted"],
-            fg_color=self.c["track"],
-            corner_radius=9,
-            height=22,
+            fg_color="transparent",
+            corner_radius=0,
+            height=20,
             width=84,
         )
         self.overview_badge.pack(side="right")
         self.overall_title = ctk.CTkLabel(
             inner,
             text="No downloads in the queue",
-            font=ctk.CTkFont(family=UI_FONT, size=13, weight="bold"),
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=22, weight="bold"),
             text_color=self.c["ink"],
             anchor="w",
         )
-        self.overall_title.pack(fill="x", pady=(0, 2))
+        self.overall_title.pack(fill="x", pady=(2, 2))
         self.overall_bar = ctk.CTkProgressBar(
-            inner, height=11, corner_radius=6, fg_color=self.c["track"], progress_color=self.c["accent"]
+            inner, height=5, corner_radius=0, fg_color=self.c["track"], progress_color=self.c["accent"]
         )
-        self.overall_bar.pack(fill="x", pady=(2, 4))
+        self.overall_bar.pack(fill="x", pady=(5, 3))
         self.overall_bar.set(0.0)
+        self.status_strip = tk.Canvas(
+            inner, height=4, bg=self.c["bg"], highlightthickness=0, bd=0
+        )
+        self.status_strip.pack(fill="x", pady=(0, 6))
+        self.status_strip.bind("<Configure>", lambda _e: self._draw_status_strip())
         self.overall_counts = ctk.CTkLabel(
             inner,
             text="0 active · 0 waiting · 0 paused · 0 completed · 0 failed",
-            font=ctk.CTkFont(family=UI_FONT, size=11),
+            font=ctk.CTkFont(family=MONO_FONT, size=9),
             text_color=self.c["muted"],
             anchor="w",
             justify="left",
@@ -657,7 +635,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
         self.overall_stats = ctk.CTkLabel(
             inner,
             text="Overall progress 0% · Speed 0.00 MiB/s · ETA —",
-            font=ctk.CTkFont(family=UI_FONT, size=11, weight="bold"),
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=14, weight="bold"),
             text_color=self.c["ink"],
             anchor="w",
             justify="left",
@@ -681,11 +659,11 @@ class QueuePanel(ctk.CTkScrollableFrame):
         search_row.pack(fill="x", pady=(8, 0))
         ctk.CTkLabel(
             search_row,
-            text="Search",
-            font=ctk.CTkFont(family=UI_FONT, size=12),
-            text_color=self.c["muted"],
+            text="SEARCH",
+            font=ctk.CTkFont(family=MONO_FONT, size=8, weight="bold"),
+            text_color=self.c["text_dim"],
             anchor="w",
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 7))
         self.search_var = tk.StringVar(value=self._search_text)
         self.search_entry = self._entry(
             search_row, self.search_var, placeholder="Name, filename, provider or host", height=32
@@ -694,11 +672,11 @@ class QueuePanel(ctk.CTkScrollableFrame):
         self.search_entry.bind("<KeyRelease>", self._on_search_changed)
         ctk.CTkLabel(
             search_row,
-            text="Filter",
-            font=ctk.CTkFont(family=UI_FONT, size=12),
-            text_color=self.c["muted"],
+            text="FILTER",
+            font=ctk.CTkFont(family=MONO_FONT, size=8, weight="bold"),
+            text_color=self.c["text_dim"],
             anchor="w",
-        ).pack(side="left", padx=(10, 6))
+        ).pack(side="left", padx=(10, 7))
         self.filter_var = tk.StringVar(value=self._filter_value)
         self.filter_menu = self._option_menu(
             search_row, self.filter_var, FILTER_OPTIONS, self._on_filter_changed, width=122, height=32
@@ -713,21 +691,20 @@ class QueuePanel(ctk.CTkScrollableFrame):
         )
         self.filter_count.pack(side="left", padx=(8, 0))
 
-        self.notification_banner = ctk.CTkFrame(
-            inner,
-            fg_color=self.c["info_bg"],
-            corner_radius=11,
-            border_width=1,
-            border_color=self.c["info_border"],
-        )
+        self.notification_banner = ctk.CTkFrame(inner, fg_color="transparent", corner_radius=0)
         self.notification_banner.pack(fill="x", pady=(10, 0))
+        self.notification_rule = ctk.CTkFrame(
+            self.notification_banner, width=3, height=1, fg_color=self.c["info"], corner_radius=0
+        )
+        self.notification_rule.pack(side="left", fill="y")
+        self.notification_rule.pack_propagate(False)
         banner_inner = ctk.CTkFrame(self.notification_banner, fg_color="transparent")
-        banner_inner.pack(fill="x", padx=12, pady=(7, 7))
+        banner_inner.pack(side="left", fill="x", expand=True, padx=(11, 0), pady=(3, 4))
         self.banner_title = ctk.CTkLabel(
             banner_inner,
             text="No notifications yet",
-            font=ctk.CTkFont(family=UI_FONT, size=12, weight="bold"),
-            text_color=self.c["info_fg"],
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=12, weight="bold"),
+            text_color=self.c["info"],
             anchor="w",
             justify="left",
             wraplength=max(300, self._width - 150),
@@ -736,8 +713,8 @@ class QueuePanel(ctk.CTkScrollableFrame):
         self.banner_message = ctk.CTkLabel(
             banner_inner,
             text="Download events that you enable will appear here.",
-            font=ctk.CTkFont(family=UI_FONT, size=11),
-            text_color=self.c["info_fg"],
+            font=ctk.CTkFont(family=UI_FONT, size=10),
+            text_color=self.c["text"],
             anchor="w",
             justify="left",
             wraplength=max(300, self._width - 150),
@@ -749,21 +726,21 @@ class QueuePanel(ctk.CTkScrollableFrame):
         _card, inner = self._card()
         header, subtitle = self._section_header(
             inner,
-            "DOWNLOAD QUEUE",
+            "03 / TRANSFER LEDGER",
             (
-                "Each row shows the name and filename, provider, manager, size, progress, speed, ETA and "
-                "status. Drag the handle at the left to reorder. Priority High runs before Normal and Low."
+                "Rows show provider, manager, size, progress, speed, ETA and status. Drag the left handle "
+                "to reorder. High priority runs before Normal and Low."
             ),
         )
         _ = subtitle
         self.queue_hint = ctk.CTkLabel(
             header,
             text="",
-            font=ctk.CTkFont(family=UI_FONT, size=11),
+            font=ctk.CTkFont(family=UI_FONT, size=10),
             text_color=self.c["muted"],
             anchor="e",
             justify="right",
-            wraplength=440,
+            wraplength=380,
         )
         self.queue_hint.pack(side="right")
         self._wrap_labels.append(self.queue_hint)
@@ -772,7 +749,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
         self.empty_label = ctk.CTkLabel(
             inner,
             text="No downloads in the queue yet. Paste one or more links above and select Add to queue.",
-            font=ctk.CTkFont(family=UI_FONT, size=12),
+            font=ctk.CTkFont(family=UI_FONT, size=11),
             text_color=self.c["muted"],
             anchor="w",
             justify="left",
@@ -785,7 +762,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
         _card, inner = self._card()
         self._section_header(
             inner,
-            "QUEUE SETTINGS",
+            "04 / SCHEDULING & DESTINATION",
             (
                 "Limits apply when a download starts. Sequential mode runs one download at a time. Limits "
                 "per host reduce rapid repeated requests to one hosting provider."
@@ -796,7 +773,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
         grid.pack(fill="x")
         grid.grid_columnconfigure(1, weight=1)
         grid.grid_columnconfigure(3, weight=1)
-        label_font = ctk.CTkFont(family=UI_FONT, size=12)
+        label_font = ctk.CTkFont(family=UI_FONT, size=11)
 
         def label(text: str, row: int, column: int) -> None:
             ctk.CTkLabel(grid, text=text, font=label_font, text_color=self.c["muted"], anchor="w").grid(
@@ -859,6 +836,31 @@ class QueuePanel(ctk.CTkScrollableFrame):
         )
         self.retry_interval_menu.grid(row=3, column=3, sticky="w", pady=4)
 
+        label("Auto routing preference", 4, 0)
+        self.routing_pref_var = tk.StringVar(
+            value=ROUTING_PREFERENCE_LABELS.get(settings.routing_preference, "Balanced")
+        )
+        self.routing_pref_menu = self._option_menu(
+            grid,
+            self.routing_pref_var,
+            [ROUTING_PREFERENCE_LABELS[key] for key in ROUTING_PREFERENCES],
+            self._on_settings_changed,
+            width=196,
+            height=32,
+        )
+        self.routing_pref_menu.grid(row=4, column=1, sticky="w", pady=4, padx=(0, 18))
+        self.routing_help_label = ctk.CTkLabel(
+            grid,
+            text="Used only when Manager is Auto (recommended).",
+            font=ctk.CTkFont(family=UI_FONT, size=10),
+            text_color=self.c["muted"],
+            anchor="w",
+            justify="left",
+            wraplength=280,
+        )
+        self.routing_help_label.grid(row=4, column=2, columnspan=2, sticky="w", pady=4)
+        self._wrap_labels.append(self.routing_help_label)
+
         checks = ctk.CTkFrame(inner, fg_color="transparent")
         checks.pack(fill="x", pady=(8, 0))
         self.auto_retry_var = tk.BooleanVar(value=settings.auto_retry)
@@ -877,7 +879,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
         )
         self.delete_temp_check.pack(side="left")
 
-        ctk.CTkLabel(
+        settings_help = ctk.CTkLabel(
             inner,
             text=(
                 "Existing files are never overwritten: duplicate names get a number such as “file (1).bin”. "
@@ -890,7 +892,9 @@ class QueuePanel(ctk.CTkScrollableFrame):
             anchor="w",
             justify="left",
             wraplength=max(300, self._width - 130),
-        ).pack(fill="x", pady=(8, 0))
+        )
+        settings_help.pack(fill="x", pady=(8, 0))
+        self._wrap_labels.append(settings_help)
         self.settings_note = ctk.CTkLabel(
             inner,
             text="",
@@ -907,8 +911,8 @@ class QueuePanel(ctk.CTkScrollableFrame):
         _card, inner = self._card()
         header, _ = self._section_header(
             inner,
-            "NOTIFICATIONS",
-            "Choose which events create an in-app notification. The latest event appears in the Queue overview.",
+            "05 / EVENT FEED",
+            "Choose which events create an in-app notification. The latest event appears in the Queue monitor above.",
         )
         self.clear_notifications_button = self._secondary_button(
             header, "Clear notifications", self._on_clear_notifications, width=132, height=26
@@ -931,7 +935,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
         _card, inner = self._card(bottom_pad=8)
         header, _ = self._section_header(
             inner,
-            "DOWNLOAD HISTORY",
+            "06 / SAVED HISTORY",
             (
                 "Completed, failed and cancelled downloads are saved locally. Clearing history never deletes "
                 "downloaded files."
@@ -969,6 +973,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
             parts.append("Not found or not ready: " + ", ".join(missing) + ". Queue items for a missing manager fail with a note.")
         parts.append("Program paths come from the Benchmark tab.")
         self.managers_status.configure(text=" ".join(parts))
+        self._update_routing_hint()
 
     def _on_refresh_managers(self) -> None:
         self._sync_manual_paths()
@@ -976,12 +981,18 @@ class QueuePanel(ctk.CTkScrollableFrame):
         self._set_add_status("Manager detection refreshed.", "muted")
 
     def _on_default_manager_changed(self, choice: str) -> None:
-        manager_id = LABEL_TO_MANAGER.get(choice, "aria2")
+        manager_id = LABEL_TO_MANAGER.get(choice, AUTO_MANAGER)
         try:
             self.engine.update_settings({"default_manager": manager_id})
         except QueueError as exc:
             self._set_add_status(exc.message, "error")
-        self._set_add_status(f"New downloads will use {manager_display_name(manager_id)}.", "muted")
+        if manager_id == AUTO_MANAGER:
+            self._set_add_status("Auto routing is on. New downloads use the recommended ready manager.", "muted")
+        else:
+            self._set_add_status(
+                f"Manual override: new downloads will use {manager_display_name(manager_id)}.", "muted"
+            )
+        self._update_routing_hint()
 
     # ---------------------------------------------------------------- adding
     def _set_add_status(self, text: str, tone: str = "muted") -> None:
@@ -996,7 +1007,38 @@ class QueuePanel(ctk.CTkScrollableFrame):
         self.add_status.configure(text=text, text_color=colors.get(tone, self.c["muted"]))
 
     def _selected_add_manager(self) -> str:
-        return LABEL_TO_MANAGER.get(self.default_manager_var.get(), "aria2")
+        return LABEL_TO_MANAGER.get(self.default_manager_var.get(), AUTO_MANAGER)
+
+    def _update_routing_hint(self) -> None:
+        hint = getattr(self, "routing_hint", None)
+        if hint is None or not hint.winfo_exists():
+            return
+        manager_id = self._selected_add_manager()
+        if manager_id != AUTO_MANAGER:
+            hint.configure(
+                text=(
+                    f"Manual override is active: new downloads use {manager_display_name(manager_id)}. "
+                    "Select Auto (recommended) to use automatic routing again."
+                ),
+                text_color=self.c["muted"],
+            )
+            return
+        try:
+            cached_infos = list(self._manager_infos.values()) or None
+            recommendation = self.engine.recommend_manager(manager_infos=cached_infos)
+        except Exception:
+            recommendation = None
+        if recommendation is None or not recommendation.manager_id:
+            text = (
+                "Auto routing: no ready download manager was found. Set a program path or install "
+                "a manager, or select a manager to override."
+            )
+        else:
+            text = (
+                f"Auto routing now recommends {recommendation.manager_name}: {recommendation.reason}. "
+                "Select a manager to override."
+            )
+        hint.configure(text=text, text_color=self.c["muted"])
 
     def _on_add_links(self) -> None:
         try:
@@ -1005,12 +1047,24 @@ class QueuePanel(ctk.CTkScrollableFrame):
             text = ""
         self._add_text = text
         priority = self.default_priority_var.get()
+        selected_manager = self._selected_add_manager()
         try:
-            added = self.engine.add_links(
-                text, manager_id=self._selected_add_manager(), priority=priority
+            report = self.engine.add_links_with_report(
+                text, manager_id=selected_manager, priority=priority
             )
         except QueueError as exc:
             message = exc.message + ((" " + exc.hint) if exc.hint else "")
+            self._set_add_status(message, "error")
+            return
+        added = report.added
+        skipped_note = ""
+        if report.skipped_count:
+            skipped_note = f" {report.skipped_count} duplicate(s) skipped."
+        if not added:
+            if report.skipped:
+                message = f"No links were added: {report.skipped_count} duplicate(s) skipped. {report.skipped[0].message}"
+            else:
+                message = "No links were added to the queue."
             self._set_add_status(message, "error")
             return
         self._add_text = ""
@@ -1018,24 +1072,70 @@ class QueuePanel(ctk.CTkScrollableFrame):
             self.add_box.delete("1.0", "end")
         except Exception:
             pass
-        self._set_add_status(f"Added {len(added)} download(s) to the queue.", "ok")
+        if selected_manager == AUTO_MANAGER:
+            names: list[str] = []
+            for item in added:
+                name = manager_display_name(item.manager_id)
+                if name not in names:
+                    names.append(name)
+            message = f"Added {len(added)} download(s) with auto routing: {', '.join(names) or 'aria2c'}."
+        else:
+            message = f"Added {len(added)} download(s) to the queue."
+        if skipped_note:
+            message += skipped_note
+        if report.flagged_count:
+            message += f" {report.flagged_count} possible previous file match(es) noted."
+        self._set_add_status(message, "ok")
+        self._update_routing_hint()
         self._row_signature = None
         self.poll(force=True)
 
-    def _on_add_resolved(self) -> None:
+    def _on_add_resolved(
+        self, manager_id: str | None = None, priority: str | None = None
+    ) -> None:
         result = self._get_result()
+        selected_manager = manager_id or self._selected_add_manager()
         try:
             item = self.engine.add_resolved(
                 result,
-                manager_id=self._selected_add_manager(),
-                priority=self.default_priority_var.get(),
+                manager_id=selected_manager,
+                priority=priority or self.default_priority_var.get(),
             )
         except QueueError as exc:
-            self._set_add_status(exc.message, "error")
+            message = exc.message + ((" " + exc.hint) if exc.hint else "")
+            self._set_add_status(message, "error")
             return
-        self._set_add_status(f"Added “{item.filename}” to the queue.", "ok")
+        if str(selected_manager).strip().lower() == AUTO_MANAGER:
+            message = f"Added “{item.filename}” with auto routing: {manager_display_name(item.manager_id)}."
+        else:
+            message = f"Added “{item.filename}” to the queue."
+        if any(note.startswith("Duplicate check:") for note in item.notes):
+            message += " Possible previous file match noted."
+        self._set_add_status(message, "ok")
+        self._update_routing_hint()
         self._row_signature = None
         self.poll(force=True)
+
+    def set_destination(self, path: str) -> str | None:
+        """Update the shared queue download folder; return an error message or None."""
+        try:
+            updated = self.engine.update_settings({"download_dir": str(path)})
+        except QueueError as exc:
+            message = exc.message + ((" " + exc.hint) if exc.hint else "")
+            self._set_add_status(message, "error")
+            return message
+        if hasattr(self, "download_dir_var") and self.download_dir_var is not None:
+            try:
+                self.download_dir_var.set(updated.download_dir)
+            except Exception:
+                pass
+        if hasattr(self, "settings_note") and self.settings_note.winfo_exists():
+            try:
+                self.settings_note.pack_forget()
+            except Exception:
+                pass
+        self._set_add_status(f"New downloads will be saved to {updated.download_dir}.", "muted")
+        return None
 
     def on_resolved(self, result: object | None) -> None:
         ready = bool(
@@ -1128,6 +1228,9 @@ class QueuePanel(ctk.CTkScrollableFrame):
             "retry_interval_seconds": as_int(self.retry_interval_var.get(), 10),
             "organize_by_provider": bool(self.organize_var.get()),
             "delete_temp_on_cancel": bool(self.delete_temp_var.get()),
+            "routing_preference": ROUTING_LABEL_TO_PREFERENCE.get(
+                self.routing_pref_var.get(), "balanced"
+            ),
         }
 
     def _on_settings_event(self, _event: object = None) -> None:
@@ -1146,6 +1249,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
             return
         if hasattr(self, "settings_note") and self.settings_note.winfo_manager():
             self.settings_note.pack_forget()
+        self._update_routing_hint()
         self._row_signature = None
 
     def _on_notification_prefs_changed(self) -> None:
@@ -1276,40 +1380,54 @@ class QueuePanel(ctk.CTkScrollableFrame):
         for item in filtered:
             self._make_row(item)
         self._row_signature = tuple(self._row_signature_for(item) for item in filtered)
+        # Old rows carry Tk option-menu variables; finalize them on this thread.
+        collect_tk_garbage()
 
     def _make_row(self, item: QueueItem) -> None:
         c = self.c
-        wrap_main = max(260, self._width - 460)
+        wrap_main = max(220, self._width - 520)
         row = ctk.CTkFrame(
             self.rows_frame,
-            fg_color=c["soft"],
-            corner_radius=12,
-            border_width=1,
-            border_color=c["soft_border"],
+            fg_color="transparent",
+            corner_radius=0,
+            border_width=0,
+            border_color=c["bg"],
         )
-        row.pack(fill="x", pady=3)
-        row.grid_columnconfigure(1, weight=1)
+        row.pack(fill="x")
+        row.grid_columnconfigure(2, weight=1)
+
+        rail_key = {
+            "Downloading": "accent",
+            "Resolving": "info",
+            "Waiting": "cyan",
+            "Paused": "warning",
+            "Completed": "success",
+            "Failed": "error",
+        }.get(item.status, "text_dim")
+        rail = ctk.CTkFrame(row, width=2, height=24, fg_color=c[rail_key], corner_radius=0)
+        rail.grid(row=0, column=0, rowspan=4, sticky="ns", pady=(10, 11))
+        rail.grid_propagate(False)
 
         handle = ctk.CTkLabel(
             row,
             text="⋮⋮",
-            width=24,
-            font=ctk.CTkFont(family=UI_FONT, size=16),
-            text_color=c["muted"],
+            width=22,
+            font=ctk.CTkFont(family=MONO_FONT, size=13),
+            text_color=c["text_dim"],
             cursor="fleur",
         )
-        handle.grid(row=0, column=0, rowspan=4, sticky="n", padx=(7, 0), pady=(8, 6))
+        handle.grid(row=0, column=1, rowspan=4, sticky="n", padx=(5, 3), pady=(11, 6))
         handle.bind("<ButtonPress-1>", lambda event, iid=item.id: self._on_drag_start(event, iid))
         handle.bind("<B1-Motion>", self._on_drag_motion)
         handle.bind("<ButtonRelease-1>", self._on_drag_release)
 
         top = ctk.CTkFrame(row, fg_color="transparent")
-        top.grid(row=0, column=1, sticky="ew", padx=(4, 8), pady=(8, 1))
+        top.grid(row=0, column=2, sticky="ew", padx=(2, 10), pady=(11, 1))
         top.grid_columnconfigure(0, weight=1)
         name_label = ctk.CTkLabel(
             top,
             text=item.name or item.filename,
-            font=ctk.CTkFont(family=UI_FONT, size=13, weight="bold"),
+            font=ctk.CTkFont(family=UI_FONT, size=14, weight="bold"),
             text_color=c["ink"],
             anchor="w",
             justify="left",
@@ -1321,31 +1439,32 @@ class QueuePanel(ctk.CTkScrollableFrame):
             text=(
                 f"{item.filename} · {item.provider or 'Unknown provider'} · {format_size(item.size_bytes)}"
             ),
-            font=ctk.CTkFont(family=UI_FONT, size=11),
-            text_color=c["muted"],
+            font=ctk.CTkFont(family=MONO_FONT, size=10),
+            text_color=c["text_muted"],
             anchor="w",
             justify="left",
             wraplength=wrap_main,
         )
-        file_label.grid(row=1, column=0, sticky="w", pady=(1, 0))
+        file_label.grid(row=1, column=0, sticky="w", pady=(2, 0))
 
-        tone_bg, tone_border, tone_fg = STATUS_TONES.get(item.status, ("cancelled_bg", "cancelled_border", "cancelled_fg"))
+        tone_bg, _tone_border, tone_fg = STATUS_TONES.get(item.status, ("cancelled_bg", "cancelled_border", "cancelled_fg"))
+        _ = tone_bg
         status_label = ctk.CTkLabel(
             top,
             text=item.status.upper(),
-            font=ctk.CTkFont(family=UI_FONT, size=9, weight="bold"),
+            font=ctk.CTkFont(family=MONO_FONT, size=9, weight="bold"),
             text_color=c[tone_fg],
-            fg_color=c[tone_bg],
-            corner_radius=9,
-            height=22,
-            width=92,
+            fg_color="transparent",
+            corner_radius=0,
+            height=20,
+            width=100,
         )
         status_label.grid(row=0, column=1, rowspan=2, sticky="ne", padx=(8, 0))
 
         meta = ctk.CTkFrame(row, fg_color="transparent")
-        meta.grid(row=1, column=1, sticky="w", padx=(4, 8), pady=(1, 1))
+        meta.grid(row=1, column=2, sticky="w", padx=(2, 8), pady=(1, 1))
         ctk.CTkLabel(
-            meta, text="Manager", font=ctk.CTkFont(family=UI_FONT, size=10), text_color=c["muted"]
+            meta, text="MANAGER", font=ctk.CTkFont(family=MONO_FONT, size=8, weight="bold"), text_color=c["text_dim"]
         ).pack(side="left", padx=(0, 5))
         manager_var = tk.StringVar(value=MANAGER_TO_LABEL.get(item.manager_id, MANAGER_TO_LABEL["aria2"]))
         manager_menu = self._option_menu(
@@ -1353,15 +1472,16 @@ class QueuePanel(ctk.CTkScrollableFrame):
             manager_var,
             [MANAGER_TO_LABEL[key] for key in MANAGER_ORDER],
             lambda choice, iid=item.id: self._on_row_manager_changed(iid, choice),
-            width=162,
+            width=160,
             height=27,
-            font_size=10,
+            font_size=9,
+            surface="row",
         )
         manager_menu.pack(side="left", padx=(0, 10))
         if item.status not in {"Waiting", "Failed", "Cancelled"}:
             manager_menu.configure(state="disabled")
         ctk.CTkLabel(
-            meta, text="Priority", font=ctk.CTkFont(family=UI_FONT, size=10), text_color=c["muted"]
+            meta, text="PRIORITY", font=ctk.CTkFont(family=MONO_FONT, size=8, weight="bold"), text_color=c["text_dim"]
         ).pack(side="left", padx=(0, 5))
         priority_var = tk.StringVar(value=item.priority)
         priority_menu = self._option_menu(
@@ -1371,17 +1491,18 @@ class QueuePanel(ctk.CTkScrollableFrame):
             lambda choice, iid=item.id: self._run_action(self.engine.set_priority(iid, choice)),
             width=80,
             height=27,
-            font_size=10,
+            font_size=9,
+            surface="row",
         )
         priority_menu.pack(side="left")
         if item.status in {"Completed", "Failed", "Cancelled"}:
             priority_menu.configure(state="disabled")
 
         progress_row = ctk.CTkFrame(row, fg_color="transparent")
-        progress_row.grid(row=2, column=1, sticky="ew", padx=(4, 8), pady=(3, 1))
+        progress_row.grid(row=2, column=2, sticky="ew", padx=(2, 8), pady=(4, 1))
         progress_row.grid_columnconfigure(0, weight=1)
         bar = ctk.CTkProgressBar(
-            progress_row, height=8, corner_radius=4, fg_color=c["track"], progress_color=c["accent"]
+            progress_row, height=4, corner_radius=0, fg_color=c["track"], progress_color=c["accent"]
         )
         bar.grid(row=0, column=0, sticky="ew")
         percent = item.progress_percent
@@ -1393,19 +1514,19 @@ class QueuePanel(ctk.CTkScrollableFrame):
         pct_label = ctk.CTkLabel(
             progress_row,
             text="—" if percent is None else f"{percent:.0f}%",
-            font=ctk.CTkFont(family=UI_FONT, size=10, weight="bold"),
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=12, weight="bold"),
             text_color=c["ink"],
             anchor="e",
-            width=42,
+            width=44,
         )
-        pct_label.grid(row=0, column=1, sticky="e", padx=(6, 8))
+        pct_label.grid(row=0, column=1, sticky="e", padx=(8, 10))
         speed_label = ctk.CTkLabel(
             progress_row,
             text="",
-            font=ctk.CTkFont(family=UI_FONT, size=10),
-            text_color=c["muted"],
+            font=ctk.CTkFont(family=MONO_FONT, size=10, weight="bold"),
+            text_color=c["text"],
             anchor="e",
-            width=190,
+            width=216,
         )
         speed_label.grid(row=0, column=2, sticky="e")
 
@@ -1417,12 +1538,12 @@ class QueuePanel(ctk.CTkScrollableFrame):
             text_color=c[detail_tone],
             anchor="w",
             justify="left",
-            wraplength=max(260, self._width - 400),
+            wraplength=max(220, self._width - 480),
         )
-        detail_label.grid(row=3, column=1, sticky="ew", padx=(4, 8), pady=(0, 8))
+        detail_label.grid(row=3, column=2, sticky="ew", padx=(2, 8), pady=(0, 8))
 
         actions = ctk.CTkFrame(row, fg_color="transparent")
-        actions.grid(row=0, column=2, rowspan=4, sticky="en", padx=(0, 9), pady=(8, 0))
+        actions.grid(row=0, column=3, rowspan=4, sticky="en", padx=(0, 4), pady=(11, 0))
         for text, command, primary, tone in self._action_buttons_for(item):
             button = self._mini_button(
                 actions,
@@ -1432,7 +1553,11 @@ class QueuePanel(ctk.CTkScrollableFrame):
                 tone=tone,
                 width=84 if len(text) > 8 else 68,
             )
-            button.pack(side="left", padx=(0, 4))
+            button.pack(side="left", padx=(0, 2))
+
+        ctk.CTkFrame(row, height=1, fg_color=c["rule_soft"], corner_radius=0).grid(
+            row=4, column=0, columnspan=4, sticky="ew"
+        )
 
         widgets: dict[str, object] = {
             "frame": row,
@@ -1514,12 +1639,12 @@ class QueuePanel(ctk.CTkScrollableFrame):
         if self._drag_highlight_id and self._drag_highlight_id != item_id:
             old = self._row_widgets.get(self._drag_highlight_id)
             if old and old["frame"].winfo_exists():
-                old["frame"].configure(border_color=self.c["soft_border"], border_width=1)
+                old["frame"].configure(border_color=self.c["bg"], border_width=0)
         self._drag_highlight_id = item_id
         if item_id:
             current = self._row_widgets.get(item_id)
             if current and current["frame"].winfo_exists():
-                current["frame"].configure(border_color=self.c["accent"], border_width=2)
+                current["frame"].configure(border_color=self.c["accent"], border_width=1)
 
     def _row_at_pointer(self, y_root: int) -> tuple[str, bool] | None:
         for item_id, frame in self._row_order:
@@ -1555,7 +1680,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
             return "break"
         for widgets in self._row_widgets.values():
             try:
-                widgets["frame"].configure(border_color=self.c["soft_border"], border_width=1)
+                widgets["frame"].configure(border_color=self.c["bg"], border_width=0)
             except Exception:
                 pass
         view = self.engine.snapshot()
@@ -1597,16 +1722,18 @@ class QueuePanel(ctk.CTkScrollableFrame):
         if view.notifications:
             latest = view.notifications[0]
             tone = NOTIFICATION_TONES.get(latest.kind, ("info_bg", "info_border", "info_fg"))
-            self.notification_banner.configure(fg_color=c[tone[0]], border_color=c[tone[1]])
+            self.notification_banner.configure(fg_color="transparent")
+            self.notification_rule.configure(fg_color=c[tone[2]])
             self.banner_title.configure(
                 text=f"{latest.title} · {format_time(latest.created_at)}", text_color=c[tone[2]]
             )
-            self.banner_message.configure(text=latest.message, text_color=c[tone[2]])
+            self.banner_message.configure(text=latest.message, text_color=c["text"])
         else:
-            self.notification_banner.configure(fg_color=c["info_bg"], border_color=c["info_border"])
-            self.banner_title.configure(text="No notifications yet", text_color=c["info_fg"])
+            self.notification_banner.configure(fg_color="transparent")
+            self.notification_rule.configure(fg_color=c["info"])
+            self.banner_title.configure(text="No notifications yet", text_color=c["info"])
             self.banner_message.configure(
-                text="Download events that you enable will appear here.", text_color=c["info_fg"]
+                text="Download events that you enable will appear here.", text_color=c["text"]
             )
 
     def _rebuild_notification_list(self, view: QueueView) -> None:
@@ -1676,6 +1803,50 @@ class QueuePanel(ctk.CTkScrollableFrame):
         self._history_signature = tuple((entry.id, entry.status) for entry in entries)
 
     # ------------------------------------------------------------------ poll
+    def _draw_status_strip(self) -> None:
+        canvas = getattr(self, "status_strip", None)
+        if canvas is None:
+            return
+        try:
+            if not canvas.winfo_exists():
+                return
+            canvas.delete("all")
+            width = int(canvas.winfo_width())
+            height = int(canvas.winfo_height())
+            if width < 10:
+                return
+            height = max(4, height)
+            c = self.c
+            canvas.configure(bg=c["bg"])
+            view = self._last_view
+            if view is None:
+                canvas.create_rectangle(0, 1, width, height - 1, fill=c["track"], outline="")
+                return
+            active = int(getattr(view, "active_count", 0) or 0) + int(getattr(view, "resolving_count", 0) or 0)
+            parts = [
+                (active, c["accent"]),
+                (int(getattr(view, "waiting_count", 0) or 0), c["cyan"]),
+                (int(getattr(view, "paused_count", 0) or 0), c["warning"]),
+                (int(getattr(view, "completed_count", 0) or 0), c["success"]),
+                (int(getattr(view, "failed_count", 0) or 0), c["error"]),
+            ]
+            parts = [(count, color) for count, color in parts if count > 0]
+            total = sum(count for count, _color in parts)
+            if not total:
+                canvas.create_rectangle(0, 1, width, height - 1, fill=c["track"], outline="")
+                return
+            gap = 2
+            usable = max(1, width - gap * (len(parts) - 1))
+            x = 0.0
+            for index, (count, color) in enumerate(parts):
+                seg = usable * count / total
+                canvas.create_rectangle(x, 1, x + max(2.0, seg), height - 1, fill=color, outline="")
+                x += seg + gap
+                if index == len(parts) - 1:
+                    break
+        except Exception:
+            log.debug("Queue status strip could not be drawn", exc_info=True)
+
     def poll(self, force: bool = False) -> None:
         if self._closed or not self.winfo_exists():
             return
@@ -1690,6 +1861,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
             return
         if self._closed or not self.winfo_exists():
             return
+        self._last_view = view
         c = self.c
         total = len(view.items)
         active = view.active_count + view.resolving_count
@@ -1731,10 +1903,12 @@ class QueuePanel(ctk.CTkScrollableFrame):
                     f"Speed {format_speed(view.overall_speed_mib_s)} · ETA {format_eta(view.overall_eta_seconds)}"
                 )
             )
+            self._draw_status_strip()
             badge_text = "ACTIVE" if active else "PAUSED" if view.paused_count and not active and view.waiting_count == 0 else "QUEUED" if view.waiting_count else "COMPLETE" if total and view.completed_count == total else "IDLE"
             badge_bg = c["success_bg"] if badge_text == "COMPLETE" else c["info_bg"] if badge_text in {"ACTIVE", "QUEUED"} else c["paused_bg"] if badge_text == "PAUSED" else c["track"]
             badge_fg = c["success_fg"] if badge_text == "COMPLETE" else c["info_fg"] if badge_text in {"ACTIVE", "QUEUED"} else c["paused_fg"] if badge_text == "PAUSED" else c["muted"]
-            self.overview_badge.configure(text=badge_text, fg_color=badge_bg, text_color=badge_fg)
+            _ = badge_bg
+            self.overview_badge.configure(text=badge_text, fg_color="transparent", text_color=badge_fg)
 
         if hasattr(self, "pause_all_button") and self.pause_all_button.winfo_exists():
             can_pause = bool(view.active_count or view.waiting_count or view.resolving_count)
@@ -1786,6 +1960,9 @@ class QueuePanel(ctk.CTkScrollableFrame):
         if self._closed:
             return
         self._visible = True
+        if getattr(self, "_theme_dirty", False):
+            self._theme_dirty = False
+            self._rebuild_for_theme()
         if self._on_theme_change is not None:
             try:
                 self._on_theme_change(self.is_dark)
@@ -1817,13 +1994,41 @@ class QueuePanel(ctk.CTkScrollableFrame):
         for widgets in self._row_widgets.values():
             try:
                 if widgets["name"].winfo_exists():
-                    widgets["name"].configure(wraplength=max(220, self._width - 470))
+                    widgets["name"].configure(wraplength=max(190, self._width - 540))
                 if widgets["file"].winfo_exists():
-                    widgets["file"].configure(wraplength=max(220, self._width - 470))
+                    widgets["file"].configure(wraplength=max(190, self._width - 540))
                 if widgets["detail"].winfo_exists():
-                    widgets["detail"].configure(wraplength=max(220, self._width - 420))
+                    widgets["detail"].configure(wraplength=max(190, self._width - 500))
             except Exception:
                 pass
+        self._draw_status_strip()
+
+    def apply_theme(self, theme: str, accent: str = "ember") -> None:
+        """Switch palette without firing the app callback (used by the shell)."""
+        target_theme = "dark" if str(theme).lower() == "dark" else "light"
+        target_accent = normalize_accent(accent)
+        if (
+            target_theme == self._theme
+            and target_accent == self._accent
+            and not getattr(self, "_theme_dirty", False)
+        ):
+            return
+        self._theme = target_theme
+        self._accent = target_accent
+        self.c = palette_for(self._theme, self._accent)
+        self._theme_dirty = False
+        self._rebuild_for_theme()
+
+    def defer_theme(self, theme: str, accent: str = "ember") -> None:
+        """Record a palette change for the hidden panel; rebuild on next show."""
+        target_theme = "dark" if str(theme).lower() == "dark" else "light"
+        target_accent = normalize_accent(accent)
+        if target_theme == self._theme and target_accent == self._accent:
+            return
+        self._theme = target_theme
+        self._accent = target_accent
+        self.c = palette_for(self._theme, self._accent)
+        self._theme_dirty = True
 
     def _toggle_theme(self) -> None:
         new_theme = "light" if self._theme == "dark" else "dark"
@@ -1832,7 +2037,8 @@ class QueuePanel(ctk.CTkScrollableFrame):
             self._theme = saved.theme
         except QueueError:
             self._theme = new_theme
-        self.c = DARK if self._theme == "dark" else LIGHT
+        self.c = palette_for(self._theme, self._accent)
+        self._theme_dirty = False
         self._rebuild_for_theme()
         if self._on_theme_change is not None:
             try:
@@ -1863,6 +2069,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
         self._row_signature = None
         self._notif_signature = None
         self._history_signature = None
+        self._last_view = None
         self._row_widgets = {}
         self._row_order = []
         self._latest_notification_id = None
@@ -1875,6 +2082,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
         self._refresh_managers_ui()
         self.on_resolved(self._get_result())
         self.poll(force=True)
+        collect_tk_garbage()
 
     def shutdown(self) -> None:
         if self._closed:

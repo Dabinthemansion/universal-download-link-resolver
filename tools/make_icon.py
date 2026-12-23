@@ -1,4 +1,8 @@
-"""Generate assets/app.ico with Pillow (developer tool, not bundled in the app)."""
+"""Generate assets/app.ico with Pillow (developer tool, not bundled in the app).
+
+The icon is the Relay mark from the app shell: a graphite instrument plate,
+a warm-white input route, a cyan source node and an ember download arrow.
+"""
 
 from __future__ import annotations
 
@@ -9,69 +13,84 @@ from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "assets"
 
+TILE = (27, 34, 43, 255)
+TILE_EDGE = (58, 69, 82, 255)
+ROUTE = (242, 238, 230, 255)
+ACCENT = (255, 107, 44, 255)
+NODE = (86, 194, 211, 255)
 
-def lerp(a: tuple[int, int, int], b: tuple[int, int, int], t: float) -> tuple[int, int, int]:
-    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))  # type: ignore[return-value]
+
+def _chamfer_box(x: float, y: float, size: float, cut: float) -> list[tuple[float, float]]:
+    """Rectangle with cut top-right and bottom-left corners."""
+    x2, y2 = x + size, y + size
+    return [
+        (x, y),
+        (x2 - cut, y),
+        (x2, y + cut),
+        (x2, y2),
+        (x + cut, y2),
+        (x, y2 - cut),
+    ]
+
+
+def _thick_line(
+    draw: ImageDraw.ImageDraw,
+    start: tuple[float, float],
+    end: tuple[float, float],
+    color: tuple[int, int, int, int],
+    width: int,
+) -> None:
+    draw.line([start, end], fill=color, width=width)
+    radius = width / 2
+    for px, py in (start, end):
+        draw.ellipse((px - radius, py - radius, px + radius, py + radius), fill=color)
 
 
 def make_icon(size: int = 1024) -> Image.Image:
-    # Vertical indigo-to-navy gradient clipped to a rounded square.
-    top = (84, 100, 245)
-    bottom = (28, 37, 96)
-    gradient = Image.new("RGB", (1, size))
-    for y in range(size):
-        gradient.putpixel((0, y), lerp(top, bottom, y / max(1, size - 1)))
-    gradient = gradient.resize((size, size))
-
-    mask = Image.new("L", (size, size), 0)
-    mask_draw = ImageDraw.Draw(mask)
-    margin = round(size * 0.055)
-    radius = round(size * 0.22)
-    mask_draw.rounded_rectangle(
-        (margin, margin, size - margin, size - margin), radius=radius, fill=255
-    )
     icon = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    icon.paste(gradient, (0, 0), mask)
-
     draw = ImageDraw.Draw(icon)
-    white = (255, 255, 255, 255)
-    soft = (213, 221, 255, 255)
 
-    # Subtle highlight ring near the top for depth.
-    draw.rounded_rectangle(
-        (margin, margin, size - margin, size - margin),
-        radius=radius,
-        outline=(255, 255, 255, 36),
-        width=max(2, round(size * 0.012)),
-    )
+    margin = size * 0.055
+    tile_size = size - margin * 2
+    cut = tile_size * 0.17
+    plate = _chamfer_box(margin, margin, tile_size, cut)
+    draw.polygon(plate, fill=TILE)
+    draw.line(plate + [plate[0]], fill=TILE_EDGE, width=max(4, round(size * 0.014)), joint="curve")
 
-    # Download arrow: shaft + head.
-    cx = size / 2
-    shaft_w = size * 0.13
-    shaft_top = size * 0.235
-    shaft_bottom = size * 0.555
-    draw.rounded_rectangle(
-        (cx - shaft_w / 2, shaft_top, cx + shaft_w / 2, shaft_bottom),
-        radius=shaft_w * 0.28,
-        fill=white,
-    )
-    head_w = size * 0.34
-    head_top = size * 0.50
-    head_tip = size * 0.735
+    x, y, s = margin, margin, tile_size
+    stroke = max(8, round(s * 0.085))
+    p0 = (x + s * 0.22, y + s * 0.30)
+    p1 = (x + s * 0.48, y + s * 0.30)
+    p2 = (x + s * 0.68, y + s * 0.54)
+    p3 = (x + s * 0.68, y + s * 0.70)
+
+    _thick_line(draw, p0, p1, ROUTE, stroke)
+    _thick_line(draw, p1, p2, ACCENT, stroke)
+    _thick_line(draw, p2, p3, ACCENT, stroke)
+
+    # Input node.
+    r = s * 0.092
+    draw.ellipse((p0[0] - r, p0[1] - r, p0[0] + r, p0[1] + r), fill=NODE)
+
+    # Output arrow head.
+    head = s * 0.155
+    tip = (p3[0], y + s * 0.865)
     draw.polygon(
-        [(cx - head_w / 2, head_top), (cx + head_w / 2, head_top), (cx, head_tip)],
-        fill=white,
+        [
+            (p3[0] - head, p3[1] - s * 0.035),
+            (p3[0] + head, p3[1] - s * 0.035),
+            tip,
+        ],
+        fill=ACCENT,
     )
 
-    # Tray line under the arrow.
-    tray_w = size * 0.46
-    tray_y = size * 0.805
-    tray_h = size * 0.072
-    draw.rounded_rectangle(
-        (cx - tray_w / 2, tray_y, cx + tray_w / 2, tray_y + tray_h),
-        radius=tray_h / 2,
-        fill=soft,
-    )
+    # Reference tick in the lower-left corner.
+    tick_w = max(5, round(stroke * 0.55))
+    tick_a = (x + s * 0.20, y + s * 0.72)
+    tick_b = (x + s * 0.20, y + s * 0.80)
+    tick_c = (x + s * 0.34, y + s * 0.80)
+    _thick_line(draw, tick_a, tick_b, ROUTE, tick_w)
+    _thick_line(draw, tick_b, tick_c, ROUTE, tick_w)
 
     return icon
 

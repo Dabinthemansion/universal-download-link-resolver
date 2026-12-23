@@ -8,10 +8,14 @@ import urllib.parse
 from ..models import ContentKind, ResolveResult, ResolveState, ResolverError
 from ..url_safety import host_in_domains
 from .base import (
+    CredentialSpec,
+    HostMatcher,
+    LinkInfo,
     Provider,
+    ProviderCapabilities,
     ProviderContext,
     clean_filename,
-    env_setting,
+    host_from_url,
     parse_size,
     safe_http_url,
     validate_endpoint,
@@ -72,6 +76,18 @@ class GoogleDriveProvider(Provider):
     id = "google_drive"
     name = "Google Drive"
     hosts = ("drive.google.com", "docs.google.com", "drive.usercontent.google.com")
+    host_matcher = HostMatcher(
+        exact=("drive.google.com", "docs.google.com", "drive.usercontent.google.com"),
+        suffixes=("drive.google.com",),
+    )
+    capabilities = ProviderCapabilities(
+        link_detection=True,
+        metadata=True,
+        direct_download=True,
+        browser_fallback=True,
+        official_api=True,
+        public_access=True,
+    )
 
     def __init__(
         self,
@@ -84,12 +100,32 @@ class GoogleDriveProvider(Provider):
         self.access_token_env = access_token_env
         self.api_key_env = api_key_env
 
-    def matches(self, url: str) -> bool:
-        try:
-            host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
-        except ValueError:
-            return False
-        return host in self.hosts or host.endswith(".drive.google.com")
+    def parse_link(self, url: str) -> LinkInfo:
+        kind, file_id, direct_url = _parse_drive_url(url)
+        details = {"direct_url": direct_url} if direct_url else {}
+        return LinkInfo(kind=kind, identifier=file_id, details=details)
+
+    def allowed_api_hosts(self) -> tuple[str, ...]:
+        return (host_from_url(self.api_base),)
+
+    def credentials(self) -> tuple[CredentialSpec, ...]:
+        hosts = self.allowed_api_hosts()
+        return (
+            CredentialSpec(
+                self.access_token_env,
+                required=False,
+                transport="bearer",
+                allowed_hosts=hosts,
+                description="Optional Google OAuth access token for private Drive files.",
+            ),
+            CredentialSpec(
+                self.api_key_env,
+                required=False,
+                transport="query",
+                allowed_hosts=hosts,
+                description="Optional Google API key for public Drive files.",
+            ),
+        )
 
     def _needs_action(
         self,
@@ -115,7 +151,9 @@ class GoogleDriveProvider(Provider):
         )
 
     def resolve(self, ctx: ProviderContext) -> ResolveResult:
-        kind, file_id, direct_url = _parse_drive_url(ctx.input_url)
+        kind = ctx.detection.kind
+        file_id = ctx.detection.identifier
+        direct_url = ctx.detection.detail("direct_url")
         if kind == "folder":
             return self._needs_action(
                 ctx,
@@ -136,8 +174,8 @@ class GoogleDriveProvider(Provider):
                 "Paste a link such as https://drive.google.com/file/d/FILE_ID/view, or select Open in browser.",
             )
 
-        token = env_setting(self.access_token_env)
-        api_key = env_setting(self.api_key_env)
+        token = ctx.credential(self.access_token_env)
+        api_key = ctx.credential(self.api_key_env)
         if direct_url and not (token or api_key):
             result = ctx.probe(direct_url)
             result.notes = [

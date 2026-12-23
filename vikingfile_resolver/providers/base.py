@@ -12,10 +12,22 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any, Mapping
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, ClassVar, Mapping
 
 from ..models import ContentKind, ResolveResult, ResolveState, ResolverError
+from .contract import (
+    EXTENSION_API_VERSION,
+    CredentialSpec,
+    DetectedLink,
+    FileMetadata,
+    HostMatcher,
+    LinkInfo,
+    ProviderCapabilities,
+    ProviderError,
+    host_from_url,
+    validate_file_metadata,
+)
 
 if TYPE_CHECKING:
     from ..resolver import ResolveOptions, Resolver
@@ -45,7 +57,11 @@ def validate_endpoint(base: str, *, label: str = "Provider endpoint") -> str:
 
 
 def env_setting(name: str) -> str | None:
-    """Return a trimmed environment setting, or None when empty or missing."""
+    """Return a trimmed environment setting, or None when empty or missing.
+
+    Provider code must use ``ProviderContext.credential(name)`` instead so a
+    provider can read only the credentials it declares.
+    """
     value = os.environ.get(name)
     if value is None:
         return None
@@ -327,16 +343,122 @@ def follow_redirects(
 
 @dataclass
 class ProviderContext:
-    """What a provider needs: the input URL, resolver options and safe helpers."""
+    """Scoped helpers given to a provider for one resolve operation.
 
-    resolver: "Resolver"
+    Extensions use only these helpers. They read credentials through
+    ``credential()`` and call APIs through ``api_request()``; neither method can
+    reach another provider's credential or API host.
+    """
+
+    _resolver: "Resolver" = field(repr=False)
     provider: "Provider"
     input_url: str
     input_host: str
+    detection: DetectedLink
+    _secrets: list[str] = field(default_factory=list, init=False, repr=False)
 
-    @property
-    def options(self) -> "ResolveOptions":
-        return self.resolver.options
+    def _options(self) -> "ResolveOptions":
+        return self._resolver.options
+
+    def _remember_secret(self, value: str | None) -> None:
+        if isinstance(value, str):
+            text = value.strip()
+            if text and text not in self._secrets:
+                self._secrets.append(text)
+
+    def _remember_probe_secrets(self, headers: Mapping[str, str] | None) -> None:
+        if not headers:
+            return
+        for key, value in headers.items():
+            if not isinstance(value, str) or not value:
+                continue
+            name = str(key).lower()
+            if name == "authorization":
+                self._remember_secret(value)
+                parts = value.split(None, 1)
+                if len(parts) == 2:
+                    self._remember_secret(parts[1])
+            elif name == "cookie":
+                self._remember_secret(value)
+                for piece in value.split(";"):
+                    _name, sep, cookie_value = piece.partition("=")
+                    if sep:
+                        self._remember_secret(cookie_value.strip())
+
+    def secret_values(self) -> tuple[str, ...]:
+        """Return values loaded through this context, used only to block leaks."""
+        return tuple(self._secrets)
+
+    def credential(self, env_var: str) -> str | None:
+        """Return one credential declared by this provider, or None when unset."""
+        if not isinstance(env_var, str) or not env_var:
+            raise ProviderError(
+                f"{self.provider.name} asked for an invalid credential.",
+                kind="credential_denied",
+                provider=self.provider.name,
+            )
+        declared = {spec.env_var for spec in self.provider.credentials()}
+        if env_var not in declared:
+            raise ProviderError(
+                f"{self.provider.name} is not allowed to use that credential.",
+                kind="credential_denied",
+                provider=self.provider.name,
+            )
+        # Defense in depth: never let a provider read a credential owned by
+        # another registered provider, even if its declaration was altered.
+        from importlib import import_module
+
+        try:
+            registry = import_module(__package__ or "vikingfile_resolver.providers")
+        except ImportError:
+            registry = None
+        if registry is not None:
+            for other in registry.providers():
+                if other.id == self.provider.id:
+                    continue
+                if env_var in other.credential_env_names():
+                    raise ProviderError(
+                        f"{self.provider.name} is not allowed to use that credential.",
+                        kind="credential_denied",
+                        provider=self.provider.name,
+                    )
+        value = env_setting(env_var)
+        if value:
+            self._remember_secret(value)
+        return value
+
+    def provider_error(
+        self, kind: str, message: str, *, hint: str | None = None
+    ) -> ProviderError:
+        """Create a standardized error for the current provider."""
+        return ProviderError(message, hint=hint, kind=kind, provider=self.provider.name)
+
+    def _approved_api_url(self, url: str) -> str:
+        checked = safe_http_url(url)
+        if checked is None:
+            raise ProviderError(
+                "The provider API address is not valid.",
+                kind="host_denied",
+                provider=self.provider.name,
+            )
+        parts = urllib.parse.urlsplit(checked)
+        host = (parts.hostname or "").lower().rstrip(".")
+        allowed = self.provider.allowed_api_hosts()
+        from ..url_safety import host_in_domains
+
+        if not allowed or not host or not host_in_domains(host, allowed):
+            raise ProviderError(
+                f"{self.provider.name} is not allowed to call that API host.",
+                kind="host_denied",
+                provider=self.provider.name,
+            )
+        if parts.scheme.lower() != "https" and host not in ("127.0.0.1", "localhost", "::1"):
+            raise ProviderError(
+                f"{self.provider.name} must use HTTPS for API calls.",
+                kind="host_denied",
+                provider=self.provider.name,
+            )
+        return checked
 
     def api_request(
         self,
@@ -347,22 +469,25 @@ class ProviderContext:
         json_body: Any = None,
         form_body: Mapping[str, str] | None = None,
     ) -> ApiResponse:
+        options = self._options()
+        checked = self._approved_api_url(url)
         return api_request(
             method,
-            url,
-            timeout=self.options.timeout,
-            user_agent=self.options.user_agent,
+            checked,
+            timeout=options.timeout,
+            user_agent=options.user_agent,
             headers=headers,
             json_body=json_body,
             form_body=form_body,
         )
 
     def follow_redirects(self, url: str) -> str:
+        options = self._options()
         return follow_redirects(
             url,
-            timeout=self.options.timeout,
-            user_agent=self.options.user_agent,
-            max_redirects=min(self.options.max_redirects, 5),
+            timeout=options.timeout,
+            user_agent=options.user_agent,
+            max_redirects=min(options.max_redirects, 5),
         )
 
     def probe(
@@ -379,7 +504,8 @@ class ProviderContext:
         """
         from ..resolver import Resolver
 
-        safe_options = replace(self.options, cookie_jar=None, session_label=None)
+        self._remember_probe_secrets(credential_headers)
+        safe_options = replace(self._options(), cookie_jar=None, session_label=None)
         probe_resolver = Resolver(safe_options)
         result = probe_resolver._resolve(
             url,
@@ -454,21 +580,172 @@ class ProviderContext:
             notes=list(notes),
         )
 
+    def _resolve_legacy(self) -> ResolveResult:
+        """Run the original full resolver engine. Only VikingFile needs this."""
+        if self.provider.id != "vikingfile":
+            raise ProviderError(
+                f"{self.provider.name} cannot use the VikingFile browser session resolver.",
+                kind="host_denied",
+                provider=self.provider.name,
+            )
+        return self._resolver._resolve(
+            self.input_url,
+            provider_name=self.provider.name,
+            host_override=self.input_host,
+            log_start=False,
+        )
+
 
 class Provider(abc.ABC):
-    """One file-hosting provider with its own URL detection and resolution."""
+    """One file-hosting provider with separate detection, declaration and resolution."""
 
+    api_version: int = EXTENSION_API_VERSION
     id: str = ""
     name: str = ""
+    version: str = "1.0"
+    docs_url: str | None = None
     hosts: tuple[str, ...] = ()
+    host_matcher: ClassVar[HostMatcher] = HostMatcher()
+    capabilities: ClassVar[ProviderCapabilities] = ProviderCapabilities()
+
+    def effective_host_matcher(self) -> HostMatcher:
+        """Return explicit host rules, or suffix rules built from ``hosts``."""
+        matcher = self.host_matcher
+        if matcher.exact or matcher.suffixes:
+            return matcher
+        return HostMatcher(suffixes=tuple(self.hosts))
 
     def matches(self, url: str) -> bool:
-        try:
-            host = (urllib.parse.urlsplit(url).hostname or "").lower().rstrip(".")
-        except ValueError:
-            return False
-        return any(host == item or host.endswith("." + item) for item in self.hosts)
+        """Host detection only. Link parsing happens in ``parse_link``/``detect``."""
+        return self.effective_host_matcher().matches_url(url)
+
+    def parse_link(self, url: str) -> LinkInfo:
+        """Parse a matched URL locally. This must not make network requests."""
+        return LinkInfo()
+
+    def detect(self, url: str) -> DetectedLink | None:
+        """Return local link details for *url*, or None when the host does not match."""
+        if not self.matches(url):
+            return None
+        info = self.parse_link(url)
+        if not isinstance(info, LinkInfo):
+            raise ProviderError(
+                f"{self.name} returned an invalid link detection.",
+                kind="contract",
+                provider=self.name,
+            )
+        return DetectedLink(
+            provider_id=self.id,
+            url=url,
+            host=host_from_url(url),
+            kind=info.kind,
+            identifier=info.identifier,
+            filename=info.filename,
+            details=info.details,
+        )
+
+    def credentials(self) -> tuple[CredentialSpec, ...]:
+        """Declare credentials this provider may read. Empty means none."""
+        return ()
+
+    def credential_env_names(self) -> tuple[str, ...]:
+        return tuple(spec.env_var for spec in self.credentials())
+
+    def allowed_api_hosts(self) -> tuple[str, ...]:
+        """Hosts this provider may call with ``ProviderContext.api_request``."""
+        return ()
+
+    def fetch_metadata(
+        self, ctx: ProviderContext, link: DetectedLink
+    ) -> FileMetadata | None:
+        """Optional standard hook: read metadata without resolving a download."""
+        return None
+
+    def resolve_direct(
+        self,
+        ctx: ProviderContext,
+        link: DetectedLink,
+        metadata: FileMetadata | None = None,
+    ) -> ResolveResult | None:
+        """Optional standard hook: resolve a direct download when authorized."""
+        return None
+
+    def error(self, kind: str, message: str, *, hint: str | None = None) -> ProviderError:
+        """Create a standardized error for this provider."""
+        return ProviderError(message, hint=hint, kind=kind, provider=self.name)
 
     @abc.abstractmethod
     def resolve(self, ctx: ProviderContext) -> ResolveResult:
         """Resolve one URL that this provider matched."""
+
+
+class ExtensionProvider(Provider):
+    """Recommended base for new provider extensions.
+
+    Subclasses declare host rules, link parsing, capabilities and credentials.
+    They implement ``fetch_metadata`` and/or ``resolve_direct``. The standard
+    ``resolve`` method runs detection, metadata, direct resolution and browser
+    fallback in order, and the runtime validates all output.
+    """
+
+    browser_message: str = "This link needs the provider's browser download flow."
+    browser_hint: str = "Select Open in browser to download the file there."
+    browser_notes: tuple[str, ...] = ()
+
+    @abc.abstractmethod
+    def parse_link(self, url: str) -> LinkInfo:
+        """Parse a matched URL locally without network requests."""
+
+    def browser_fallback(
+        self,
+        ctx: ProviderContext,
+        link: DetectedLink,
+        metadata: FileMetadata | None,
+    ) -> ResolveResult:
+        filename = metadata.filename if metadata and metadata.filename else link.filename
+        size = metadata.size_bytes if metadata else None
+        content_type = metadata.content_type if metadata else None
+        notes = list(self.browser_notes)
+        if metadata and metadata.source:
+            notes.append(metadata.source)
+        return ctx.make_result(
+            state=ResolveState.NEEDS_ACTION,
+            kind=ContentKind.OTHER,
+            reason="Browser flow",
+            filename=filename,
+            size_bytes=size,
+            content_type=content_type,
+            message=self.browser_message,
+            hint=self.browser_hint,
+            notes=tuple(notes),
+        )
+
+    def resolve(self, ctx: ProviderContext) -> ResolveResult:
+        link = ctx.detection
+        if link.kind != "file":
+            return self.browser_fallback(ctx, link, None)
+        metadata: FileMetadata | None = None
+        if self.capabilities.metadata:
+            candidate = self.fetch_metadata(ctx, link)
+            if candidate is not None:
+                metadata = validate_file_metadata(candidate, provider=self)
+        if self.capabilities.direct_download:
+            result = self.resolve_direct(ctx, link, metadata)
+            if result is not None:
+                if not isinstance(result, ResolveResult):
+                    raise ProviderError(
+                        f"{self.name} returned an invalid direct-download result.",
+                        kind="contract",
+                        provider=self.name,
+                    )
+                if metadata is not None:
+                    ctx.apply_metadata(
+                        result,
+                        filename=metadata.filename,
+                        size_bytes=metadata.size_bytes,
+                        content_type=metadata.content_type,
+                    )
+                    if metadata.source and metadata.source not in result.notes:
+                        result.notes.append(metadata.source)
+                return result
+        return self.browser_fallback(ctx, link, metadata)

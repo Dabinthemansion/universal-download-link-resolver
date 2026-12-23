@@ -83,6 +83,8 @@ def _run_self_test(output_path: str) -> int:
             "https://www.dropbox.com/s/abcdef/demo.zip?dl=0": "dropbox",
             "https://1drv.ms/u/s!AbCdEf": "onedrive",
             "https://mega.nz/file/AbCdEfGh#AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfG": "mega",
+            "https://datanodes.to/r15jehizbocm/VikingQuest%20Setup.exe": "datanodes",
+            "https://filekeeper.net/abcd1234/File.pdf": "filekeeper",
         }
         expected_order = (
             "vikingfile",
@@ -93,6 +95,8 @@ def _run_self_test(output_path: str) -> int:
             "dropbox",
             "onedrive",
             "mega",
+            "datanodes",
+            "filekeeper",
         )
         if provider_ids() != expected_order:
             return False

@@ -43,6 +43,7 @@ from .benchmark import (
     format_throttle,
     session_summaries,
 )
+from .analytics import build_live_analytics
 from .benchmark_store import BenchmarkStore, BenchmarkStoreError
 from .download_managers import (
     DownloadTask,
@@ -57,33 +58,51 @@ from .download_managers import (
     send_with_manager,
 )
 from .download_managers.jdownloader import folderwatch_dir
+from .queue_models import format_eta
+from .ui_kit import heading_text
+from .theme import (
+    FONT_DISPLAY,
+    FONT_MONO,
+    FONT_UI,
+    RADIUS_CONTROL,
+    build_retint_map,
+    normalize_accent,
+    palette_for,
+    retint_tree,
+)
 
 log = logging.getLogger(__name__)
 
-# Palette copied from ui.py to keep this module free of a circular import.
-BG = "#F3F5FB"
-CARD = "#FFFFFF"
-INK = "#14203A"
-MUTED = "#667085"
-BORDER = "#E1E7F2"
-ACCENT = "#4353E8"
-ACCENT_HOVER = "#3544CC"
-SOFT = "#F8F9FD"
-SOFT_BORDER = "#DDE3F0"
-INFO_BG, INFO_BORDER, INFO_FG = "#EEF2FF", "#C7D2FE", "#3538CD"
-SUCCESS_BG, SUCCESS_BORDER, SUCCESS_FG = "#EAF8F1", "#B5E7D0", "#0E7250"
-WARNING_BG, WARNING_BORDER, WARNING_FG = "#FFF6E6", "#F2D39E", "#915100"
-ERROR_BG, ERROR_BORDER, ERROR_FG = "#FDEDEC", "#F3C0BC", "#A3261D"
+# Build-time palette: the Graphite & Ember light theme. The panel recolours its
+# whole tree from this baseline when the app starts in, or switches to, another
+# theme or accent.
+_BASE = palette_for("light", "ember")
+BG = _BASE["bg"]
+CARD = _BASE["panel"]
+INK = _BASE["text"]
+MUTED = _BASE["text_muted"]
+BORDER = _BASE["border"]
+BORDER_STRONG = _BASE["border_strong"]
+ACCENT = _BASE["accent"]
+ACCENT_HOVER = _BASE["accent_hover"]
+SOFT = _BASE["panel_alt"]
+SOFT_BORDER = _BASE["border"]
+INPUT_BORDER = _BASE["input_border"]
+TRACK = _BASE["track"]
+TERMINAL_BG = _BASE["terminal_bg"]
+TERMINAL_TEXT = _BASE["terminal_text"]
+INFO_BG, INFO_BORDER, INFO_FG = _BASE["info_bg"], _BASE["info_border"], _BASE["info"]
+SUCCESS_BG, SUCCESS_BORDER, SUCCESS_FG = _BASE["success_bg"], _BASE["success_border"], _BASE["success"]
+WARNING_BG, WARNING_BORDER, WARNING_FG = _BASE["warning_bg"], _BASE["warning_border"], _BASE["warning"]
+ERROR_BG, ERROR_BORDER, ERROR_FG = _BASE["error_bg"], _BASE["error_border"], _BASE["error"]
 
-UI_FONT = "Segoe UI"
-MONO_FONT = "Consolas"
+UI_FONT = FONT_UI
+MONO_FONT = FONT_MONO
+DISPLAY_FONT = FONT_DISPLAY
 
 MANAGER_COLORS = {
-    "fdm": "#4353E8",
-    "idm": "#0E9F6E",
-    "aria2": "#D97706",
-    "jdownloader": "#7C3AED",
-    "motrix": "#DB2777",
+    manager_id: _BASE[f"mgr_{manager_id}"]
+    for manager_id in ("fdm", "idm", "aria2", "jdownloader", "motrix")
 }
 PHASE_LABELS = {
     "full": "full download",
@@ -114,14 +133,14 @@ def _secondary_button(
         text=text,
         width=width,
         height=height,
-        corner_radius=9,
+        corner_radius=RADIUS_CONTROL,
         border_width=1,
-        border_color="#CFD7E8",
-        fg_color="#FFFFFF",
-        hover_color="#F1F4FB",
+        border_color=BORDER,
+        fg_color="transparent",
+        hover_color=SOFT,
         text_color=INK,
-        text_color_disabled="#98A2B3",
-        font=ctk.CTkFont(family=UI_FONT, size=12, weight="bold"),
+        text_color_disabled=MUTED,
+        font=ctk.CTkFont(family=UI_FONT, size=10, weight="bold"),
         command=command,
     )
 
@@ -134,13 +153,13 @@ def _primary_button(
         text=text,
         width=width,
         height=height,
-        corner_radius=9,
+        corner_radius=RADIUS_CONTROL,
         border_width=0,
         fg_color=ACCENT,
         hover_color=ACCENT_HOVER,
-        text_color="#FFFFFF",
-        text_color_disabled="#DDE2FF",
-        font=ctk.CTkFont(family=UI_FONT, size=12, weight="bold"),
+        text_color=_BASE["on_accent"],
+        text_color_disabled=MUTED,
+        font=ctk.CTkFont(family=UI_FONT, size=11, weight="bold"),
         command=command,
     )
 
@@ -160,17 +179,17 @@ def _option_menu(
         command=command,
         width=width,
         height=34,
-        corner_radius=8,
-        fg_color="#EEF1F8",
-        button_color="#E0E6F2",
-        button_hover_color="#CFD7E9",
+        corner_radius=4,
+        fg_color=SOFT,
+        button_color=TRACK,
+        button_hover_color=BORDER_STRONG,
         text_color=INK,
-        text_color_disabled="#98A2B3",
-        dropdown_fg_color="#FFFFFF",
-        dropdown_hover_color="#EEF2FF",
+        text_color_disabled=MUTED,
+        dropdown_fg_color=CARD,
+        dropdown_hover_color=_BASE["accent_soft"],
         dropdown_text_color=INK,
-        font=ctk.CTkFont(family=UI_FONT, size=12),
-        dropdown_font=ctk.CTkFont(family=UI_FONT, size=12),
+        font=ctk.CTkFont(family=UI_FONT, size=11),
+        dropdown_font=ctk.CTkFont(family=UI_FONT, size=11),
         dynamic_resizing=False,
     )
 
@@ -178,16 +197,27 @@ def _option_menu(
 class BenchmarkPanel(ctk.CTkScrollableFrame):
     """Scrollable Benchmark tab for the main window."""
 
-    def __init__(self, master: object, *, get_result: Callable[[], object | None]) -> None:
+    def __init__(
+        self,
+        master: object,
+        *,
+        get_result: Callable[[], object | None],
+        theme: str = "light",
+        accent: str = "ember",
+    ) -> None:
+        self._target_palette = palette_for(theme, normalize_accent(accent))
         super().__init__(
             master,
             fg_color=BG,
             corner_radius=0,
-            scrollbar_button_color="#C6CFE3",
-            scrollbar_button_hover_color="#AAB6D0",
+            scrollbar_button_color=_BASE["scroll"],
+            scrollbar_button_hover_color=_BASE["scroll_hover"],
         )
+        self.c: dict[str, str] = palette_for("light", "ember")
         self._get_result = get_result
         self._closed = False
+        self._wrapping_labels: list[ctk.CTkLabel] = []
+        self._active_config: BenchmarkConfig | None = None
 
         self._store = BenchmarkStore()
         self._settings = self._store.load_settings()
@@ -219,8 +249,12 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._graph_series: list[dict[str, object]] = []
         self._graph_active: dict[str, object] | None = None
         self._graph_dirty = False
+        self._live_snapshot = None
 
         self._build_ui()
+        if self._target_palette != self.c:
+            retint_tree(self, build_retint_map(self.c, self._target_palette))
+            self.c = dict(self._target_palette)
         self._load_initial_values()
         self.refresh_managers(first=True)
         self._build_history_labels()
@@ -228,7 +262,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             self._apply_session(self._history[0], select_history=True)
             self.run_status.configure(
                 text="Saved benchmark session loaded. Select Start benchmark to run a new comparison.",
-                text_color=INK,
+                text_color=self.c["text"],
             )
         else:
             self._render_dashboard()
@@ -241,16 +275,10 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
     def _make_card(
         self, *, top_pad: int = 12, bottom_pad: int = 0
     ) -> tuple[ctk.CTkFrame, ctk.CTkFrame]:
-        card = ctk.CTkFrame(
-            self,
-            fg_color=CARD,
-            corner_radius=16,
-            border_width=1,
-            border_color=BORDER,
-        )
-        card.pack(fill="x", padx=24, pady=(top_pad, bottom_pad))
+        card = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
+        card.pack(fill="x", padx=28, pady=(top_pad, bottom_pad))
         inner = ctk.CTkFrame(card, fg_color="transparent")
-        inner.pack(fill="x", padx=18, pady=(12, 12))
+        inner.pack(fill="x", pady=(8, 10))
         return card, inner
 
     def _section_header(
@@ -258,52 +286,68 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
     ) -> tuple[ctk.CTkFrame, ctk.CTkLabel | None]:
         header = ctk.CTkFrame(parent, fg_color="transparent")
         header.pack(fill="x")
-        ctk.CTkLabel(
-            header,
-            text=title,
-            font=ctk.CTkFont(family=UI_FONT, size=11, weight="bold"),
-            text_color=MUTED,
-            anchor="w",
-        ).pack(side="left")
+        if " / " in title:
+            index, label = title.split(" / ", 1)
+            ctk.CTkLabel(
+                header,
+                text=index.strip(),
+                font=ctk.CTkFont(family=MONO_FONT, size=9, weight="bold"),
+                text_color=ACCENT,
+                anchor="w",
+            ).pack(side="left", padx=(0, 5), anchor="s", pady=(0, 3))
+            ctk.CTkLabel(
+                header,
+                text=heading_text(label),
+                font=ctk.CTkFont(family=DISPLAY_FONT, size=16, weight="bold"),
+                text_color=INK,
+                anchor="w",
+            ).pack(side="left", anchor="s")
+        else:
+            ctk.CTkLabel(
+                header,
+                text=heading_text(title),
+                font=ctk.CTkFont(family=DISPLAY_FONT, size=16, weight="bold"),
+                text_color=INK,
+                anchor="w",
+            ).pack(side="left", anchor="s")
         sub_label = None
         if subtitle:
             sub_label = ctk.CTkLabel(
                 parent,
                 text=subtitle,
-                font=ctk.CTkFont(family=UI_FONT, size=11),
+                font=ctk.CTkFont(family=UI_FONT, size=10),
                 text_color=MUTED,
                 anchor="w",
                 justify="left",
                 wraplength=900,
             )
-            sub_label.pack(fill="x", pady=(4, 8))
+            sub_label.pack(fill="x", pady=(3, 9))
         return header, sub_label
 
     def _build_ui(self) -> None:
-        self._build_managers_card()
-        self._build_handoff_card()
         self._build_settings_card()
         self._build_graph_card()
         self._build_dashboard_card()
+        self._build_managers_card()
+        self._build_handoff_card()
         self._build_details_card()
         self._build_history_card()
         footer = ctk.CTkLabel(
             self,
             text=(
-                "Benchmarks download only a locally generated test file from 127.0.0.1. "
-                "No third-party file or remote host is contacted."
+                "LOCAL TEST FILE ONLY · 127.0.0.1 · NO THIRD-PARTY HOST OR REMOTE FILE IS CONTACTED"
             ),
-            font=ctk.CTkFont(family=UI_FONT, size=10),
+            font=ctk.CTkFont(family=MONO_FONT, size=9),
             text_color=MUTED,
             anchor="center",
         )
-        footer.pack(fill="x", padx=24, pady=(8, 10))
+        footer.pack(fill="x", padx=28, pady=(12, 16))
 
     def _build_managers_card(self) -> None:
-        _card, inner = self._make_card(top_pad=14)
+        _card, inner = self._make_card(top_pad=0)
         header, self.managers_note = self._section_header(
             inner,
-            "DOWNLOAD MANAGERS",
+            "04 / DOWNLOAD MANAGERS",
             (
                 "Tick the managers to benchmark. Detection prefers a valid manual program path. "
                 "FDM is supported for URL handoff only; JDownloader 2 benchmarking needs its "
@@ -323,17 +367,12 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self.manager_name_labels: dict[str, ctk.CTkLabel] = {}
         self.manager_status_labels: dict[str, ctk.CTkLabel] = {}
         self.manager_capability_labels: dict[str, ctk.CTkLabel] = {}
-        self._wrapping_labels: list[ctk.CTkLabel] = [self.managers_note] if self.managers_note else []
+        if self.managers_note:
+            self._wrapping_labels.append(self.managers_note)
 
-        for manager_id in manager_ids():
-            row = ctk.CTkFrame(
-                inner,
-                fg_color=SOFT,
-                corner_radius=10,
-                border_width=1,
-                border_color="#E6EBF5",
-            )
-            row.pack(fill="x", pady=4)
+        for manager_index, manager_id in enumerate(manager_ids()):
+            row = ctk.CTkFrame(inner, fg_color="transparent", corner_radius=0)
+            row.pack(fill="x")
             row.grid_columnconfigure(1, weight=1)
 
             selected = bool(
@@ -348,28 +387,28 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                 onvalue=True,
                 offvalue=False,
                 width=24,
-                checkbox_width=20,
-                checkbox_height=20,
-                corner_radius=6,
+                checkbox_width=18,
+                checkbox_height=18,
+                corner_radius=3,
                 border_width=2,
-                border_color="#A7B2CA",
+                border_color=BORDER_STRONG,
                 fg_color=ACCENT,
                 hover_color=ACCENT_HOVER,
-                checkmark_color="#FFFFFF",
+                checkmark_color=_BASE["on_accent"],
                 command=self._on_manager_toggle,
             )
-            checkbox.grid(row=0, column=0, rowspan=2, sticky="n", padx=(12, 4), pady=(11, 8))
+            checkbox.grid(row=0, column=0, rowspan=2, sticky="n", padx=(10, 4), pady=(13, 8))
             self.manager_vars[manager_id] = var
             self.manager_checkboxes[manager_id] = checkbox
 
             name_label = ctk.CTkLabel(
                 row,
                 text=self._manager_names.get(manager_id, manager_id),
-                font=ctk.CTkFont(family=UI_FONT, size=13, weight="bold"),
+                font=ctk.CTkFont(family=UI_FONT, size=14, weight="bold"),
                 text_color=INK,
                 anchor="w",
             )
-            name_label.grid(row=0, column=1, sticky="w", padx=(4, 8), pady=(8, 0))
+            name_label.grid(row=0, column=1, sticky="w", padx=(4, 8), pady=(11, 0))
             self.manager_name_labels[manager_id] = name_label
 
             status_label = ctk.CTkLabel(
@@ -390,8 +429,8 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             path_box.grid_columnconfigure(0, weight=1)
             ctk.CTkLabel(
                 path_box,
-                text="PROGRAM PATH (OPTIONAL)",
-                font=ctk.CTkFont(family=UI_FONT, size=9, weight="bold"),
+                text="PROGRAM PATH · OPTIONAL",
+                font=ctk.CTkFont(family=MONO_FONT, size=8, weight="bold"),
                 text_color=MUTED,
                 anchor="w",
             ).grid(row=0, column=0, sticky="w", padx=(2, 0))
@@ -401,13 +440,13 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                 path_box,
                 textvariable=path_var,
                 placeholder_text="Leave empty to use automatic detection",
-                height=32,
-                corner_radius=8,
+                height=30,
+                corner_radius=4,
                 border_width=1,
-                border_color="#D5DCEC",
-                fg_color="#FFFFFF",
+                border_color=INPUT_BORDER,
+                fg_color=CARD,
                 text_color=INK,
-                placeholder_text_color="#98A2B3",
+                placeholder_text_color=MUTED,
                 font=ctk.CTkFont(family=UI_FONT, size=11),
             )
             entry.grid(row=1, column=0, sticky="ew", pady=(1, 0))
@@ -428,15 +467,17 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             capability = ctk.CTkLabel(
                 row,
                 text="",
-                font=ctk.CTkFont(family=UI_FONT, size=10),
+                font=ctk.CTkFont(family=MONO_FONT, size=8),
                 text_color=MUTED,
                 anchor="w",
                 justify="left",
-                wraplength=330,
+                wraplength=390,
             )
-            capability.grid(row=1, column=2, columnspan=2, sticky="w", padx=(10, 10), pady=(1, 8))
+            capability.grid(row=1, column=2, columnspan=2, sticky="w", padx=(10, 10), pady=(1, 10))
             self.manager_capability_labels[manager_id] = capability
             self._wrapping_labels.append(capability)
+            if manager_index < len(manager_ids()) - 1:
+                ctk.CTkFrame(inner, height=1, fg_color=BORDER, corner_radius=0).pack(fill="x")
 
         self.settings_note = ctk.CTkLabel(
             inner,
@@ -454,7 +495,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         _card, inner = self._make_card()
         header, self.handoff_note = self._section_header(
             inner,
-            "SEND RESOLVED LINK",
+            "05 / SEND RESOLVED LINK",
             (
                 "Sends the final resolved URL with its signed query parameters intact. "
                 "Cookies, passwords and API tokens are never passed or logged. Folder, "
@@ -467,7 +508,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self.handoff_link_label = ctk.CTkLabel(
             inner,
             text="No direct download link is ready.",
-            font=ctk.CTkFont(family=UI_FONT, size=13, weight="bold"),
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=14, weight="bold"),
             text_color=MUTED,
             anchor="w",
             justify="left",
@@ -523,12 +564,12 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             dir_row,
             textvariable=self.download_dir_var,
             height=34,
-            corner_radius=8,
+            corner_radius=4,
             border_width=1,
-            border_color="#D5DCEC",
-            fg_color=SOFT,
+            border_color=INPUT_BORDER,
+            fg_color=CARD,
             text_color=INK,
-            font=ctk.CTkFont(family=UI_FONT, size=12),
+            font=ctk.CTkFont(family=UI_FONT, size=11),
         )
         self.download_dir_entry.grid(row=0, column=0, sticky="ew")
         self.browse_dir_button = _secondary_button(
@@ -551,13 +592,13 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             textvariable=self.header_var,
             placeholder_text="One safe header, for example Referer: https://example.com/",
             height=34,
-            corner_radius=8,
+            corner_radius=4,
             border_width=1,
-            border_color="#D5DCEC",
-            fg_color=SOFT,
+            border_color=INPUT_BORDER,
+            fg_color=CARD,
             text_color=INK,
-            placeholder_text_color="#98A2B3",
-            font=ctk.CTkFont(family=UI_FONT, size=12),
+            placeholder_text_color=MUTED,
+            font=ctk.CTkFont(family=UI_FONT, size=11),
         )
         self.header_entry.grid(row=2, column=1, columnspan=2, sticky="ew", pady=4)
 
@@ -582,7 +623,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         )
         self._wrapping_labels.append(self.handoff_connections_label)
 
-        ctk.CTkLabel(
+        self.handoff_headers_note = ctk.CTkLabel(
             form,
             text=(
                 "Allowed headers: Referer, User-Agent, Accept, Accept-Language, Origin. "
@@ -594,7 +635,9 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             anchor="w",
             justify="left",
             wraplength=900,
-        ).grid(row=4, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+        )
+        self.handoff_headers_note.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+        self._wrapping_labels.append(self.handoff_headers_note)
 
         self.handoff_status = ctk.CTkLabel(
             inner,
@@ -613,7 +656,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         _card, inner = self._make_card()
         header, self.settings_help = self._section_header(
             inner,
-            "BENCHMARK SETTINGS",
+            "01 / BENCHMARK CONTROL",
             (
                 "Managers run one after another against the same generated test file and local "
                 "server. Repeat tests and compare average performance; a single run never names "
@@ -669,20 +712,20 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             onvalue=True,
             offvalue=False,
             command=self._on_setting_changed,
-            checkbox_width=20,
-            checkbox_height=20,
-            corner_radius=6,
+            checkbox_width=18,
+            checkbox_height=18,
+            corner_radius=3,
             border_width=2,
-            border_color="#A7B2CA",
+            border_color=BORDER_STRONG,
             fg_color=ACCENT,
             hover_color=ACCENT_HOVER,
-            checkmark_color="#FFFFFF",
+            checkmark_color=_BASE["on_accent"],
             text_color=INK,
-            font=ctk.CTkFont(family=UI_FONT, size=12),
+            font=ctk.CTkFont(family=UI_FONT, size=11),
         )
         self.delete_checkbox.grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 2))
 
-        ctk.CTkLabel(
+        self.connection_cap_note = ctk.CTkLabel(
             inner,
             text=(
                 "Server connection cap equals the configured connection count. Extra connection "
@@ -695,7 +738,9 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             anchor="w",
             justify="left",
             wraplength=900,
-        ).pack(fill="x", pady=(5, 0))
+        )
+        self.connection_cap_note.pack(fill="x", pady=(5, 0))
+        self._wrapping_labels.append(self.connection_cap_note)
 
         controls = ctk.CTkFrame(inner, fg_color="transparent")
         controls.pack(fill="x", pady=(10, 0))
@@ -707,17 +752,17 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
 
         self.progress_bar = ctk.CTkProgressBar(
             inner,
-            height=10,
-            corner_radius=5,
-            fg_color="#E8ECF5",
+            height=4,
+            corner_radius=0,
+            fg_color=TRACK,
             progress_color=ACCENT,
         )
-        self.progress_bar.pack(fill="x", pady=(10, 4))
+        self.progress_bar.pack(fill="x", pady=(12, 4))
         self.progress_bar.set(0.0)
         self.run_status = ctk.CTkLabel(
             inner,
             text="Ready. Select managers and select Start benchmark.",
-            font=ctk.CTkFont(family=UI_FONT, size=12, weight="bold"),
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=13, weight="bold"),
             text_color=INK,
             anchor="w",
             justify="left",
@@ -727,7 +772,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self.live_stats = ctk.CTkLabel(
             inner,
             text="No benchmark is running.",
-            font=ctk.CTkFont(family=UI_FONT, size=11),
+            font=ctk.CTkFont(family=MONO_FONT, size=9),
             text_color=MUTED,
             anchor="w",
             justify="left",
@@ -737,49 +782,74 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._wrapping_labels.extend([self.run_status, self.live_stats])
 
     def _build_graph_card(self) -> None:
-        _card, inner = self._make_card()
-        header, _ = self._section_header(inner, "LIVE SPEED")
+        _card, inner = self._make_card(top_pad=0)
+        header, graph_help = self._section_header(
+            inner,
+            "02 / LIVE SPEED AND PROGRESS",
+            "Real samples from the active run: current, average and peak speed, progress over time and estimated time left. Finished runs remain as comparison traces.",
+        )
+        if graph_help is not None:
+            self._wrapping_labels.append(graph_help)
         self.graph_caption = ctk.CTkLabel(
             header,
             text="No live data",
-            font=ctk.CTkFont(family=UI_FONT, size=10),
+            font=ctk.CTkFont(family=MONO_FONT, size=9, weight="bold"),
             text_color=MUTED,
             anchor="e",
         )
         self.graph_caption.pack(side="right")
+        graph_wrap = ctk.CTkFrame(inner, fg_color=BG, corner_radius=0)
+        graph_wrap.pack(fill="x", pady=(2, 0))
         self.graph_canvas = tk.Canvas(
-            inner,
-            height=180,
-            bg=CARD,
+            graph_wrap,
+            height=204,
+            bg=BG,
             highlightthickness=0,
             bd=0,
         )
-        self.graph_canvas.pack(fill="x", pady=(8, 0))
+        self.graph_canvas.pack(fill="x")
         self.graph_canvas.bind("<Configure>", self._on_graph_resize)
+        progress_title = ctk.CTkLabel(
+            graph_wrap,
+            text="PROGRESS OVER TIME · cumulative percent from live samples",
+            font=ctk.CTkFont(family=MONO_FONT, size=8),
+            text_color=MUTED,
+            anchor="w",
+        )
+        progress_title.pack(fill="x", padx=12, pady=(2, 0))
+        self.progress_canvas = tk.Canvas(
+            graph_wrap,
+            height=72,
+            bg=BG,
+            highlightthickness=0,
+            bd=0,
+        )
+        self.progress_canvas.pack(fill="x")
+        self.progress_canvas.bind("<Configure>", self._on_graph_resize)
 
     def _build_dashboard_card(self) -> None:
-        _card, inner = self._make_card()
-        self._section_header(
+        _card, inner = self._make_card(top_pad=0)
+        header, dash_help = self._section_header(
             inner,
-            "COMPARISON DASHBOARD",
+            "03 / COMPARISON MATRIX",
             "A fastest manager is named only when at least two managers each have two valid, completed runs.",
         )
-        self._wrapping_labels.append(inner.winfo_children()[-1])  # type: ignore[arg-type]
+        if dash_help is not None:
+            self._wrapping_labels.append(dash_help)
 
-        self.fastest_banner = ctk.CTkFrame(
-            inner,
-            fg_color=INFO_BG,
-            corner_radius=12,
-            border_width=1,
-            border_color=INFO_BORDER,
-        )
+        self.fastest_banner = ctk.CTkFrame(inner, fg_color=BG, corner_radius=0)
         self.fastest_banner.pack(fill="x", pady=(0, 10))
+        self.fastest_rule = ctk.CTkFrame(
+            self.fastest_banner, width=3, height=1, fg_color=INFO_FG, corner_radius=0
+        )
+        self.fastest_rule.pack(side="left", fill="y")
+        self.fastest_rule.pack_propagate(False)
         fastest_inner = ctk.CTkFrame(self.fastest_banner, fg_color="transparent")
-        fastest_inner.pack(fill="x", padx=14, pady=(8, 8))
+        fastest_inner.pack(side="left", fill="x", expand=True, padx=(12, 0), pady=(4, 5))
         self.fastest_title = ctk.CTkLabel(
             fastest_inner,
             text="No benchmark results yet",
-            font=ctk.CTkFont(family=UI_FONT, size=13, weight="bold"),
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=15, weight="bold"),
             text_color=INFO_FG,
             anchor="w",
             justify="left",
@@ -789,14 +859,23 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self.fastest_message = ctk.CTkLabel(
             fastest_inner,
             text="Select managers, choose settings, then select Start benchmark.",
-            font=ctk.CTkFont(family=UI_FONT, size=11),
-            text_color=INFO_FG,
+            font=ctk.CTkFont(family=UI_FONT, size=10),
+            text_color=INK,
             anchor="w",
             justify="left",
             wraplength=880,
         )
         self.fastest_message.pack(fill="x", pady=(2, 0))
         self._wrapping_labels.extend([self.fastest_title, self.fastest_message])
+
+        metrics = ctk.CTkFrame(inner, fg_color=BG, corner_radius=0)
+        metrics.pack(fill="x", pady=(0, 12))
+        for col in range(4):
+            metrics.grid_columnconfigure(col, weight=1, uniform="bm")
+        self.metric_avg = self._metric_cell(metrics, 0, "TOP AVERAGE")
+        self.metric_peak = self._metric_cell(metrics, 1, "TOP PEAK")
+        self.metric_size = self._metric_cell(metrics, 2, "TEST FILE")
+        self.metric_repeats = self._metric_cell(metrics, 3, "REPEATS")
 
         table = ctk.CTkFrame(inner, fg_color="transparent")
         table.pack(fill="x")
@@ -805,77 +884,125 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         for column in widths:
             table.grid_columnconfigure(column, weight=weights[column])
         headers = (
-            "Download Manager",
-            "Average Speed",
-            "Peak Speed",
-            "Time",
-            "Result",
+            "DOWNLOAD MANAGER",
+            "AVERAGE SPEED",
+            "PEAK SPEED",
+            "TIME",
+            "RESULT",
         )
         for column, text in enumerate(headers):
             ctk.CTkLabel(
                 table,
                 text=text,
-                font=ctk.CTkFont(family=UI_FONT, size=11, weight="bold"),
+                font=ctk.CTkFont(family=MONO_FONT, size=8, weight="bold"),
                 text_color=MUTED,
                 anchor="w" if column == 0 else "center",
             ).grid(
                 row=0,
                 column=column,
                 sticky="ew",
-                padx=(8 if column == 0 else 4, 8 if column == 4 else 4),
-                pady=(0, 5),
+                padx=(10 if column == 0 else 4, 10 if column == 4 else 4),
+                pady=(6, 6),
             )
         self.table_rows: dict[str, dict[str, object]] = {}
         for row_index, manager_id in enumerate(manager_ids(), start=1):
-            frame = ctk.CTkFrame(
-                table,
-                fg_color=SOFT,
-                corner_radius=9,
-                border_width=1,
-                border_color="#E6EBF5",
-            )
-            frame.grid(row=row_index, column=0, columnspan=5, sticky="ew", pady=2)
+            frame = ctk.CTkFrame(table, fg_color=BG, corner_radius=0)
+            frame.grid(row=row_index, column=0, columnspan=5, sticky="ew", pady=0)
             for column in widths:
                 frame.grid_columnconfigure(column, weight=weights[column])
             name = ctk.CTkLabel(
                 frame,
                 text=self._manager_names.get(manager_id, manager_id),
-                font=ctk.CTkFont(family=UI_FONT, size=12, weight="bold"),
+                font=ctk.CTkFont(family=UI_FONT, size=13, weight="bold"),
                 text_color=INK,
                 anchor="w",
             )
-            name.grid(row=0, column=0, sticky="w", padx=(10, 4), pady=7)
+            name.grid(row=0, column=0, sticky="w", padx=(10, 4), pady=10)
             labels: dict[str, object] = {"frame": frame, "name": name}
             for column, key in ((1, "avg"), (2, "peak"), (3, "time"), (4, "result")):
+                if key == "avg":
+                    avg_cell = ctk.CTkFrame(frame, fg_color="transparent")
+                    avg_cell.grid(row=0, column=column, sticky="ew", padx=6, pady=6)
+                    avg_cell.grid_columnconfigure(0, weight=1)
+                    label = ctk.CTkLabel(
+                        avg_cell,
+                        text="—",
+                        font=ctk.CTkFont(family=MONO_FONT, size=12, weight="bold"),
+                        text_color=INK,
+                        anchor="center",
+                    )
+                    label.grid(row=0, column=0, sticky="ew")
+                    avg_bar = ctk.CTkProgressBar(
+                        avg_cell,
+                        height=3,
+                        corner_radius=0,
+                        fg_color=TRACK,
+                        progress_color=MANAGER_COLORS.get(manager_id, ACCENT),
+                    )
+                    avg_bar.grid(row=1, column=0, sticky="ew", pady=(4, 0))
+                    avg_bar.set(0.0)
+                    labels[key] = label
+                    labels["bar"] = avg_bar
+                    continue
                 label = ctk.CTkLabel(
                     frame,
                     text="—",
-                    font=ctk.CTkFont(family=UI_FONT, size=12),
+                    font=ctk.CTkFont(
+                        family=MONO_FONT if key in {"peak", "time"} else UI_FONT,
+                        size=11 if key != "result" else 10,
+                    ),
                     text_color=INK if key != "result" else MUTED,
                     anchor="w" if column == 0 else "center",
                     justify="center",
                 )
-                label.grid(row=0, column=column, sticky="ew", padx=4, pady=7)
+                label.grid(row=0, column=column, sticky="ew", padx=4, pady=10)
                 labels[key] = label
+            ctk.CTkFrame(frame, height=1, fg_color=BORDER, corner_radius=0).grid(
+                row=1, column=0, columnspan=5, sticky="ew"
+            )
             self.table_rows[manager_id] = labels
 
         self.session_info = ctk.CTkLabel(
             inner,
             text="",
-            font=ctk.CTkFont(family=UI_FONT, size=10),
+            font=ctk.CTkFont(family=MONO_FONT, size=9),
             text_color=MUTED,
             anchor="w",
             justify="left",
             wraplength=900,
         )
-        self.session_info.pack(fill="x", pady=(8, 0))
+        self.session_info.pack(fill="x", pady=(10, 0))
         self._wrapping_labels.append(self.session_info)
 
+    def _metric_cell(self, parent: ctk.CTkFrame, column: int, label: str) -> ctk.CTkLabel:
+        cell = ctk.CTkFrame(parent, fg_color="transparent")
+        cell.grid(row=0, column=column, sticky="nsew", padx=(16 if column else 0, 8), pady=6)
+        if column:
+            ctk.CTkFrame(cell, width=1, fg_color=BORDER, corner_radius=0).place(
+                x=-12, y=2, relheight=0.84
+            )
+        ctk.CTkLabel(
+            cell,
+            text=label,
+            font=ctk.CTkFont(family=MONO_FONT, size=8, weight="bold"),
+            text_color=MUTED,
+            anchor="w",
+        ).pack(fill="x")
+        value = ctk.CTkLabel(
+            cell,
+            text="—",
+            font=ctk.CTkFont(family=DISPLAY_FONT, size=24, weight="bold"),
+            text_color=INK,
+            anchor="w",
+        )
+        value.pack(fill="x", pady=(1, 0))
+        return value
+
     def _build_details_card(self) -> None:
-        _card, inner = self._make_card()
+        _card, inner = self._make_card(top_pad=0)
         _header, details_help = self._section_header(
             inner,
-            "DETAILED RESULTS",
+            "06 / DETAILED RESULTS",
             (
                 "Per-run measurements, server restrictions, SHA-256 verification, notes and "
                 "resume performance for the selected manager."
@@ -901,12 +1028,13 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self.details_box = ctk.CTkTextbox(
             inner,
             height=250,
-            corner_radius=10,
-            border_width=1,
-            border_color=SOFT_BORDER,
-            fg_color=SOFT,
-            text_color=INK,
-            font=ctk.CTkFont(family=MONO_FONT, size=11),
+            corner_radius=3,
+            border_width=0,
+            fg_color=TERMINAL_BG,
+            text_color=TERMINAL_TEXT,
+            scrollbar_button_color=BORDER_STRONG,
+            scrollbar_button_hover_color=MUTED,
+            font=ctk.CTkFont(family=MONO_FONT, size=10),
             wrap="word",
             activate_scrollbars=True,
         )
@@ -914,10 +1042,10 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._set_details_text("Detailed results will appear after a benchmark finishes.")
 
     def _build_history_card(self) -> None:
-        _card, inner = self._make_card(bottom_pad=8)
+        _card, inner = self._make_card(top_pad=0, bottom_pad=8)
         header, history_help = self._section_header(
             inner,
-            "HISTORY AND EXPORT",
+            "07 / HISTORY & EXPORT",
             (
                 "Saved sessions stay in the local benchmark folder. Kept test files can be "
                 "deleted only from that folder."
@@ -1072,9 +1200,9 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             self._can_benchmark[manager_id] = can_benchmark
             self.manager_status_labels[manager_id].configure(
                 text=status_text,
-                text_color=SUCCESS_FG
+                text_color=self.c["success"]
                 if can_benchmark
-                else (WARNING_FG if info.capabilities.benchmark else MUTED),
+                else (self.c["warning"] if info.capabilities.benchmark else self.c["text_muted"]),
             )
             self.manager_capability_labels[manager_id].configure(text=capability_text)
             checkbox = self.manager_checkboxes[manager_id]
@@ -1239,7 +1367,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             filename = getattr(result, "filename", None) or "Resolved file"
             host = getattr(result, "host", None) or "direct link"
             self.handoff_link_label.configure(
-                text=f"Ready: {filename} · {host}", text_color=INK
+                text=f"Ready: {filename} · {host}", text_color=self.c["text"]
             )
             self.handoff_link_note.configure(
                 text=(
@@ -1249,7 +1377,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             )
         else:
             self.handoff_link_label.configure(
-                text="No direct download link is ready.", text_color=MUTED
+                text="No direct download link is ready.", text_color=self.c["text_muted"]
             )
             if result is not None:
                 note = (
@@ -1271,8 +1399,9 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         )
 
     def _set_handoff_status(self, text: str, tone: str = "muted") -> None:
-        colors = {"muted": MUTED, "ok": SUCCESS_FG, "error": ERROR_FG, "info": INFO_FG}
-        self.handoff_status.configure(text=text, text_color=colors.get(tone, MUTED))
+        c = self.c
+        colors = {"muted": c["text_muted"], "ok": c["success"], "error": c["error"], "info": c["info"]}
+        self.handoff_status.configure(text=text, text_color=colors.get(tone, c["text_muted"]))
         if text:
             if not self.handoff_status.winfo_manager():
                 self.handoff_status.pack(fill="x", pady=(8, 0))
@@ -1419,6 +1548,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             self.run_status.configure(text=exc.message + ((" " + exc.hint) if exc.hint else ""))
             return
         self._running = True
+        self._active_config = config
         self._running_manager = None
         self._live_summaries = {}
         self._session = None
@@ -1428,7 +1558,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._graph_active = None
         self._graph_dirty = True
         self.progress_bar.set(0.0)
-        self.run_status.configure(text="Starting benchmark...", text_color=INK)
+        self.run_status.configure(text="Starting benchmark...", text_color=self.c["text"])
         self.live_stats.configure(text="Preparing the local test file and server...")
         self.graph_caption.configure(text="Starting...")
         self._set_running_ui(True)
@@ -1474,14 +1604,15 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._cancel_event.set()
         self.stop_button.configure(state="disabled", text="Stopping...")
         self.run_status.configure(
-            text="Stopping after the current action. Completed runs will be kept.", text_color=WARNING_FG
+            text="Stopping after the current action. Completed runs will be kept.", text_color=self.c["warning"]
         )
 
     def _set_run_status(self, text: str, *, tone: str = "muted") -> None:
-        colors = {"muted": MUTED, "ok": SUCCESS_FG, "error": ERROR_FG, "info": INFO_FG, "warning": WARNING_FG}
+        c = self.c
+        colors = {"muted": c["text_muted"], "ok": c["success"], "error": c["error"], "info": c["info"], "warning": c["warning"]}
         # This helper is used before run_status exists only for early errors.
         if hasattr(self, "run_status"):
-            self.run_status.configure(text=text, text_color=colors.get(tone, MUTED))
+            self.run_status.configure(text=text, text_color=colors.get(tone, c["text_muted"]))
 
     def _set_running_ui(self, running: bool) -> None:
         self.start_button.configure(state="disabled" if running else "normal")
@@ -1512,6 +1643,18 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._update_handoff_button()
         self._update_action_buttons()
 
+    def live_snapshot(self):
+        """Return the latest live measurement snapshot, or None when no run is active."""
+        return self._live_snapshot
+
+    def history_sessions(self) -> list[BenchmarkSession]:
+        """Return saved benchmark sessions, newest first."""
+        try:
+            return list(self._store.load_history())
+        except Exception:
+            log.exception("Benchmark history could not be loaded")
+            return []
+
     def _poll_benchmark(self) -> bool:
         changed_graph = False
         processed = 0
@@ -1536,16 +1679,17 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         if event.kind == "session_started":
             self._graph_series = []
             self._graph_active = None
+            self._live_snapshot = None
             self._graph_dirty = True
             self.graph_caption.configure(text="Live")
             self.progress_bar.set(0.0)
             self.live_stats.configure(text="Preparing managers...")
-            self.run_status.configure(text=event.message or "Benchmark started.", text_color=INK)
+            self.run_status.configure(text=event.message or "Benchmark started.", text_color=self.c["text"])
             return True
         if event.kind == "manager_started":
             self._running_manager = event.manager_id
             self.live_stats.configure(text=f"Starting {event.manager_name}...")
-            self.run_status.configure(text=event.message or f"Benchmarking {event.manager_name}...", text_color=INK)
+            self.run_status.configure(text=event.message or f"Benchmarking {event.manager_name}...", text_color=self.c["text"])
             self.graph_caption.configure(text=f"Live: {event.manager_name}")
             self._render_dashboard()
             return False
@@ -1555,10 +1699,11 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                 "manager_id": event.manager_id,
                 "label": f"{event.manager_name} · {event.repeat}/{event.repeats} · {label}",
                 "points": [(0.0, 0.0)],
+                "progress_points": [(0.0, max(0.0, min(100.0, event.percent)))],
             }
             self._graph_dirty = True
             self.progress_bar.set(max(0.0, min(1.0, event.percent / 100.0)))
-            self.run_status.configure(text=event.message or f"{event.manager_name} · {label}", text_color=INK)
+            self.run_status.configure(text=event.message or f"{event.manager_name} · {label}", text_color=self.c["text"])
             self.live_stats.configure(text=f"{event.manager_name} · run {event.repeat}/{event.repeats} · {label}")
             self.graph_caption.configure(text=f"Live: {event.manager_name} · {label}")
             return True
@@ -1569,30 +1714,52 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                     "manager_id": event.manager_id,
                     "label": f"{event.manager_name} · {event.repeat}/{event.repeats} · {label}",
                     "points": [],
+                    "progress_points": [],
                 }
             points = self._graph_active.get("points")
             if isinstance(points, list):
                 points.append((max(0.0, event.elapsed_seconds), max(0.0, event.speed_mib_s)))
                 if len(points) > 700:
                     del points[:100]
+            progress_points = self._graph_active.get("progress_points")
+            if isinstance(progress_points, list):
+                progress_points.append(
+                    (max(0.0, event.elapsed_seconds), max(0.0, min(100.0, event.percent)))
+                )
+                if len(progress_points) > 700:
+                    del progress_points[:100]
+            snapshot = build_live_analytics(
+                current_speed_mib_s=event.speed_mib_s,
+                average_speed_mib_s=event.average_mib_s,
+                peak_speed_mib_s=event.peak_mib_s,
+                bytes_done=event.bytes_done,
+                bytes_total=event.bytes_total,
+                percent=event.percent,
+                elapsed_seconds=event.elapsed_seconds,
+                progress_points=progress_points if isinstance(progress_points, list) else (),
+            )
+            self._live_snapshot = snapshot
+            eta_text = format_eta(snapshot.eta_seconds) if snapshot.eta_seconds is not None else "—"
             self.progress_bar.set(max(0.0, min(1.0, event.percent / 100.0)))
             phase_label = PHASE_LABELS.get(event.phase, event.phase or "")
             self.run_status.configure(
                 text=(
                     f"{event.manager_name} · run {event.repeat}/{event.repeats} · {phase_label} · "
-                    f"{event.percent:.0f}%"
+                    f"{event.percent:.0f}% · ETA {eta_text}"
                 ),
-                text_color=INK,
+                text_color=self.c["text"],
             )
             self.live_stats.configure(
                 text=(
                     f"{event.speed_mib_s:.2f} MiB/s live · {event.average_mib_s:.2f} MiB/s average · "
                     f"{event.peak_mib_s:.2f} MiB/s session peak · {event.elapsed_seconds:.1f} s · "
+                    f"ETA {eta_text} · "
                     f"{format_exact_size(event.bytes_done)} of {format_exact_size(event.bytes_total)}"
                 )
             )
             return True
         if event.kind == "phase_finished":
+            self._live_snapshot = None
             if self._graph_active is not None:
                 self._graph_series.append(self._graph_active)
                 if len(self._graph_series) > 12:
@@ -1617,21 +1784,23 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             self.live_stats.configure(
                 text=f"{event.manager_name} finished. Starting the next selected manager..."
             )
-            self.run_status.configure(text=event.message or f"{event.manager_name} finished.", text_color=INK)
+            self.run_status.configure(text=event.message or f"{event.manager_name} finished.", text_color=self.c["text"])
             self._render_dashboard()
             return False
         if event.kind == "session_finished":
-            self.run_status.configure(text=event.message or "Benchmark finished.", text_color=INK)
+            self._live_snapshot = None
+            self.run_status.configure(text=event.message or "Benchmark finished.", text_color=self.c["text"])
             return False
         return False
 
     def _handle_runner_error(self, message: str, hint: str | None) -> None:
         self._running = False
         self._running_manager = None
+        self._live_snapshot = None
         self._cancel_event = None
         self._set_running_ui(False)
         self.run_status.configure(
-            text=(message + ((" " + hint) if hint else "")), text_color=ERROR_FG
+            text=(message + ((" " + hint) if hint else "")), text_color=self.c["error"]
         )
         self.live_stats.configure(text="The benchmark did not finish.")
         self.graph_caption.configure(text="No live data")
@@ -1652,12 +1821,12 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                     if not session.fastest_ids
                     else session.fastest_note
                 ),
-                text_color=WARNING_FG,
+                text_color=self.c["warning"],
             )
             self.live_stats.configure(text="Cancelled by user.")
         else:
             self.run_status.configure(
-                text=session.fastest_note or "Benchmark finished.", text_color=INK
+                text=session.fastest_note or "Benchmark finished.", text_color=self.c["text"]
             )
             self.live_stats.configure(
                 text=(
@@ -1696,8 +1865,10 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._set_running_ui(False)
 
     def _render_dashboard(self) -> None:
+        c = self.c
         summaries = self._live_summaries if self._running else self._summaries
         session = self._session
+        best_avg = max((s.average_speed_mib_s for s in summaries.values() if s is not None), default=0.0)
         for manager_id, widgets in self.table_rows.items():
             summary = summaries.get(manager_id)
             frame = widgets["frame"]
@@ -1706,6 +1877,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             peak_label = widgets["peak"]
             time_label = widgets["time"]
             result_label = widgets["result"]
+            bar = widgets.get("bar")
             assert isinstance(frame, ctk.CTkFrame)
             assert isinstance(name_label, ctk.CTkLabel)
             assert isinstance(avg_label, ctk.CTkLabel)
@@ -1713,14 +1885,13 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             assert isinstance(time_label, ctk.CTkLabel)
             assert isinstance(result_label, ctk.CTkLabel)
             fastest = bool(summary and summary.fastest)
+            frame.configure(fg_color=c["bg"], border_width=0)
             if fastest:
-                frame.configure(fg_color=SUCCESS_BG, border_color=SUCCESS_BORDER)
-                name_label.configure(text_color=SUCCESS_FG)
-                result_label.configure(text_color=SUCCESS_FG)
+                name_label.configure(text_color=c["success"])
+                result_label.configure(text_color=c["success"])
             else:
-                frame.configure(fg_color=SOFT, border_color="#E6EBF5")
-                name_label.configure(text_color=INK)
-                result_label.configure(text_color=MUTED)
+                name_label.configure(text_color=c["text"])
+                result_label.configure(text_color=c["text_muted"])
             if summary is not None:
                 avg_label.configure(text=format_mib_s(summary.average_speed_mib_s))
                 peak_label.configure(text=format_mib_s(summary.peak_speed_mib_s))
@@ -1729,17 +1900,45 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                     text=("★ Fastest · " if fastest else "") + summary.result_text
                 )
                 if summary.fastest:
-                    result_label.configure(text_color=SUCCESS_FG)
+                    result_label.configure(text_color=c["success"])
+                if bar is not None and hasattr(bar, "configure"):
+                    bar.configure(
+                        fg_color=c["track"],
+                        progress_color=c.get(f"mgr_{manager_id}", c["accent"]),
+                    )
+                    bar.set(
+                        min(1.0, max(0.0, summary.average_speed_mib_s / best_avg))
+                        if best_avg > 0
+                        else 0.0
+                    )
             elif self._running and self._running_manager == manager_id:
                 avg_label.configure(text="—")
                 peak_label.configure(text="—")
                 time_label.configure(text="—")
                 result_label.configure(text="Running...")
+                if bar is not None and hasattr(bar, "configure"):
+                    bar.configure(fg_color=c["bg"])
+                    bar.set(0.0)
             else:
                 avg_label.configure(text="—")
                 peak_label.configure(text="—")
                 time_label.configure(text="—")
                 result_label.configure(text="Not run")
+                if bar is not None and hasattr(bar, "configure"):
+                    bar.configure(fg_color=c["bg"])
+                    bar.set(0.0)
+
+        if hasattr(self, "metric_avg"):
+            measured = [s for s in summaries.values() if s is not None]
+            config = self._active_config if self._running else None
+            top_avg = max((s.average_speed_mib_s for s in measured), default=None)
+            top_peak = max((s.peak_speed_mib_s for s in measured), default=None)
+            size_bytes = session.test_size_bytes if session is not None else (config.size_bytes if config else None)
+            repeats = session.repeats if session is not None else (config.repeats if config else None)
+            self.metric_avg.configure(text=format_mib_s(top_avg) if top_avg is not None else "—")
+            self.metric_peak.configure(text=format_mib_s(top_peak) if top_peak is not None else "—")
+            self.metric_size.configure(text=format_size_bytes(size_bytes) if size_bytes else "—")
+            self.metric_repeats.configure(text=str(repeats) if repeats is not None else "—")
 
         if self._running:
             self._set_fastest_banner(
@@ -1788,16 +1987,18 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             self.session_info.configure(text="")
 
     def _set_fastest_banner(self, tone: str, title: str, message: str) -> None:
+        c = self.c
         tones = {
-            "info": (INFO_BG, INFO_BORDER, INFO_FG),
-            "success": (SUCCESS_BG, SUCCESS_BORDER, SUCCESS_FG),
-            "warning": (WARNING_BG, WARNING_BORDER, WARNING_FG),
-            "error": (ERROR_BG, ERROR_BORDER, ERROR_FG),
+            "info": (c["info_bg"], c["info_border"], c["info"]),
+            "success": (c["success_bg"], c["success_border"], c["success"]),
+            "warning": (c["warning_bg"], c["warning_border"], c["warning"]),
+            "error": (c["error_bg"], c["error_border"], c["error"]),
         }
-        background, border, foreground = tones.get(tone, tones["info"])
-        self.fastest_banner.configure(fg_color=background, border_color=border)
+        _background, _border, foreground = tones.get(tone, tones["info"])
+        self.fastest_banner.configure(fg_color=c["bg"])
+        self.fastest_rule.configure(fg_color=foreground)
         self.fastest_title.configure(text=title, text_color=foreground)
-        self.fastest_message.configure(text=message, text_color=foreground)
+        self.fastest_message.configure(text=message, text_color=c["text"])
 
     def _set_details_text(self, text: str) -> None:
         self.details_box.configure(state="normal")
@@ -1839,6 +2040,26 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._set_details_text(describe_manager(session, manager))
 
     # -------------------------------------------------------------------- graph
+    def apply_theme(self, theme: str, accent: str = "ember") -> None:
+        """Recolour the benchmark page for a new theme or accent."""
+        self._pending_theme = None
+        new_c = palette_for(theme, normalize_accent(accent))
+        old_c = self.c
+        if new_c == old_c:
+            return
+        retint_tree(self, build_retint_map(old_c, new_c))
+        self.c = new_c
+        try:
+            self.configure(
+                fg_color=new_c["bg"],
+                scrollbar_button_color=new_c["scroll"],
+                scrollbar_button_hover_color=new_c["scroll_hover"],
+            )
+        except Exception:
+            pass
+        self._draw_graph()
+        self._render_dashboard()
+
     def _on_graph_resize(self, _event: object = None) -> None:
         if not self._closed:
             self._draw_graph()
@@ -1847,8 +2068,15 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         if self._closed:
             return
         self._graph_dirty = False
+        c = self.c
         canvas = self.graph_canvas
+        try:
+            canvas.configure(bg=c["bg"], highlightthickness=0)
+            self.progress_canvas.configure(bg=c["bg"], highlightthickness=0)
+        except Exception:
+            pass
         canvas.delete("all")
+        self.progress_canvas.delete("all")
         width = max(int(canvas.winfo_width()), 340)
         height = max(int(canvas.winfo_height()), 180)
         left, right, top, bottom = 52, 16, 30, 26
@@ -1867,9 +2095,10 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                 width / 2,
                 height / 2,
                 text="Live download speed will appear here when a benchmark is running.",
-                fill=MUTED,
-                font=(UI_FONT, 11),
+                fill=c["text_muted"],
+                font=(MONO_FONT, 10),
             )
+            self._draw_progress_graph([], 1.0)
             return
         max_t = 0.0
         max_s = 0.0
@@ -1885,49 +2114,46 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         for index in range(5):
             fraction = index / 4
             y = top + plot_h * (1 - fraction)
-            canvas.create_line(left, y, width - right, y, fill="#E8ECF4", width=1)
+            canvas.create_line(left, y, width - right, y, fill=c["chart_grid"], width=1)
             canvas.create_text(
                 left - 7,
                 y,
                 text=f"{max_s * fraction:.1f}",
-                fill=MUTED,
+                fill=c["text_muted"],
                 anchor="e",
-                font=(UI_FONT, 8),
+                font=(MONO_FONT, 8),
             )
             x = left + plot_w * fraction
-            canvas.create_line(x, top, x, top + plot_h, fill="#F0F3F9", width=1)
             canvas.create_text(
                 x,
                 top + plot_h + 11,
                 text=f"{max_t * fraction:.1f}s",
-                fill=MUTED,
+                fill=c["text_muted"],
                 anchor="n",
-                font=(UI_FONT, 8),
+                font=(MONO_FONT, 8),
             )
         canvas.create_text(
-            10,
+            11,
             top + plot_h / 2,
             text="MiB/s",
-            fill=MUTED,
+            fill=c["text_muted"],
             angle=90,
-            font=(UI_FONT, 8),
+            font=(MONO_FONT, 8),
         )
         shown = usable[-4:]
         legend_x = left
         for item in shown:
             manager_id = str(item.get("manager_id") or "")
-            color = MANAGER_COLORS.get(manager_id, ACCENT)
+            color = c.get(f"mgr_{manager_id}", c["accent"])
             active = item is self._graph_active
-            canvas.create_line(
-                legend_x, 12, legend_x + 14, 12, fill=color, width=2 if active else 1
-            )
+            canvas.create_rectangle(legend_x, 8, legend_x + 7, 15, fill=color, outline="")
             label = canvas.create_text(
-                legend_x + 18,
+                legend_x + 12,
                 12,
                 text=str(item.get("label") or manager_id),
-                fill=INK if active else MUTED,
+                fill=c["text"] if active else c["text_muted"],
                 anchor="w",
-                font=(UI_FONT, 8),
+                font=(MONO_FONT, 8),
             )
             bbox = canvas.bbox(label)
             if bbox and bbox[2] > width - 10:
@@ -1936,12 +2162,93 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             legend_x = (bbox[2] if bbox else legend_x + 80) + 14
         for item in shown:
             manager_id = str(item.get("manager_id") or "")
-            color = MANAGER_COLORS.get(manager_id, ACCENT)
+            color = c.get(f"mgr_{manager_id}", c["accent"])
             active = item is self._graph_active
             coords: list[float] = []
             for elapsed, speed in item["points"]:  # type: ignore[misc]
                 x = left + plot_w * min(1.0, float(elapsed) / max_t)
                 y = top + plot_h * (1 - min(1.0, float(speed) / max_s))
+                coords.extend([x, y])
+            if len(coords) >= 4:
+                if active:
+                    canvas.create_line(
+                        coords[-2], top, coords[-2], top + plot_h,
+                        fill=c["chart_axis"], width=1, dash=(2, 3),
+                    )
+                canvas.create_line(
+                    *coords,
+                    fill=color,
+                    width=2.5 if active else 1.5,
+                    smooth=False,
+                    dash=() if active else (4, 3),
+                )
+            if coords:
+                canvas.create_oval(
+                    coords[-2] - 3,
+                    coords[-1] - 3,
+                    coords[-2] + 3,
+                    coords[-1] + 3,
+                    fill=color,
+                    outline=c["panel_alt"],
+                    width=1,
+                )
+        self._draw_progress_graph(shown, max_t)
+
+    def _draw_progress_graph(self, shown: list[dict[str, object]], max_t: float) -> None:
+        """Draw cumulative progress over time from real live samples."""
+        if self._closed:
+            return
+        c = self.c
+        canvas = self.progress_canvas
+        canvas.delete("all")
+        width = max(int(canvas.winfo_width()), 340)
+        height = max(int(canvas.winfo_height()), 64)
+        left, right, top, bottom = 52, 16, 8, 18
+        plot_w = max(10, width - left - right)
+        plot_h = max(10, height - top - bottom)
+        with_points = [
+            item
+            for item in shown
+            if isinstance(item.get("progress_points"), list) and item["progress_points"]
+        ]
+        if not with_points:
+            canvas.create_text(
+                width / 2,
+                top + plot_h / 2,
+                text="Progress over time will appear from live samples.",
+                fill=c["text_muted"],
+                font=(MONO_FONT, 8),
+            )
+            return
+        for fraction in (0.0, 0.5, 1.0):
+            y = top + plot_h * (1 - fraction)
+            canvas.create_line(left, y, width - right, y, fill=c["chart_grid"], width=1)
+            canvas.create_text(
+                left - 7,
+                y,
+                text=f"{int(fraction * 100)}%",
+                fill=c["text_muted"],
+                anchor="e",
+                font=(MONO_FONT, 8),
+            )
+        for fraction in (0.0, 1.0):
+            x = left + plot_w * fraction
+            canvas.create_text(
+                x,
+                top + plot_h + 4,
+                text=f"{max_t * fraction:.1f}s",
+                fill=c["text_muted"],
+                anchor="n",
+                font=(MONO_FONT, 8),
+            )
+        for item in with_points[-4:]:
+            manager_id = str(item.get("manager_id") or "")
+            color = c.get(f"mgr_{manager_id}", c["accent"])
+            active = item is self._graph_active
+            coords: list[float] = []
+            for elapsed, percent in item["progress_points"]:  # type: ignore[misc]
+                x = left + plot_w * min(1.0, max(0.0, float(elapsed)) / max_t)
+                y = top + plot_h * (1 - min(1.0, max(0.0, float(percent)) / 100.0))
                 coords.extend([x, y])
             if len(coords) >= 4:
                 canvas.create_line(
@@ -1953,12 +2260,13 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                 )
             if coords:
                 canvas.create_oval(
-                    coords[-2] - 2.5,
-                    coords[-1] - 2.5,
-                    coords[-2] + 2.5,
-                    coords[-1] + 2.5,
+                    coords[-2] - 3,
+                    coords[-1] - 3,
+                    coords[-2] + 3,
+                    coords[-1] + 3,
                     fill=color,
-                    outline=color,
+                    outline=c["panel_alt"],
+                    width=1,
                 )
 
     # ----------------------------------------------------------------- history
@@ -2059,7 +2367,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             return
         self._apply_session(session, select_history=False)
         if not session.cancelled:
-            self.run_status.configure(text=session.fastest_note or "Saved session loaded.", text_color=INK)
+            self.run_status.configure(text=session.fastest_note or "Saved session loaded.", text_color=self.c["text"])
         self.live_stats.configure(text="Showing a saved session. No benchmark is running.")
         self.graph_caption.configure(text="Saved session (no live data)")
 
@@ -2075,8 +2383,9 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         )
 
     def _set_action_status(self, text: str, tone: str = "muted") -> None:
-        colors = {"muted": MUTED, "ok": SUCCESS_FG, "error": ERROR_FG, "info": INFO_FG}
-        self.action_status.configure(text=text, text_color=colors.get(tone, MUTED))
+        c = self.c
+        colors = {"muted": c["text_muted"], "ok": c["success"], "error": c["error"], "info": c["info"]}
+        self.action_status.configure(text=text, text_color=colors.get(tone, c["text_muted"]))
         if text:
             if not self.action_status.winfo_manager():
                 self.action_status.pack(fill="x", pady=(6, 0))
@@ -2149,9 +2458,24 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._set_action_status("Kept benchmark files deleted. Metrics remain in history.", "ok")
 
     # ----------------------------------------------------------- external calls
+    def defer_theme(self, theme: str, accent: str = "ember") -> None:
+        """Record a palette change for the hidden page; apply it on next show."""
+        new_c = palette_for(theme, normalize_accent(accent))
+        if new_c == self.c:
+            self._pending_theme = None
+            return
+        self._pending_theme = (theme, accent)
+
     def on_show(self) -> None:
         if self._closed or self._running:
             return
+        pending = getattr(self, "_pending_theme", None)
+        if pending is not None:
+            self._pending_theme = None
+            try:
+                self.apply_theme(*pending)
+            except Exception:
+                log.exception("Benchmark panel theme update failed")
         self.refresh_managers()
         self._sync_handoff_from_result()
 

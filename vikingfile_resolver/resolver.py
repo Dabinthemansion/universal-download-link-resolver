@@ -32,6 +32,13 @@ from .models import (
     ResolveState,
     ResolverError,
 )
+from .providers.contract import (
+    DetectedLink,
+    ProviderError,
+    redact_secrets_text,
+    validate_detected_link,
+    validate_provider_result,
+)
 
 log = logging.getLogger(__name__)
 
@@ -964,7 +971,17 @@ class Resolver:
             request_url = normalize_url(raw_url)
             display_url = normalize_url(raw_url, keep_fragment=True)
             input_host = host_from_url(request_url)
-            provider = detect_provider(request_url)
+            try:
+                provider = detect_provider(request_url)
+            except ProviderError:
+                raise
+            except Exception as exc:
+                log.warning("Provider detection failed: %s", type(exc).__name__)
+                raise ProviderError(
+                    "A provider could not check this link.",
+                    hint="Try again later, or paste a direct file link.",
+                    kind="contract",
+                ) from None
             if provider is None:
                 log.info("Resolving %s", redact_url(request_url))
                 result = self._resolve(
@@ -975,13 +992,68 @@ class Resolver:
                 )
             else:
                 log.info("Resolving %s link: %s", provider.name, redact_url(request_url))
+                try:
+                    detection = provider.detect(display_url)
+                except ProviderError:
+                    raise
+                except Exception as exc:
+                    log.warning(
+                        "Provider %s detection failed: %s", provider.id, type(exc).__name__
+                    )
+                    raise ProviderError(
+                        f"{provider.name} could not read this link.",
+                        kind="contract",
+                        provider=provider.name,
+                    ) from None
+                if detection is None:
+                    detection = DetectedLink(
+                        provider_id=provider.id,
+                        url=display_url,
+                        host=input_host,
+                        kind="unknown",
+                    )
+                else:
+                    detection = validate_detected_link(
+                        detection, provider, expected_url=display_url
+                    )
                 ctx = ProviderContext(
-                    resolver=self,
+                    _resolver=self,
                     provider=provider,
                     input_url=display_url,
                     input_host=input_host,
+                    detection=detection,
                 )
-                result = provider.resolve(ctx)
+                try:
+                    result = provider.resolve(ctx)
+                except ResolverError as exc:
+                    secrets = ctx.secret_values()
+                    if secrets:
+                        message = redact_secrets_text(exc.message, secrets) or exc.message
+                        hint = redact_secrets_text(exc.hint, secrets)
+                        if message != exc.message or hint != exc.hint:
+                            exc.message = message
+                            exc.hint = hint
+                            exc.args = (message,)
+                    raise
+                except Exception as exc:
+                    log.warning(
+                        "Provider %s failed with an internal error: %s",
+                        provider.id,
+                        type(exc).__name__,
+                    )
+                    raise ProviderError(
+                        f"{provider.name} failed with an internal error.",
+                        hint="Try again later, or open the link in your browser.",
+                        kind="internal",
+                        provider=provider.name,
+                    ) from None
+                result = validate_provider_result(
+                    result,
+                    provider,
+                    secrets=ctx.secret_values(),
+                    input_host=input_host,
+                    expected_input_url=display_url,
+                )
             self._log_result(result)
             return result
         except ResolverError as exc:
