@@ -502,7 +502,7 @@ class OverviewPanel(ctk.CTkScrollableFrame):
                 text="—",
                 font=display_font(12, weight="bold"),
                 text_color=c["text"],
-                width=40,
+                width=64,
                 anchor="e",
             )
             pct.grid(row=0, column=1, sticky="e", padx=(8, 0))
@@ -558,27 +558,54 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         primary_button(buttons, c, "Resolve a link", self._go_resolve, width=118, height=31).pack(side="left")
         secondary_button(buttons, c, "Open queue", self._go_queue, width=96, height=31).pack(side="left", padx=(8, 0))
 
+    @staticmethod
+    def _failed_reason(item: Any) -> str:
+        detail = str(getattr(item, "status_detail", "") or "").strip()
+        if detail.lower().startswith("failed - "):
+            detail = detail[9:].strip()
+        if not detail:
+            return "—"
+        if len(detail) > 28:
+            detail = detail[:27].rstrip() + "…"
+        return detail[:1].upper() + detail[1:]
+
     def _update_active_rows(self, items: list[Any]) -> None:
         c = self.c
         for item in items:
             widgets = self._active_widgets.get(item.id)
             if not widgets:
                 continue
+            status = str(getattr(item, "status", "") or "")
             percent = getattr(item, "progress_percent", None)
+            if status == "Failed":
+                # A failed item is not finished: never show a full bar or a percentage.
+                bar_value = 0.0
+            elif status == "Completed":
+                bar_value = 1.0
+            else:
+                bar_value = (percent or 0.0) / 100.0
             try:
-                widgets["bar"].set(1.0 if item.status == "Completed" else ((percent or 0.0) / 100.0))
+                widgets["bar"].set(max(0.0, min(1.0, bar_value)))
             except Exception:
                 pass
-            widgets["pct"].configure(text="—" if percent is None else f"{percent:.0f}%")
-            if item.status in {"Downloading", "Paused", "Waiting", "Resolving"} and getattr(item, "tracking", False):
-                text = f"{format_speed(item.speed_mib_s)} · {format_eta(item.eta_seconds)}"
+            if status == "Failed":
+                widgets["pct"].configure(text="FAILED", text_color=c["error"])
+                widgets["speed"].configure(
+                    text=self._failed_reason(item), text_color=c["error"]
+                )
             else:
-                text = "—"
-            widgets["speed"].configure(text=text)
+                # Round down so an item that is not completed never shows 100%.
+                pct_text = "—" if percent is None else f"{int(max(0.0, percent))}%"
+                widgets["pct"].configure(text=pct_text, text_color=c["text"])
+                if status in {"Downloading", "Paused", "Waiting", "Resolving"} and getattr(item, "tracking", False):
+                    text = f"{format_speed(item.speed_mib_s)} · {format_eta(item.eta_seconds)}"
+                else:
+                    text = "—"
+                widgets["speed"].configure(text=text, text_color=c["text"])
             # Keep the status tag text current without rebuilding the row.
-            if widgets["tag"].cget("text") != item.status.upper():
-                tone, _rail = _STATUS_TONES.get(item.status, ("neutral", "text_dim"))
-                style_tag(widgets["tag"], c, item.status, tone)
+            if widgets["tag"].cget("text") != status.upper():
+                tone, _rail = _STATUS_TONES.get(status, ("neutral", "text_dim"))
+                style_tag(widgets["tag"], c, status, tone)
 
     # ------------------------------------------------------------- recent files
     def _render_recent(self, view: Any) -> None:
