@@ -29,6 +29,7 @@ from vikingfile_resolver.benchmark_server import BenchmarkServer, generate_test_
 from vikingfile_resolver.download_managers.aria2 import find_aria2_executable  # noqa: E402
 from vikingfile_resolver.models import ContentKind, ResolveResult, ResolveState  # noqa: E402
 from vikingfile_resolver.queue_models import format_size  # noqa: E402
+from vikingfile_resolver.queue_store import QueueStore  # noqa: E402
 from vikingfile_resolver.ui import App  # noqa: E402
 
 DEMO_SIZE = 842_137_600
@@ -191,11 +192,28 @@ def capture_benchmark(app: App, out_dir: Path) -> None:
     )
 
 
+def neutral_preview_root() -> Path:
+    """Make a temporary preview folder whose path has no user name."""
+    for base in (
+        Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Temp",
+        Path(os.environ.get("ProgramData", r"C:\ProgramData")),
+    ):
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            return Path(tempfile.mkdtemp(prefix="vfr_preview_", dir=str(base)))
+        except OSError:
+            continue
+    raise RuntimeError(
+        "No writable neutral temporary folder was found for the preview. "
+        "Check write access to %SystemRoot%\\Temp or %ProgramData%."
+    )
+
+
 def capture_queue(app: App, out_dir: Path, preview_root: Path) -> None:
     app._show_tab("queue", focus_entry=False)
     app.update()
     panel = app.queue_panel
-    downloads = preview_root / "queue-downloads"
+    downloads = preview_root / "downloads"
     panel.engine.update_settings(
         {
             "download_dir": str(downloads),
@@ -285,11 +303,16 @@ def main() -> int:
     args = parser.parse_args()
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    preview_root = Path(tempfile.mkdtemp(prefix="vfr_preview_"))
+    preview_root = neutral_preview_root()
+    downloads = preview_root / "downloads"
+    downloads.mkdir(parents=True, exist_ok=True)
     os.environ["VIKINGFILE_RESOLVER_LOG_DIR"] = str(preview_root / "logs")
     os.environ["VIKINGFILE_RESOLVER_BENCHMARK_DIR"] = str(preview_root / "benchmark")
     os.environ["VIKINGFILE_RESOLVER_QUEUE_DIR"] = str(preview_root / "queue")
     os.environ["VIKINGFILE_RESOLVER_UI_DIR"] = str(preview_root / "ui")
+    # Save the neutral capture folder first so the Link Resolver and Queue
+    # pages never show the real user profile path.
+    QueueStore(preview_root / "queue").save_settings({"download_dir": str(downloads)})
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), DemoHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
