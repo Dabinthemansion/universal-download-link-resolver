@@ -230,10 +230,12 @@ def capture_queue(app: App, out_dir: Path, preview_root: Path) -> None:
         max_connections=2,
     ).start()
     try:
-        def make_result(name: str) -> ResolveResult:
+        def make_result(name: str, item_number: int) -> ResolveResult:
+            # Each item needs its own URL so the duplicate check accepts all three.
+            url = f"{server.url}?item={item_number}"
             return ResolveResult(
-                input_url=server.url,
-                final_url=server.url,
+                input_url=url,
+                final_url=url,
                 status=200,
                 reason="OK",
                 kind=ContentKind.FILE,
@@ -246,9 +248,9 @@ def capture_queue(app: App, out_dir: Path, preview_root: Path) -> None:
                 message="Direct file link ready.",
             )
 
-        first = panel.engine.add_resolved(make_result("Design Archive.zip"), manager_id="aria2", priority="High")
-        panel.engine.add_resolved(make_result("Project Assets.zip"), manager_id="aria2", priority="Normal")
-        panel.engine.add_resolved(make_result("Photo Backup.zip"), manager_id="aria2", priority="Low")
+        first = panel.engine.add_resolved(make_result("Design Archive.zip", 1), manager_id="aria2", priority="High")
+        panel.engine.add_resolved(make_result("Project Assets.zip", 2), manager_id="aria2", priority="Normal")
+        panel.engine.add_resolved(make_result("Photo Backup.zip", 3), manager_id="aria2", priority="Low")
         deadline = time.time() + 12
         while time.time() < deadline:
             app.update()
