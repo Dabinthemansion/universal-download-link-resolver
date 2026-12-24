@@ -53,7 +53,7 @@ This guide is for new users of Universal Download Link Resolver 2.2.0 on Windows
 | **Motrix 2.7+** | Yes (`@motrix/cli`) | Yes | Yes / Yes | Tracked: task list plus file check | Live-tested |
 | **Internet Download Manager (IDM)** | Yes | Yes (file check) | No | File check | **Not live-tested in this release** |
 
-**Verification note (December 23, 2026):** aria2c queue pause, restart, resume and manual retry were run live with a local test file; the aria2c and Motrix live benchmark results from December 22 stand. FDM and JDownloader handoffs were live-tested on December 22 with the installed apps. IDM was not installed and is untested. Motrix and JDownloader need their desktop apps running (or Folder Watch enabled for JDownloader) before queue or benchmark use.
+**Verification note (December 23, 2026):** live checks with local test files covered aria2c queue pause, restart, resume and manual retry; the Motrix benchmark (2 full and 2 resume runs) and queue pause/resume; one FDM handoff; and one JDownloader LinkGrabber handoff to the running app. FDM and JDownloader LinkGrabber items are untracked, so **Mark done** is manual; the JDownloader test link was not confirmed in the LinkGrabber. IDM was not installed and is untested. Motrix and JDownloader need their desktop apps running (or Folder Watch enabled for JDownloader) before queue or benchmark use.
 
 **Download manager setup:**
 
