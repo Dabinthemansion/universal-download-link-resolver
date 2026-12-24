@@ -1,6 +1,6 @@
 # v2.2.0 Pre-release checklist and verification record
 
-This record covers preparation of the first public GitHub pre-release of Universal Download Link Resolver 2.2.0. It is intentionally separate from the stable `v2.2.0` tag.
+This record covers preparation of the first public GitHub pre-release of Universal Download Link Resolver 2.2.0, and the later `v2.2.0-pre.2` publication recorded at the end of this file. It is intentionally separate from the stable `v2.2.0` tag.
 
 ## Phase 1 — Protect the current version
 
@@ -138,3 +138,19 @@ Run from source on the committed code with local loopback files only. Motrix 2.7
 - `docs/PROVIDER_EXTENSIONS.md` (new): developer guide for provider extensions: worked example, `ExtensionProvider` hook flow, `ProviderContext` helpers, declaration and validation rules, runtime checks, error kinds, test checklist, steps for adding a built-in provider, built-in capability table and limitations (including no automatic plugin loading in 2.2.0).
 - Provider support tables in `README.md` (**Supported hosts**, **Provider notes and limits**, **API tokens and environment variables**) and download-manager compatibility tables in `README.md` and `docs/USER_GUIDE.md` were reviewed against the code and tests; no capability was added or exaggerated. Installation, troubleshooting, security and privacy sections in both files were reviewed and updated where behaviour changed.
 - `release/v2.2.0-pre/` notes were not edited because they describe the earlier `pre.1` build; no release folder or tag was changed.
+
+## Published pre-release — v2.2.0-pre.2 (December 24, 2026)
+
+- **Release:** [Universal Download Link Resolver v2.2.0-pre.2](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.2) is published on GitHub as a pre-release (release id `495488806`, published `2026-12-24T01:48:32Z`). It is not a stable release, and GitHub has no stable `v2.2.0` tag or release.
+- **Tag and commit:** local annotated tag `v2.2.0-pre.2` (tag object `abb7dc0256deff8a9c77611008296a3d6ecf51e2`) points to commit `4159820d748ad4d7424215c31bc00ac113ebfa47` (short `4159820`) on branch `pre-release/v2.2.0`. Only this tag was pushed to `origin`; no branch was pushed.
+- **Assets:**
+
+| Asset | Size | SHA-256 |
+| --- | --- | --- |
+| `Universal.Download.Link.Resolver.exe` (label `Universal Download Link Resolver.exe`) | 20,671,096 bytes | `3c7b58ee3abcdfe0c62b8529a8e470367254e51f54e455d07fa332bd1bb5d5a4` |
+| `universal-download-link-resolver-2.2.0-pre.2-source.zip` | 921,679 bytes | `35bc6dce8172bc1f1679ba7093ba6d89d0e95fb2ff6f6ffc68037c9955e3e855` |
+| `SHA256SUMS.txt` | 225 bytes | `e81ec649ed4760f0261210879e67c5d6bdc82b259fbaee21b21407a0b8019286` |
+
+- **Publish checks:** the published release notes match `release/v2.2.0-pre.2/PRE_RELEASE_NOTES.md`; all three public asset downloads match the local files byte-for-byte; the release is marked **Pre-release**, and the release page returned HTTP 200.
+- **Unchanged:** remote branches `main` and `pre-release/v2.2.0` stay at `cde793c2cf8173612159d28176979add4f9c357b`; the `v2.2.0-pre.1` tag and release are unchanged; the local `v2.2.0` tag and `main` branch stay at `9dab9b4`. This documentation commit comes after the tag; it does not move the tag, the release or the remote branches.
+- **Local release folder:** `release/v2.2.0-pre.2/` (ignored by git) holds the executable, source ZIP, `PRE_RELEASE_NOTES.md`, `GITHUB_PUBLISH.md` (with the published status) and `SHA256SUMS.txt`. GitHub replaces spaces in asset names with dots, so the executable asset is `Universal.Download.Link.Resolver.exe`; `SHA256SUMS.txt` uses the spaced name `Universal Download Link Resolver.exe`.

@@ -4,6 +4,21 @@ A lightweight Windows 11 desktop app for share links and direct file links from 
 
 New users: read the [User guide](docs/USER_GUIDE.md) for installation, first-time setup, download-manager setup, adding and managing links, troubleshooting, known limitations, and privacy and security.
 
+## Download
+
+The current GitHub pre-release is [Universal Download Link Resolver v2.2.0-pre.2](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.2), published as a pre-release on December 24, 2026 (release id `495488806`, `2026-12-24T01:48:32Z`).
+
+- **Tag and commit:** annotated tag `v2.2.0-pre.2` (tag object `abb7dc0256deff8a9c77611008296a3d6ecf51e2`) points to commit `4159820d748ad4d7424215c31bc00ac113ebfa47` (`4159820`) on branch `pre-release/v2.2.0`. Only the tag was pushed to GitHub; the remote branches stay at `cde793c2`, and the `v2.2.0-pre.1` tag and release are unchanged.
+- **Release assets:**
+
+| Asset | Size | SHA-256 |
+| --- | --- | --- |
+| `Universal.Download.Link.Resolver.exe` (label `Universal Download Link Resolver.exe`) | 20,671,096 bytes (19.7 MiB) | `3c7b58ee3abcdfe0c62b8529a8e470367254e51f54e455d07fa332bd1bb5d5a4` |
+| `universal-download-link-resolver-2.2.0-pre.2-source.zip` | 921,679 bytes | `35bc6dce8172bc1f1679ba7093ba6d89d0e95fb2ff6f6ffc68037c9955e3e855` |
+| `SHA256SUMS.txt` | 225 bytes | `e81ec649ed4760f0261210879e67c5d6bdc82b259fbaee21b21407a0b8019286` |
+
+GitHub replaces spaces in asset names with dots, so the executable downloads as `Universal.Download.Link.Resolver.exe`. `SHA256SUMS.txt` lists the spaced name `Universal Download Link Resolver.exe`. Rename the downloaded executable before you run `sha256sum -c SHA256SUMS.txt`, or compare the hashes directly. This is a pre-release, not a stable release. The executable is unsigned. GitHub has no stable `v2.2.0` release.
+
 Version 2.2.0 adds a **Smart Download Queue**, a **Batch Link Inspector**, **Download Tools** and the **Graphite & Ember** interface. The queue queues many links, resolves them in the background, uses a different download manager for each item when requested, schedules sequential or parallel downloads with priority and per-host limits, tracks live progress and speed, pauses/resumes where the manager allows it, retries temporary failures with a limit, re-resolves expired links, and keeps queue state, history and notifications across app restarts. It includes search and status filters, drag-and-drop ordering and per-event notification preferences. The **Batch Link Inspector** validates many pasted links, groups them by provider, finds duplicates, shows unavailable and unsupported links, can read available metadata one link at a time, and adds chosen ready links to the queue. **Download Tools** adds duplicate checks with saved file hashes, aria2c bandwidth limits, local download collections with JSON export/import, and passive host health from queue resolutions. Optional **clipboard monitoring** (off by default in **Settings**) shows a notice when you copy a supported link and lets you resolve or ignore it; nothing downloads without your click.
 
 The redesigned window uses a fixed navigation rail with eleven pages: **Overview**, **Link Resolver**, **Batch Inspector**, **Download Queue**, **Download Tools**, **Speed Benchmark**, **Analytics**, **Download Managers**, **Supported Hosts**, **History** and **Settings**. Each page is composed as an open editorial sheet rather than a grid of cards: full-width flat sections, typography-led headings, slim status rules and hairline ledgers, with raised surfaces kept for inputs, terminals, menus and the appearance tiles. The **Overview** dashboard summarizes live queue telemetry, active downloads, recent files, manager detection and provider availability from real local data. Warm-paper light and graphite dark themes, four accent colours (Ember, Tide, Cobalt and Moss), Bahnschrift/Segoe UI/Consolas typography and the Relay mark give every page one consistent identity. Existing resolver, queue, benchmark, provider and handoff workflows are kept.
@@ -128,7 +143,7 @@ Token handling rules enforced in code:
 
 ## Run the app
 
-**Executable:** double-click `dist\Universal Download Link Resolver.exe`.
+**Executable:** double-click `dist\Universal Download Link Resolver.exe`, or download the published pre-release from the [v2.2.0-pre.2 release](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.2).
 
 The executable is not code-signed. Windows SmartScreen may show a warning for an unknown publisher; choose **More info → Run anyway** if you trust this source.
 
@@ -672,6 +687,13 @@ Checked while building version 2.2.0:
 - The live VikingFile link `https://vikingfile.com/f/0NIvZlfmqX` resolved to the expected verification page, filename `PPSA14376.exfat` and listed size `6.03 GB (as listed by VikingFile)`.
 - **December 22 build, superseded by the December 23 rebuild below:** the rebuilt executable `dist\Universal Download Link Resolver.exe` (20,462,879 bytes, 19.5 MiB, SHA-256 `ad800b44d9f6bd6cf8885d7813ef48804a61235bbd4c9225d4e73504c4b0bc18`) has file and product version 2.2.0 and includes the open-sheet UI pass. In a clean-folder stripped-environment run it passed `--self-test` with all eight checks (version 2.2.0, `frozen=true`, including `providers`, `benchmark` and `queue`), resolved a local loopback file through `--resolve` (`ready`, `demo.bin`), and opened a window titled **Universal Download Link Resolver** that showed the new Overview layout. The bundle includes the open-sheet UI modules (`ui_kit`, `overview_panel`, `info_panels`, `catalog`, `theme`), both new providers and the new Relay icon; `PIL` stays excluded. No release folder was changed and nothing was pushed.
 
+Pre-release publication (December 24, 2026):
+
+- **v2.2.0-pre.2 is published on GitHub:** [Universal Download Link Resolver v2.2.0-pre.2](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.2), release id `495488806`, marked **Pre-release**, published `2026-12-24T01:48:32Z`. Local annotated tag `v2.2.0-pre.2` (tag object `abb7dc0256deff8a9c77611008296a3d6ecf51e2`) points to commit `4159820d748ad4d7424215c31bc00ac113ebfa47` (short `4159820`) on branch `pre-release/v2.2.0`. Only the tag was pushed to `origin`; no branch was pushed.
+- **Published assets:** `Universal.Download.Link.Resolver.exe` (label `Universal Download Link Resolver.exe`), 20,671,096 bytes, SHA-256 `3c7b58ee3abcdfe0c62b8529a8e470367254e51f54e455d07fa332bd1bb5d5a4`; `universal-download-link-resolver-2.2.0-pre.2-source.zip`, 921,679 bytes, SHA-256 `35bc6dce8172bc1f1679ba7093ba6d89d0e95fb2ff6f6ffc68037c9955e3e855`; `SHA256SUMS.txt`, 225 bytes, SHA-256 `e81ec649ed4760f0261210879e67c5d6bdc82b259fbaee21b21407a0b8019286`.
+- **Publish checks:** the public release notes match `release/v2.2.0-pre.2/PRE_RELEASE_NOTES.md`; all three public asset downloads match the local files byte-for-byte; the release is marked **Pre-release**, and the release page returned HTTP 200. Remote branches `main` and `pre-release/v2.2.0` stay at `cde793c2`, the `v2.2.0-pre.1` tag and release are unchanged, and GitHub has no stable `v2.2.0` tag or release. The local `v2.2.0` tag and `main` branch stay at `9dab9b4`.
+- **Release folder:** `release/v2.2.0-pre.2/` (ignored by git) holds the executable, source ZIP, notes, publish instructions (`GITHUB_PUBLISH.md`, which records the published status) and checksums. `SHA256SUMS.txt` uses the spaced name `Universal Download Link Resolver.exe`; GitHub shows the executable asset as `Universal.Download.Link.Resolver.exe`.
+
 Pre-release checks on branch `pre-release/v2.2.0` (December 23, 2026 — Phases 6–8):
 
 - **Unit tests:** all **296 tests** passed (module counts above). The provider modules ran separately: 44 provider tests, 21 provider-extension tests and 24 resolver tests, all OK.
@@ -688,7 +710,7 @@ Pre-release checks on branch `pre-release/v2.2.0` (December 23, 2026 — Phases 
 - **Provider extensions:** the 21 provider-extension tests passed, including a fake extension registered at runtime that read metadata with a Bearer token and resolved a local fixture file through the loopback server, browser fallback, credential isolation, API host allowlist, blocked result leaks, validation of bad detections, metadata and results, safe internal errors, and child-environment stripping.
 - **Credential and URL redaction:** a live local queue and resolve run used fake `PIXELDRAIN_API_KEY` and `GOOGLE_DRIVE_API_KEY` values and a URL with `?token=...`. A scan of every file in the isolated app-data, log, benchmark and queue folders found no API key value; the query token was absent from the logs and host health file. Queue state keeps the user's pasted URL by design.
 - **Dependency audit:** `pip-audit -r requirements.txt` reported **No known vulnerabilities found**. `pip-audit -r requirements-dev.txt` reported `pillow 13.0.0` with `CVE-2026-137940` and no fix version; Pillow is a developer-tool dependency only and is excluded from the executable.
-- **Release protection:** no tag, release folder or remote repository was changed. The rebuilt executable is local to `dist\` (ignored by git).
+- **Release protection at that point:** during the December 23 checks, no tag, release folder or remote repository was changed. The rebuilt executable stayed local to `dist\` (ignored by git). The December 24 publication is recorded above.
 
 Pre-release checks on branch `pre-release/v2.2.0` (December 22, 2026):
 
