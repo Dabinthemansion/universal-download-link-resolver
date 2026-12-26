@@ -6,16 +6,16 @@ New users: read the [User guide](docs/USER_GUIDE.md) for installation, first-tim
 
 ## Download
 
-The current GitHub pre-release is [Universal Download Link Resolver v2.2.0-pre.2](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.2), published as a pre-release on December 24, 2026 (release id `495488806`, `2026-12-24T01:48:32Z`).
+The current GitHub pre-release is [Universal Download Link Resolver v2.2.0-pre.3](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.3), published as a pre-release on December 26, 2026 (release id `498869669`, `2026-12-26T21:18:32Z`).
 
-- **Tag and commit:** annotated tag `v2.2.0-pre.2` (tag object `abb7dc0256deff8a9c77611008296a3d6ecf51e2`) points to commit `4159820d748ad4d7424215c31bc00ac113ebfa47` (`4159820`) on branch `pre-release/v2.2.0`. Only the tag was pushed to GitHub; the remote branches stay at `cde793c2`, and the `v2.2.0-pre.1` tag and release are unchanged.
+- **Tag and commit:** annotated tag `v2.2.0-pre.3` (tag object `128fa3ccca89f40cdce1e4aad93c5ba88eb37061`) points to commit `bc9a58ed68188ccba5704aa0d5dd956966a2e240` (`bc9a58e`) on branch `pre-release/v2.2.0`. Only the tag was pushed to GitHub; the remote branches stay at `cde793c2`, and the `v2.2.0-pre.1` and `v2.2.0-pre.2` tags and releases are unchanged.
 - **Release assets:**
 
 | Asset | Size | SHA-256 |
 | --- | --- | --- |
-| `Universal.Download.Link.Resolver.exe` (label `Universal Download Link Resolver.exe`) | 20,671,096 bytes (19.7 MiB) | `3c7b58ee3abcdfe0c62b8529a8e470367254e51f54e455d07fa332bd1bb5d5a4` |
-| `universal-download-link-resolver-2.2.0-pre.2-source.zip` | 921,679 bytes | `35bc6dce8172bc1f1679ba7093ba6d89d0e95fb2ff6f6ffc68037c9955e3e855` |
-| `SHA256SUMS.txt` | 225 bytes | `e81ec649ed4760f0261210879e67c5d6bdc82b259fbaee21b21407a0b8019286` |
+| `Universal.Download.Link.Resolver.exe` (label `Universal Download Link Resolver.exe`) | 20,708,895 bytes (19.7 MiB) | `fade91706142ff53a9998903141dad4333593136b38c9a79ea60bf0921da323d` |
+| `universal-download-link-resolver-2.2.0-pre.3-source.zip` | 10,575,284 bytes (10.1 MiB) | `00ee6edbd7eec519ee20212e10c21102177e6f3733b5a3f510aa5d9854134743` |
+| `SHA256SUMS.txt` | 225 bytes | `cc7747b2dffdc6307311de7bc06dff361365927df42b02eea5bf535b87639af4` |
 
 GitHub replaces spaces in asset names with dots, so the executable downloads as `Universal.Download.Link.Resolver.exe`. `SHA256SUMS.txt` lists the spaced name `Universal Download Link Resolver.exe`. Rename the downloaded executable before you run `sha256sum -c SHA256SUMS.txt`, or compare the hashes directly. This is a pre-release, not a stable release. The executable is unsigned. GitHub has no stable `v2.2.0` release.
 
@@ -147,7 +147,7 @@ Token handling rules enforced in code:
 
 ## Run the app
 
-**Executable:** double-click `dist\Universal Download Link Resolver.exe`, or download the published pre-release from the [v2.2.0-pre.2 release](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.2).
+**Executable:** double-click `dist\Universal Download Link Resolver.exe`, or download the published pre-release from the [v2.2.0-pre.3 release](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.3).
 
 The executable is not code-signed. Windows SmartScreen may show a warning for an unknown publisher; choose **More info → Run anyway** if you trust this source.
 
@@ -694,7 +694,16 @@ Checked while building version 2.2.0:
 
 Local rebuild (December 26, 2026):
 
-- **Rebuilt executable with the four design looks:** `dist\Universal Download Link Resolver.exe` is 20,708,895 bytes (19.7 MiB), SHA-256 `fade91706142ff53a9998903141dad4333593136b38c9a79ea60bf0921da323d`. It was built from the current source with PyInstaller 6.22.3 on Python 3.15.0 after all 305 unit tests passed. The archive holds the look labels and navigation helpers in the bundled `theme` and `ui` modules and no `PIL` or `_imaging` entries. In a copied clean folder with a stripped environment, `--self-test` passed all 8 checks (version 2.2.0, `frozen=true`), and the packaged GUI started and stayed up, writing its log only to the isolated folder. This rebuild changed `dist\` only; no release folder, tag, commit or remote repository was changed.
+- **Rebuilt executable with the four design looks:** `dist\Universal Download Link Resolver.exe` is 20,708,895 bytes (19.7 MiB), SHA-256 `fade91706142ff53a9998903141dad4333593136b38c9a79ea60bf0921da323d`. It was built from the current source with PyInstaller 6.22.3 on Python 3.15.0 after all 305 unit tests passed. The archive holds the look labels and navigation helpers in the bundled `theme` and `ui` modules and no `PIL` or `_imaging` entries. In a copied clean folder with a stripped environment, `--self-test` passed all 8 checks (version 2.2.0, `frozen=true`), and the packaged GUI started and stayed up, writing its log only to the isolated folder. At that point the rebuild had changed `dist\` only; the same executable is published below as `v2.2.0-pre.3` (see **Pre-release publication (December 26, 2026)**).
+
+Pre-release publication (December 26, 2026):
+
+- **v2.2.0-pre.3 is published on GitHub:** [Universal Download Link Resolver v2.2.0-pre.3](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.3), release id `498869669`, marked **Pre-release**, published `2026-12-26T21:18:32Z`. Local annotated tag `v2.2.0-pre.3` (tag object `128fa3ccca89f40cdce1e4aad93c5ba88eb37061`) points to commit `bc9a58ed68188ccba5704aa0d5dd956966a2e240` (short `bc9a58e`) on branch `pre-release/v2.2.0`. Only the tag was pushed to `origin`; no branch was pushed.
+- **Published assets:** `Universal.Download.Link.Resolver.exe` (label `Universal Download Link Resolver.exe`), 20,708,895 bytes, SHA-256 `fade91706142ff53a9998903141dad4333593136b38c9a79ea60bf0921da323d`; `universal-download-link-resolver-2.2.0-pre.3-source.zip`, 10,575,284 bytes, SHA-256 `00ee6edbd7eec519ee20212e10c21102177e6f3733b5a3f510aa5d9854134743`; `SHA256SUMS.txt`, 225 bytes, SHA-256 `cc7747b2dffdc6307311de7bc06dff361365927df42b02eea5bf535b87639af4`.
+- **What the release contains:** the four selectable looks (Liquid Ember, Aurora Deck, Tide Glass, Prism Command) beside Classic, and the BZZHR provider (eleventh host), on top of `v2.2.0-pre.2`. The source ZIP was built from tag `v2.2.0-pre.3` and holds the same 106 files as the tagged tree, including the four concept images in `docs/redesign/`. The README screenshots still show the `v2.2.0-pre.2` Classic interface.
+- **Publish checks:** the public release notes match `release/v2.2.0-pre.3/PRE_RELEASE_NOTES.md`; all three public asset downloads match the local files byte-for-byte; the release is marked **Pre-release**, and the release page returned HTTP 200. Remote branches `main` and `pre-release/v2.2.0` stay at `cde793c2`, the `v2.2.0-pre.1` and `v2.2.0-pre.2` tags and releases are unchanged, and GitHub has no stable `v2.2.0` tag or release. The local `v2.2.0` tag and `main` branch stay at `9dab9b4`.
+- **Release folder:** `release/v2.2.0-pre.3/` (ignored by git) holds the executable, source ZIP, notes, publish instructions (`GITHUB_PUBLISH.md`, which records the published status) and checksums. `SHA256SUMS.txt` uses the spaced name `Universal Download Link Resolver.exe`; GitHub shows the executable asset as `Universal.Download.Link.Resolver.exe`.
+- **Documentation after the tag:** this record, the checklist entry and `release/v2.2.0-pre.3/GITHUB_PUBLISH.md` were written after the tag was pushed. They do not move the tag, the release assets or the remote branches.
 
 Pre-release publication (December 24, 2026):
 
@@ -760,6 +769,6 @@ BZZHR provider addition (December 24–25, 2026, source run after the `v2.2.0-pr
 
 - **Tests:** 9 new BZZHR tests cover the HTMX flow, header and redirect checks, the primary button and old `/download` path, a relative redirect, a same-page redirect, Cloudflare browser-check fallback on the share page and on the download button, missing and inactive files from both requests, a reply without a redirect, a web-page probe result, a failed probe, a generic site title, a download button on another host, and non-file links with no network call. All **305 unit tests** pass (see **Tests and diagnostics**), `tools\ui_smoke.py` passes all **34 checks**, and the source `--self-test` passes all 8 checks with all eleven provider detections.
 - **Live check (source run):** `https://bzzhr.to/hj3zygfdybru`, `https://bzzhr.co/hj3zygfdybru` and `https://buzzheavier.com/hj3zygfdybru` returned **Ready** with the same file: `broken_hierarchy-0.2.0-pc.zip`, `106,325,809` bytes, `application/zip`, a one-byte range request answered with HTTP 206, and a signed final URL on `ts.<host>`. A missing ID (`https://bzzhr.co/doesnotexist999x`) returned the plain not-found error. Only the share page HTML, the button redirect and a one-byte range request were fetched; no file was downloaded. Cloudflare browser-check pages, inactive files and changed page flows were checked with local fixtures only.
-- **Not rebuilt:** the published `v2.2.0-pre.2` executable was not rebuilt and does not include BZZHR.
+- **Not rebuilt:** the published `v2.2.0-pre.2` executable was not rebuilt and does not include BZZHR. BZZHR and the four looks are included in the later rebuild published as `v2.2.0-pre.3` (see **Pre-release publication (December 26, 2026)**).
 
 This is an independent helper. It is not affiliated with VikingFile, Pixeldrain, GoFile, MediaFire, Google Drive, Dropbox, OneDrive, MEGA, DataNodes, FileKeeper, BZZHR, BuzzHeavier, Free Download Manager, Internet Download Manager, aria2, JDownloader or Motrix. Use it only for links and files you are allowed to access and in line with each service's terms.
