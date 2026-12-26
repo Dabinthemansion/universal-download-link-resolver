@@ -16,10 +16,31 @@ import customtkinter as ctk
 from .theme import (
     FONT_MONO,
     RADIUS_CONTROL,
+    active_style,
     display_font,
     font,
     mono_font,
 )
+
+
+def glass_frame(
+    parent: object,
+    c: Mapping[str, str],
+    radius: int,
+    *,
+    fg: str = "panel",
+    border: str = "card_border",
+    **kwargs: object,
+) -> ctk.CTkFrame:
+    """Return a rounded glass surface with a one-pixel rim (not packed yet)."""
+    return ctk.CTkFrame(
+        parent,
+        fg_color=c[fg],
+        corner_radius=radius,
+        border_width=1,
+        border_color=c.get(border, c["rule"]),
+        **kwargs,
+    )
 
 
 def panel(
@@ -32,12 +53,29 @@ def panel(
     inner_x: int = 0,
     inner_y: tuple[int, int] = (12, 14),
 ) -> tuple[ctk.CTkFrame, ctk.CTkFrame]:
-    """Return a flat full-width section.
+    """Return a full-width section.
 
-    The previous card frame is kept as a transparent layout wrapper so callers
-    can still show, hide or measure the section, but it draws no fill or border.
+    Classic draws a flat section that sits directly on the page canvas. The
+    liquid-glass looks draw a rounded glass card with a hairline rim and a
+    soft top highlight.
     """
     _ = inner_x  # retained for call compatibility; flat sections align to the page margin
+    style = active_style()
+    if style.get("cards"):
+        pad = int(style.get("card_pad_x", 18) or 18)
+        radius = int(style.get("radius_card", 16) or 16)
+        section = glass_frame(parent, c, radius)
+        section.pack(fill="x", padx=side_pad, pady=(top_pad, bottom_pad))
+        inner = ctk.CTkFrame(section, fg_color="transparent")
+        inner.pack(fill="x", padx=pad, pady=inner_y)
+        highlight = ctk.CTkFrame(
+            inner,
+            height=1,
+            fg_color=c.get("card_highlight", c["panel_alt"]),
+            corner_radius=0,
+        )
+        highlight.pack(fill="x", pady=(0, max(2, int(inner_y[0]) - 4)))
+        return section, inner
     section = ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0)
     section.pack(fill="x", padx=side_pad, pady=(top_pad, bottom_pad))
     inner = ctk.CTkFrame(section, fg_color="transparent")
@@ -136,12 +174,14 @@ def primary_button(
     width: int = 132,
     height: int = 34,
 ) -> ctk.CTkButton:
+    style = active_style()
+    radius = int(style.get("radius_control", RADIUS_CONTROL) or RADIUS_CONTROL)
     return ctk.CTkButton(
         parent,
         text=text,
         width=width,
         height=height,
-        corner_radius=RADIUS_CONTROL,
+        corner_radius=radius,
         border_width=0,
         fg_color=c["accent"],
         hover_color=c["accent_hover"],
@@ -161,16 +201,19 @@ def secondary_button(
     width: int = 112,
     height: int = 32,
 ) -> ctk.CTkButton:
+    style = active_style()
+    glass = bool(style.get("cards"))
+    radius = int(style.get("radius_control", RADIUS_CONTROL) or RADIUS_CONTROL)
     return ctk.CTkButton(
         parent,
         text=text,
         width=width,
         height=height,
-        corner_radius=RADIUS_CONTROL,
+        corner_radius=radius,
         border_width=1,
-        border_color=c["rule"],
-        fg_color="transparent",
-        hover_color=c["panel_alt"],
+        border_color=c.get("card_border", c["rule"]) if glass else c["rule"],
+        fg_color=c["panel_alt"] if glass else "transparent",
+        hover_color=c["accent_soft"] if glass else c["panel_alt"],
         text_color=c["text"],
         text_color_disabled=c["text_dim"],
         font=font(10, weight="bold"),

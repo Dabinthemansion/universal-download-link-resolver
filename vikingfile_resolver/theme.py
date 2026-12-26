@@ -254,7 +254,311 @@ _ALIASES = {
     "cancelled_border": "border",
 }
 
+# Liquid-glass looks -----------------------------------------------------------
+# Each look is a complete colour system plus a shell style. "classic" keeps the
+# original Graphite & Ember theme and accent system.
+LOOK_ORDER = ("ember", "aurora", "tide", "prism")
+
+# Shell styles. A look picks one style; it controls the navigation layout,
+# card corners and how much room glass cards take from a page.
+_CLASSIC_STYLE: dict[str, object] = {
+    "shell": "sidebar",
+    "cards": False,
+    "radius": 0,
+    "radius_card": RADIUS_PANEL,
+    "radius_control": RADIUS_CONTROL,
+    "card_pad_x": 0,
+    "nav_width": 226,
+}
+_STYLE_CARD: dict[str, object] = {
+    "shell": "card",
+    "cards": True,
+    "radius": 22,
+    "radius_card": 18,
+    "radius_control": 12,
+    "card_pad_x": 18,
+    "nav_width": 232,
+}
+_STYLE_RAIL: dict[str, object] = {
+    "shell": "rail",
+    "cards": True,
+    "radius": 24,
+    "radius_card": 16,
+    "radius_control": 12,
+    "card_pad_x": 18,
+    "nav_width": 108,
+}
+_STYLE_DOCK: dict[str, object] = {
+    "shell": "dock",
+    "cards": True,
+    "radius": 20,
+    "radius_card": 18,
+    "radius_control": 14,
+    "card_pad_x": 18,
+    "nav_width": 0,
+}
+
+LOOKS: dict[str, dict[str, object]] = {
+    "ember": {
+        "label": "Liquid Ember",
+        "note": "Warm light glass · ember glow",
+        "mode": "light",
+        "accent": "ember",
+        "style": _STYLE_CARD,
+        "palette": {
+            "bg": "#F3E3D0",
+            "wash": "#F8ECDE",
+            "sidebar": "#FBF4EA",
+            "topbar": "#F4E6D6",
+            "panel": "#FDF8F1",
+            "panel_alt": "#F6EBDD",
+            "inset": "#EFE1D0",
+            "rule": "#E6D2BE",
+            "rule_soft": "#EFE0D0",
+            "border": "#E6D2BE",
+            "border_strong": "#C7AB92",
+            "text": "#24150E",
+            "text_muted": "#6C584C",
+            "text_dim": "#8A776B",
+            "accent": "#E9571B",
+            "accent_hover": "#CF4812",
+            "accent_soft": "#FBE2D0",
+            "accent_border": "#F1C2A2",
+            "accent_text": "#BD400E",
+            "on_accent": "#FFF8F2",
+            "cyan": "#0E7F88",
+            "info": "#2B67A0",
+            "info_bg": "#E8F0F9",
+            "info_border": "#BCD2E8",
+            "success": "#1C8155",
+            "success_bg": "#E2F2E9",
+            "success_border": "#B2DBC5",
+            "warning": "#9E6608",
+            "warning_bg": "#FAF0DA",
+            "warning_border": "#E7D1A0",
+            "error": "#B8382B",
+            "error_bg": "#F9E3DE",
+            "error_border": "#E6B5AC",
+            "track": "#E5D0BC",
+            "input_bg": "#FFFAF4",
+            "input_border": "#D6BBA2",
+            "placeholder": "#9B8576",
+            "scroll": "#D2B79F",
+            "scroll_hover": "#B6977D",
+            "chart_grid": "#ECDACA",
+            "chart_axis": "#C7AD94",
+            "terminal_bg": "#241A14",
+            "terminal_text": "#F6EEE6",
+            "terminal_dim": "#B29C8D",
+            "selection": "#F5D3BF",
+            "mgr_fdm": "#E05A1E",
+            "mgr_idm": "#1F8A62",
+            "mgr_aria2": "#B0740C",
+            "mgr_jdownloader": "#3466B3",
+            "mgr_motrix": "#127E8C",
+            "card_border": "#EAD7C4",
+            "card_highlight": "#FFFFFF",
+            "sidebar_border": "#F1E2D1",
+            "pill_gloss": "#FF8B57",
+        },
+    },
+    "aurora": {
+        "label": "Aurora Deck",
+        "note": "Dark glass deck · cyan aurora",
+        "mode": "dark",
+        "accent": "ember",
+        "style": _STYLE_RAIL,
+        "palette": {
+            "bg": "#090D1A",
+            "wash": "#0E1426",
+            "sidebar": "#0E1524",
+            "topbar": "#0B1020",
+            "panel": "#141C30",
+            "panel_alt": "#1B2540",
+            "inset": "#0A1120",
+            "rule": "#243150",
+            "rule_soft": "#1A2640",
+            "border": "#263354",
+            "border_strong": "#3E4E74",
+            "text": "#F2F6FC",
+            "text_muted": "#9AAAC6",
+            "text_dim": "#7587A8",
+            "accent": "#FF7A38",
+            "accent_hover": "#FF9159",
+            "accent_soft": "#2F1C12",
+            "accent_border": "#6B3B23",
+            "accent_text": "#FFA474",
+            "on_accent": "#1C0D05",
+            "cyan": "#4FE3EC",
+            "info": "#84B8FF",
+            "info_bg": "#132442",
+            "info_border": "#2C4B7C",
+            "success": "#5CE0A4",
+            "success_bg": "#0F2B21",
+            "success_border": "#225545",
+            "warning": "#F4C368",
+            "warning_bg": "#2E2613",
+            "warning_border": "#5C4A21",
+            "error": "#FF8078",
+            "error_bg": "#331B1B",
+            "error_border": "#67332F",
+            "track": "#222D47",
+            "input_bg": "#0C1324",
+            "input_border": "#2B3855",
+            "placeholder": "#66799C",
+            "scroll": "#33425F",
+            "scroll_hover": "#4A5C84",
+            "chart_grid": "#1F2C48",
+            "chart_axis": "#38486A",
+            "terminal_bg": "#05080F",
+            "terminal_text": "#E8EEF8",
+            "terminal_dim": "#7F91B0",
+            "selection": "#33200F",
+            "mgr_fdm": "#FF8A4C",
+            "mgr_idm": "#46BF8E",
+            "mgr_aria2": "#E6AE48",
+            "mgr_jdownloader": "#5F9FE8",
+            "mgr_motrix": "#45BCCF",
+            "card_border": "#273A5E",
+            "card_highlight": "#33496F",
+            "sidebar_border": "#2C3F66",
+            "pill_gloss": "#FFA97B",
+        },
+    },
+    "tide": {
+        "label": "Tide Glass",
+        "note": "Pearl aqua glass · floating dock",
+        "mode": "light",
+        "accent": "tide",
+        "style": _STYLE_DOCK,
+        "palette": {
+            "bg": "#E3EEF6",
+            "wash": "#EDF5FB",
+            "sidebar": "#F4FBFE",
+            "topbar": "#E8F2F9",
+            "panel": "#F8FCFE",
+            "panel_alt": "#E9F4F9",
+            "inset": "#DCEAF2",
+            "rule": "#CEE0EB",
+            "rule_soft": "#DFECF4",
+            "border": "#CFE2ED",
+            "border_strong": "#A6C2D2",
+            "text": "#10303B",
+            "text_muted": "#55727D",
+            "text_dim": "#7F99A3",
+            "accent": "#0E8796",
+            "accent_hover": "#0A6E7B",
+            "accent_soft": "#D5EFF2",
+            "accent_border": "#9CD5DC",
+            "accent_text": "#0A6470",
+            "on_accent": "#F3FDFF",
+            "cyan": "#129AA9",
+            "info": "#2B6BA8",
+            "info_bg": "#E2EEF8",
+            "info_border": "#B4D0E8",
+            "success": "#17845C",
+            "success_bg": "#DFF3EA",
+            "success_border": "#B0DBC7",
+            "warning": "#9C6807",
+            "warning_bg": "#FAF1DA",
+            "warning_border": "#E6D3A1",
+            "error": "#BF4138",
+            "error_bg": "#FAE4E0",
+            "error_border": "#E8BBB5",
+            "track": "#D4E4ED",
+            "input_bg": "#F9FDFF",
+            "input_border": "#B9D3E0",
+            "placeholder": "#8AA5B0",
+            "scroll": "#B3CCDA",
+            "scroll_hover": "#97B8C9",
+            "chart_grid": "#D7E6EE",
+            "chart_axis": "#ABC5D3",
+            "terminal_bg": "#0E2B35",
+            "terminal_text": "#E6F5F9",
+            "terminal_dim": "#8EB0BC",
+            "selection": "#C8E7EE",
+            "mgr_fdm": "#D9692A",
+            "mgr_idm": "#268F68",
+            "mgr_aria2": "#BE8617",
+            "mgr_jdownloader": "#4E86D8",
+            "mgr_motrix": "#1B8FA3",
+            "card_border": "#FFFFFF",
+            "card_highlight": "#D9F1F6",
+            "sidebar_border": "#FFFFFF",
+            "pill_gloss": "#45B9C7",
+        },
+    },
+    "prism": {
+        "label": "Prism Command",
+        "note": "Dark bento glass · cobalt prism",
+        "mode": "dark",
+        "accent": "cobalt",
+        "style": {**_STYLE_CARD, "radius_card": 16},
+        "palette": {
+            "bg": "#070913",
+            "wash": "#0C0F20",
+            "sidebar": "#0E1226",
+            "topbar": "#0A0D1B",
+            "panel": "#141933",
+            "panel_alt": "#1C2247",
+            "inset": "#0A0E1E",
+            "rule": "#262E58",
+            "rule_soft": "#1B2246",
+            "border": "#29325F",
+            "border_strong": "#475385",
+            "text": "#F3F5FF",
+            "text_muted": "#9AA6CE",
+            "text_dim": "#7481AC",
+            "accent": "#5B7BFF",
+            "accent_hover": "#7A96FF",
+            "accent_soft": "#17214E",
+            "accent_border": "#33458F",
+            "accent_text": "#A9BCFF",
+            "on_accent": "#FFFFFF",
+            "cyan": "#4FD8F5",
+            "info": "#9DB4FF",
+            "info_bg": "#1A2352",
+            "info_border": "#35458C",
+            "success": "#59E0A6",
+            "success_bg": "#0F2B23",
+            "success_border": "#245647",
+            "warning": "#F5C56A",
+            "warning_bg": "#2D2614",
+            "warning_border": "#5E4C24",
+            "error": "#FF8188",
+            "error_bg": "#331B23",
+            "error_border": "#6A3341",
+            "track": "#232B54",
+            "input_bg": "#0B0F22",
+            "input_border": "#2E3866",
+            "placeholder": "#66739C",
+            "scroll": "#343D6A",
+            "scroll_hover": "#4B568B",
+            "chart_grid": "#202850",
+            "chart_axis": "#3B4673",
+            "terminal_bg": "#050713",
+            "terminal_text": "#E9EDFF",
+            "terminal_dim": "#818EB8",
+            "selection": "#1E2864",
+            "mgr_fdm": "#FF7A3D",
+            "mgr_idm": "#46BF8E",
+            "mgr_aria2": "#E6AE48",
+            "mgr_jdownloader": "#5F9FE8",
+            "mgr_motrix": "#45BCCF",
+            "card_border": "#3B4A9E",
+            "card_highlight": "#B18CFF",
+            "sidebar_border": "#34418A",
+            "pill_gloss": "#9FB2FF",
+        },
+    },
+}
+LOOK_LABELS: dict[str, str] = {"classic": "Classic"}
+for _look_id in LOOK_ORDER:
+    LOOK_LABELS[_look_id] = str(LOOKS[_look_id]["label"])
+
 _PALETTE_CACHE: dict[tuple[str, str], dict[str, str]] = {}
+_LOOK_PALETTE_CACHE: dict[str, dict[str, str]] = {}
+_ACTIVE_LOOK = "classic"
 
 
 def normalize_accent(accent: str | None) -> str:
@@ -281,6 +585,94 @@ def palette_for(theme: str = "light", accent: str = "ember") -> dict[str, str]:
         base[alias] = base[target]
     _PALETTE_CACHE[key] = base
     return base
+
+
+def normalize_look(look: str | None) -> str:
+    value = str(look or "").strip().lower()
+    return value if value in LOOKS else "classic"
+
+
+def look_mode(look: str | None) -> str:
+    look_id = normalize_look(look)
+    if look_id in LOOKS:
+        return str(LOOKS[look_id]["mode"])
+    return "light"
+
+
+def look_accent(look: str | None) -> str:
+    look_id = normalize_look(look)
+    if look_id in LOOKS:
+        return str(LOOKS[look_id]["accent"])
+    return "ember"
+
+
+def look_style(look: str | None = None) -> dict[str, object]:
+    """Return the shell style for a look, or for the active look when omitted."""
+    look_id = _ACTIVE_LOOK if look is None else normalize_look(look)
+    if look_id in LOOKS:
+        return LOOKS[look_id]["style"]  # type: ignore[return-value]
+    return _CLASSIC_STYLE
+
+
+def set_active_look(look: str | None) -> None:
+    """Record the look that ui_kit widgets must draw for (UI thread only)."""
+    global _ACTIVE_LOOK
+    _ACTIVE_LOOK = normalize_look(look)
+
+
+def active_style() -> dict[str, object]:
+    return look_style(_ACTIVE_LOOK)
+
+
+def look_palette(look: str | None) -> dict[str, str]:
+    """Return the complete colour role map for a glass look, with aliases."""
+    look_id = normalize_look(look)
+    if look_id not in LOOKS:
+        return palette_for("light", "ember")
+    cached = _LOOK_PALETTE_CACHE.get(look_id)
+    if cached is None:
+        base = dict(LOOKS[look_id]["palette"])  # type: ignore[arg-type]
+        for alias, target in _ALIASES.items():
+            base[alias] = base[target]
+        _LOOK_PALETTE_CACHE[look_id] = base
+        cached = base
+    return cached
+
+
+def surface_color(c: Mapping[str, str]) -> str:
+    """Canvas background for content that sits inside a glass card."""
+    if active_style().get("cards"):
+        return c["panel"]
+    return c["bg"]
+
+
+def card_inset() -> int:
+    """Horizontal pixels a glass card takes from the page width (both sides)."""
+    style = active_style()
+    if style.get("cards"):
+        return int(style.get("card_pad_x", 0) or 0) * 2
+    return 0
+
+
+def rounded_rect(
+    canvas: object,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    radius: float = 12,
+    **kwargs: object,
+) -> int:
+    """Draw a rounded rectangle on a Tk canvas (smoothed corner polygon)."""
+    r = max(0.0, min(float(radius), (x2 - x1) / 2.0, (y2 - y1) / 2.0))
+    points = [
+        x1 + r, y1,
+        x2 - r, y1, x2, y1, x2, y1 + r,
+        x2, y2 - r, x2, y2, x2 - r, y2,
+        x1 + r, y2, x1, y2, x1, y2 - r,
+        x1, y1 + r, x1, y1, x1 + r, y1,
+    ]
+    return canvas.create_polygon(points, smooth=True, splinesteps=24, **kwargs)  # type: ignore[attr-defined]
 
 
 def build_retint_map(old: Mapping[str, str], new: Mapping[str, str]) -> dict[str, str]:
@@ -539,6 +931,7 @@ class ThemePrefs:
     accent: str = "ember"
     stored: bool = False
     clipboard_monitor: bool = False
+    look: str = "classic"
 
 
 def load_prefs() -> ThemePrefs:
@@ -556,15 +949,24 @@ def load_prefs() -> ThemePrefs:
         accent=normalize_accent(raw.get("accent")),
         stored=True,
         clipboard_monitor=raw.get("clipboard_monitor") is True,
+        look=normalize_look(raw.get("look")),
     )
 
 
-def save_prefs(theme: str, accent: str, *, clipboard_monitor: bool = False) -> None:
+def save_prefs(
+    theme: str,
+    accent: str,
+    *,
+    clipboard_monitor: bool = False,
+    look: str | None = None,
+) -> None:
     path = ui_prefs_path()
     payload = {
         "theme": normalize_theme(theme),
         "accent": normalize_accent(accent),
         "clipboard_monitor": bool(clipboard_monitor),
+        # Callers that do not know about looks keep the stored look.
+        "look": normalize_look(load_prefs().look if look is None else look),
     }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -1,6 +1,6 @@
 # Provider extensions — developer guide
 
-This guide explains how to add a file-host provider to Universal Download Link Resolver 2.2.0 without editing the resolver or the UI. Built-in providers use the same contract, so the ten built-ins are working examples.
+This guide explains how to add a file-host provider to Universal Download Link Resolver 2.2.0 without editing the resolver or the UI. Built-in providers use the same contract, so the eleven built-ins are working examples.
 
 ## Where the code lives
 
@@ -128,7 +128,7 @@ from vikingfile_resolver.ui import run
     run()
 ```
 
-Registration adds the provider to the end of the priority order, after FileKeeper. Built-in hosts keep their earlier priority. To replace a provider with the same id, call `register_provider(new_provider, replace=True)`. The packaged executable has no registration hook; third-party providers need a source run with a launcher like this (see **Limitations**).
+Registration adds the provider to the end of the priority order, after BZZHR. Built-in hosts keep their earlier priority. To replace a provider with the same id, call `register_provider(new_provider, replace=True)`. The packaged executable has no registration hook; third-party providers need a source run with a launcher like this (see **Limitations**).
 
 ## Standard hook flow (`ExtensionProvider`)
 
@@ -223,7 +223,7 @@ Adding an extension through `register_provider()` needs no core edits. Adding a 
 
 ## Built-in provider capabilities (2.2.0)
 
-This table matches the `capabilities()` and `credentials()` declarations of the ten built-ins as registered in 2.2.0, checked by `ProviderCompatibilityTests` where they are asserted. `browser_fallback` is `True` for all ten, and `batch_metadata` is `False` for all ten; both columns are omitted here to save space. A `*` marks a required credential.
+This table matches the `capabilities()` and `credentials()` declarations of the eleven built-ins as registered in 2.2.0, checked by `ProviderCompatibilityTests` where they are asserted. `browser_fallback` is `True` for all eleven, and `batch_metadata` is `False` for all eleven; both columns are omitted here to save space. A `*` marks a required credential.
 
 | Provider | Metadata | Direct download | Official API | Public links | Credential |
 | --- | --- | --- | --- | --- | --- |
@@ -237,13 +237,14 @@ This table matches the `capabilities()` and `credentials()` declarations of the 
 | MEGA | Yes (local decrypt) | No | Yes | Yes | None |
 | DataNodes | Yes (`DATANODES_API_KEY` only) | No | Yes | Yes | Optional `DATANODES_API_KEY` |
 | FileKeeper | No | No | No | Yes | None (no API request) |
+| BZZHR | Yes (share page name and file probe) | Yes | No | Yes | None (no API request or key) |
 
 VikingFile declares metadata and direct-download support because it uses the existing page resolver for titles, sizes and direct-link probes. MediaFire's direct-download flag covers links that work without a session token. Where a credential is missing or cannot be used, the provider returns **Action needed** instead of a direct download. For behaviour and limits, see the **Supported hosts** and **Provider notes and limits** sections in `README.md`.
 
 ## Limitations
 
 - Extensions must be written in Python and registered in code; there is no plugin download, marketplace or automatic discovery in 2.2.0.
-- The distributed `Universal Download Link Resolver.exe` includes only the ten built-in providers and has no registration hook. Third-party providers require running the app from source with a small launcher script that calls `register_provider()` before `run()`.
+- The distributed `Universal Download Link Resolver.exe` includes only the eleven built-in providers and has no registration hook. Third-party providers require running the app from source with a small launcher script that calls `register_provider()` before `run()`.
 - The extension runs in the app process with the same Python permissions as the app. Install or write extensions only from sources you trust.
 - Extensions cannot solve CAPTCHAs, expand folders or hand credentials to download managers. A download that needs a credential stays **Action needed** unless an anonymous signed URL works.
 - Capability flags are declarations. The UI trusts them for labels and Batch Inspector behaviour, so keep them accurate and back them with tests.

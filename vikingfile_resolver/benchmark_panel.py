@@ -204,8 +204,11 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         get_result: Callable[[], object | None],
         theme: str = "light",
         accent: str = "ember",
+        palette: dict[str, str] | None = None,
     ) -> None:
-        self._target_palette = palette_for(theme, normalize_accent(accent))
+        self._target_palette = (
+            dict(palette) if palette is not None else palette_for(theme, normalize_accent(accent))
+        )
         super().__init__(
             master,
             fg_color=BG,
@@ -2040,10 +2043,17 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._set_details_text(describe_manager(session, manager))
 
     # -------------------------------------------------------------------- graph
-    def apply_theme(self, theme: str, accent: str = "ember") -> None:
-        """Recolour the benchmark page for a new theme or accent."""
+    def apply_theme(
+        self,
+        theme: str,
+        accent: str = "ember",
+        palette: dict[str, str] | None = None,
+    ) -> None:
+        """Recolour the benchmark page for a new theme, accent or design look."""
         self._pending_theme = None
-        new_c = palette_for(theme, normalize_accent(accent))
+        new_c = (
+            dict(palette) if palette is not None else palette_for(theme, normalize_accent(accent))
+        )
         old_c = self.c
         if new_c == old_c:
             return
@@ -2458,13 +2468,20 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._set_action_status("Kept benchmark files deleted. Metrics remain in history.", "ok")
 
     # ----------------------------------------------------------- external calls
-    def defer_theme(self, theme: str, accent: str = "ember") -> None:
+    def defer_theme(
+        self,
+        theme: str,
+        accent: str = "ember",
+        palette: dict[str, str] | None = None,
+    ) -> None:
         """Record a palette change for the hidden page; apply it on next show."""
-        new_c = palette_for(theme, normalize_accent(accent))
+        new_c = (
+            dict(palette) if palette is not None else palette_for(theme, normalize_accent(accent))
+        )
         if new_c == self.c:
             self._pending_theme = None
             return
-        self._pending_theme = (theme, accent)
+        self._pending_theme = (theme, accent, dict(palette) if palette is not None else None)
 
     def on_show(self) -> None:
         if self._closed or self._running:

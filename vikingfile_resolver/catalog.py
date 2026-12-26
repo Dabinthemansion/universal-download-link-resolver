@@ -54,6 +54,10 @@ _PROVIDER_META: dict[str, dict[str, object]] = {
         "mode": "BROWSER FLOW",
         "summary": "Public links stay in the browser. FileKeeper documents a direct_link API call with a key query parameter, but its scope for other users' files and the link lifetime are not verified. The app makes no API call.",
     },
+    "bzzhr": {
+        "mode": "HTMX FLOW",
+        "summary": "Follows BZZHR's public download button request to the signed CDN link, then probes it. Cloudflare browser checks stay in the browser with Open in browser.",
+    },
 }
 
 
@@ -90,6 +94,12 @@ def provider_directory() -> list[dict[str, object]]:
                 "BROWSER STEP",
                 "info",
                 "No API key is used. Public links download in the browser after the countdown.",
+            )
+        elif pid == "bzzhr":
+            status, tone, detail = (
+                "PUBLIC FLOW",
+                "success",
+                "No token needed. Cloudflare browser checks stay in the browser.",
             )
         elif pid == "gofile":
             status, tone, detail = "TOKEN NEEDED", "warning", "Missing: GOFILE_TOKEN"

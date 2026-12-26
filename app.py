@@ -85,6 +85,7 @@ def _run_self_test(output_path: str) -> int:
             "https://mega.nz/file/AbCdEfGh#AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfG": "mega",
             "https://datanodes.to/r15jehizbocm/VikingQuest%20Setup.exe": "datanodes",
             "https://filekeeper.net/abcd1234/File.pdf": "filekeeper",
+            "https://bzzhr.co/abcd1234efgh": "bzzhr",
         }
         expected_order = (
             "vikingfile",
@@ -97,6 +98,7 @@ def _run_self_test(output_path: str) -> int:
             "mega",
             "datanodes",
             "filekeeper",
+            "bzzhr",
         )
         if provider_ids() != expected_order:
             return False

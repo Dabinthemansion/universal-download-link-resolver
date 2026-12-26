@@ -21,7 +21,7 @@ from .benchmark import (
     format_size_bytes,
 )
 from .info_panels import BasePage, format_when
-from .queue_models import format_eta, format_speed
+from .queue_models import format_eta, format_speed, overall_progress_display
 from .theme import display_font, font, mono_font
 from .ui_kit import secondary_button, section_header, tag
 
@@ -314,7 +314,11 @@ class AnalyticsPanel(BasePage):
             queue_part = (
                 int(getattr(view, "active_count", 0) or 0),
                 round(float(getattr(view, "overall_speed_mib_s", 0.0) or 0.0), 2),
-                round(float(getattr(view, "overall_progress", 0.0) or 0.0), 0),
+                overall_progress_display(
+                    float(getattr(view, "overall_progress", 0.0) or 0.0),
+                    total=int(getattr(view, "total_count", 0) or 0),
+                    completed=int(getattr(view, "completed_count", 0) or 0),
+                )[1],
                 round(float(getattr(view, "overall_eta_seconds", 0.0) or 0.0), 0)
                 if getattr(view, "overall_eta_seconds", None) is not None
                 else None,
@@ -362,6 +366,14 @@ class AnalyticsPanel(BasePage):
         queue_progress = getattr(view, "overall_progress", None) if view is not None else None
         queue_speed = getattr(view, "overall_speed_mib_s", None) if view is not None else None
         active_count = int(getattr(view, "active_count", 0) or 0) if view is not None else 0
+        if view is not None:
+            _queue_fraction, queue_progress_text = overall_progress_display(
+                queue_progress or 0.0,
+                total=int(getattr(view, "total_count", 0) or 0),
+                completed=int(getattr(view, "completed_count", 0) or 0),
+            )
+        else:
+            queue_progress_text = "—"
         signature = self._live_signature(snapshot, view)
         if signature == self._live_sig:
             return
@@ -391,13 +403,13 @@ class AnalyticsPanel(BasePage):
             queue_state.configure(text="No active queue downloads.", text_color=self.c["text_muted"])
             queue_labels["Active downloads"].configure(text="0")
             queue_labels["Current speed"].configure(text=format_speed(0.0))
-            queue_labels["Overall progress"].configure(text=_percent_text(queue_progress or 0.0))
+            queue_labels["Overall progress"].configure(text=queue_progress_text)
             queue_labels["ETA"].configure(text="—")
         else:
             queue_state.configure(text="Active local queue downloads", text_color=self.c["success"])
             queue_labels["Active downloads"].configure(text=str(active_count))
             queue_labels["Current speed"].configure(text=format_speed(float(queue_speed or 0.0)))
-            queue_labels["Overall progress"].configure(text=_percent_text(queue_progress))
+            queue_labels["Overall progress"].configure(text=queue_progress_text)
             queue_labels["ETA"].configure(text=_duration_text(queue_eta))
         self._live_note.configure(
             text=(

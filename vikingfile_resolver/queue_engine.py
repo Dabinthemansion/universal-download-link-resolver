@@ -431,7 +431,8 @@ class DownloadQueue:
                 known_weight += item.size_bytes
                 if item.status == "Completed":
                     known_progress += item.size_bytes
-                else:
+                elif item.status != "Failed":
+                    # A failed item never counts toward overall completion.
                     known_progress += min(max(0, item.downloaded_bytes), item.size_bytes)
             else:
                 unknown_count += 1
@@ -2179,7 +2180,7 @@ class DownloadQueue:
                     item.status_detail = "Manager reported completion; checking the file..."
                 else:
                     percent = item.progress_percent
-                    item.status_detail = f"Downloading{(' · ' + format(percent, '.0f') + '%') if percent is not None else ''}"
+                    item.status_detail = f"Downloading{(' · ' + str(int(percent)) + '%') if percent is not None else ''}"
                 active.last_time = now_mono
                 active.last_bytes = item.downloaded_bytes
 

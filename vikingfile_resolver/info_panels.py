@@ -22,13 +22,22 @@ from .theme import (
     ACCENTS,
     FONT_MONO,
     FONT_UI,
+    LOOKS,
+    LOOK_LABELS,
+    LOOK_ORDER,
+    card_inset,
     display_font,
     draw_brand_mark,
     font,
+    look_palette,
+    look_style,
     mono_font,
     normalize_accent,
+    normalize_look,
     normalize_theme,
     palette_for,
+    rounded_rect,
+    surface_color,
     ui_data_dir,
 )
 from .ui_kit import (
@@ -117,25 +126,26 @@ class _BasePage(ctk.CTkScrollableFrame):
 
     def on_resize(self, width: int) -> None:
         self._width = max(640, int(width))
+        inset = card_inset()
         for label, spec in list(self._wrap_labels):
             try:
                 if not label.winfo_exists():
                     continue
                 if callable(spec):
-                    wrap = int(spec(self._width))
+                    wrap = int(spec(self._width)) - inset
                 elif spec < 0:
-                    wrap = (self._width + spec) // 2
+                    wrap = (self._width + spec) // 2 - inset // 2
                 else:
                     # Leave room for the scrollbar and card padding, otherwise
                     # long subtitles clip at the right edge on narrow windows.
-                    wrap = self._width - spec - 24
+                    wrap = self._width - spec - 24 - inset
                 label.configure(wraplength=max(150, wrap))
             except Exception:
                 pass
         for label in list(self._wrap_fixed):
             try:
                 if label.winfo_exists():
-                    label.configure(wraplength=max(240, self._width - 80))
+                    label.configure(wraplength=max(240, self._width - 80 - inset))
             except Exception:
                 pass
 
@@ -630,7 +640,7 @@ class HistoryPanel(_BasePage):
         c = self.c
         box = ctk.CTkFrame(parent, fg_color="transparent")
         box.pack(fill="x", pady=(4, 4))
-        art = tk.Canvas(box, width=42, height=42, bg=c["bg"], highlightthickness=0, bd=0)
+        art = tk.Canvas(box, width=42, height=42, bg=surface_color(c), highlightthickness=0, bd=0)
         art.pack(pady=(2, 4))
         empty_art(art, c, 1, 1, 40)
         ctk.CTkLabel(box, text=title, font=display_font(14, weight="bold"), text_color=c["text"]).pack()
@@ -859,6 +869,8 @@ class SettingsPanel(_BasePage):
         app = self.app
         self._theme_tiles: dict[str, tk.Canvas] = {}
         self._accent_tiles: dict[str, tk.Canvas] = {}
+        self._look_tiles: dict[str, tk.Canvas] = {}
+        current_look = normalize_look(getattr(app, "_look", "classic"))
         current_theme = normalize_theme(getattr(app, "_theme", "light"))
         current_accent = normalize_accent(getattr(app, "_accent", "ember"))
 
@@ -867,23 +879,49 @@ class SettingsPanel(_BasePage):
             inner,
             c,
             "01 / APPEARANCE",
-            "The whole app follows this choice: overview, resolver, queue, benchmark and reference pages.",
+            "Pick a design look or tune the classic theme. The whole app follows this choice: overview, resolver, queue, benchmark and reference pages.",
             wrap=self._width - 100,
         )
         self._track(sub)
         ctk.CTkLabel(
             inner,
-            text="THEME",
+            text="DESIGN LOOK",
             font=mono_font(9, weight="bold"),
             text_color=c["text_muted"],
             anchor="w",
         ).pack(fill="x", pady=(0, 6))
+        look_grid = ctk.CTkFrame(inner, fg_color="transparent")
+        look_grid.pack(fill="x")
+        for position, look_id in enumerate(LOOK_ORDER):
+            tile = self._look_tile(look_grid, look_id, current_look == look_id)
+            tile.grid(
+                row=position // 2,
+                column=position % 2,
+                sticky="w",
+                padx=(0 if position % 2 == 0 else 10, 0),
+                pady=(0, 8 if position < 2 else 0),
+            )
+            self._look_tiles[look_id] = tile
+
+        ctk.CTkLabel(
+            inner,
+            text="CLASSIC THEME",
+            font=mono_font(9, weight="bold"),
+            text_color=c["text_muted"],
+            anchor="w",
+        ).pack(fill="x", pady=(8, 6))
         theme_row = ctk.CTkFrame(inner, fg_color="transparent")
         theme_row.pack(fill="x")
-        light_tile = self._theme_tile(theme_row, "Light", "Warm paper · charcoal type", "light", current_theme == "light")
+        light_tile = self._theme_tile(
+            theme_row, "Light", "Warm paper · charcoal type", "light",
+            current_look == "classic" and current_theme == "light",
+        )
         light_tile.pack(side="left")
         self._theme_tiles["light"] = light_tile
-        dark_tile = self._theme_tile(theme_row, "Dark", "Graphite · warm signal type", "dark", current_theme == "dark")
+        dark_tile = self._theme_tile(
+            theme_row, "Dark", "Graphite · warm signal type", "dark",
+            current_look == "classic" and current_theme == "dark",
+        )
         dark_tile.pack(side="left", padx=(10, 0))
         self._theme_tiles["dark"] = dark_tile
 
@@ -897,12 +935,22 @@ class SettingsPanel(_BasePage):
         accent_row = ctk.CTkFrame(inner, fg_color="transparent")
         accent_row.pack(fill="x")
         for position, accent_id in enumerate(ACCENT_ORDER):
-            tile = self._accent_tile(accent_row, accent_id, current_theme, current_accent == accent_id)
+            tile = self._accent_tile(
+                accent_row, accent_id, current_theme,
+                current_look == "classic" and current_accent == accent_id,
+            )
             tile.pack(side="left", padx=(0 if position == 0 else 8, 0))
             self._accent_tiles[accent_id] = tile
+        if current_look != "classic":
+            lead = f"{LOOK_LABELS[current_look]} is on. Theme and accent tiles switch the app back to Classic."
+        else:
+            lead = "Classic is on. Pick a design look above for glass cards, glossy controls and a new navigation shell."
         note = ctk.CTkLabel(
             inner,
-            text="Theme, accent and clipboard monitoring choices are saved to preferences.json in the local UI data folder. Existing queue and benchmark settings are kept.",
+            text=(
+                f"{lead} Design, theme, accent and clipboard monitoring choices are saved to preferences.json "
+                "in the local UI data folder. Existing queue and benchmark settings are kept."
+            ),
             font=font(10),
             text_color=c["text_muted"],
             anchor="w",
@@ -978,7 +1026,7 @@ class SettingsPanel(_BasePage):
             ("Logs", "Resolver and app activity logs. URLs are redacted.", Path(log_dir)),
             ("Queue data", "Queue state, settings, history and notifications.", queue_data_dir()),
             ("Benchmark data", "Benchmark settings, history and optional kept test files.", benchmark_data_dir()),
-            ("UI preferences", "Theme, accent and clipboard monitoring choice for this app.", ui_data_dir()),
+            ("UI preferences", "Design look, theme, accent and clipboard monitoring choice for this app.", ui_data_dir()),
         )
         for index, (title, note_text, path) in enumerate(folders):
             if index:
@@ -1056,7 +1104,7 @@ class SettingsPanel(_BasePage):
         ctk.CTkFrame(inner, height=1, fg_color=c["rule_soft"], corner_radius=0).pack(fill="x", pady=(0, 12))
         about = ctk.CTkFrame(inner, fg_color="transparent")
         about.pack(fill="x")
-        mark = tk.Canvas(about, width=46, height=46, bg=c["bg"], highlightthickness=0, bd=0)
+        mark = tk.Canvas(about, width=46, height=46, bg=surface_color(c), highlightthickness=0, bd=0)
         mark.pack(side="left", padx=(0, 12))
         draw_brand_mark(mark, 3, 3, 40, accent=c["accent"], route=c["text"], node=c["cyan"])
         text_box = ctk.CTkFrame(about, fg_color="transparent")
@@ -1095,7 +1143,7 @@ class SettingsPanel(_BasePage):
         c = self.c
         palette = palette_for(mode, getattr(self.app, "_accent", "ember"))
         width, height = 238, 68
-        canvas = tk.Canvas(parent, width=width, height=height, bg=c["bg"], highlightthickness=0, bd=0)
+        canvas = tk.Canvas(parent, width=width, height=height, bg=surface_color(c), highlightthickness=0, bd=0)
         state = {"hover": False, "focus": False}
 
         def draw() -> None:
@@ -1140,7 +1188,7 @@ class SettingsPanel(_BasePage):
         palette = palette_for(mode, accent_id)
         meta = ACCENTS[accent_id]
         width, height = 140, 62
-        canvas = tk.Canvas(parent, width=width, height=height, bg=c["bg"], highlightthickness=0, bd=0)
+        canvas = tk.Canvas(parent, width=width, height=height, bg=surface_color(c), highlightthickness=0, bd=0)
         state = {"hover": False, "focus": False}
 
         def draw() -> None:
@@ -1168,6 +1216,95 @@ class SettingsPanel(_BasePage):
         draw()
         return canvas
 
+    def _look_tile(self, parent: object, look_id: str, selected: bool) -> tk.Canvas:
+        c = self.c
+        meta = LOOKS[look_id]
+        palette = look_palette(look_id)
+        style = look_style(look_id)
+        width, height = 276, 78
+        canvas = tk.Canvas(parent, width=width, height=height, bg=surface_color(c), highlightthickness=0, bd=0)
+        state = {"hover": False, "focus": False}
+
+        def draw() -> None:
+            canvas.delete("all")
+            fill = c["panel_alt"] if (selected or state["hover"]) else surface_color(c)
+            outline = c["accent"] if selected else (c["rule"] if state["hover"] else "")
+            rounded_rect(canvas, 2, 2, width - 2, height - 3, 14, fill=fill, outline=outline, width=1)
+            if state["focus"]:
+                rounded_rect(canvas, 0, 0, width - 1, height - 1, 15, fill="", outline=c["accent"], width=1)
+            self._draw_look_preview(canvas, 12, 12, 86, 54, palette, style)
+            title = str(meta["label"])
+            lines = str(meta["note"]).split(" · ")
+            canvas.create_text(108, 22, text=title, fill=c["text"], anchor="w", font=(FONT_UI, 11, "bold"))
+            for index, line in enumerate(lines[:2]):
+                canvas.create_text(108, 42 + index * 14, text=line, fill=c["text_muted"], anchor="w", font=(FONT_UI, 9))
+            if selected:
+                canvas.create_text(width - 14, 22, text="✓", fill=c["accent_text"], anchor="e", font=(FONT_UI, 11, "bold"))
+
+        def choose() -> None:
+            self._focus_after_rebuild = ("look", look_id)
+            self.after_idle(lambda: self._commit_look(look_id))
+
+        self._bind_tile(canvas, choose, draw, state)
+        draw()
+        return canvas
+
+    def _draw_look_preview(
+        self, canvas: tk.Canvas, x: float, y: float, w: float, h: float, p: Mapping[str, str], style: Mapping[str, object]
+    ) -> None:
+        """Draw a tiny window that mirrors the look's colour and shell."""
+        shell = str(style.get("shell", "sidebar"))
+        rounded_rect(canvas, x, y, x + w, y + h, 13, fill=p["bg"], outline=p.get("card_border", p["rule"]), width=1)
+        left, top, right, bottom = x + 6, y + 6, x + w - 6, y + h - 6
+        if shell == "dock":
+            rounded_rect(canvas, left, top, right, top + 11, 5, fill=p["sidebar"], outline=p["sidebar_border"], width=1)
+            rounded_rect(canvas, left + 3, top + 2, left + 15, top + 9, 3, fill=p["accent"], outline="")
+            for i in range(4):
+                fill = p["accent"] if i == 0 else p["text_dim"]
+                canvas.create_oval(left + 21 + i * 8, top + 4, left + 25 + i * 8, top + 8, fill=fill, outline="")
+            rounded_rect(canvas, left, top + 16, left + 34, bottom, 5, fill=p["panel"], outline=p["card_border"], width=1)
+            rounded_rect(canvas, left + 38, top + 16, right, bottom, 5, fill=p["panel"], outline=p["card_border"], width=1)
+            canvas.create_line(left + 5, top + 23, left + 27, top + 23, fill=p["accent"], width=2)
+            canvas.create_line(left + 5, top + 29, left + 20, top + 29, fill=p["text_dim"], width=1)
+            canvas.create_line(
+                left + 43, top + 33, left + 52, top + 27, left + 61, top + 30, right - 5, top + 20,
+                fill=p["cyan"], width=1.5, smooth=True,
+            )
+            return
+        if shell == "rail":
+            rounded_rect(canvas, left, top, left + 15, bottom, 5, fill=p["sidebar"], outline=p["sidebar_border"], width=1)
+            canvas.create_oval(left + 5, top + 3, left + 10, top + 8, fill=p["accent"], outline="")
+            rounded_rect(canvas, left + 3, top + 12, left + 12, top + 19, 3, fill=p["accent"], outline="")
+            for i in range(3):
+                canvas.create_rectangle(left + 5, top + 23 + i * 5, left + 10, top + 25 + i * 5, fill=p["text_dim"], outline="")
+            gx, gy = left + 21, top
+            cell_w = (right - gx - 4) / 2
+            for i in range(2):
+                for j in range(2):
+                    cx1 = gx + i * (cell_w + 4)
+                    cy1 = gy + j * 23
+                    rounded_rect(canvas, cx1, cy1, cx1 + cell_w, cy1 + 19, 4, fill=p["panel"], outline=p["card_border"], width=1)
+                    tick = p["cyan"] if (i + j) % 2 == 0 else p["accent"]
+                    bar = (cell_w - 12) * (0.5 if j else 0.8)
+                    canvas.create_line(cx1 + 4, cy1 + 6, cx1 + 4 + bar, cy1 + 6, fill=tick, width=2)
+                    canvas.create_line(cx1 + 4, cy1 + 12, cx1 + 4 + bar * 0.5, cy1 + 12, fill=p["text_dim"], width=1)
+            return
+        rounded_rect(canvas, left, top, left + 21, bottom, 6, fill=p["sidebar"], outline=p["sidebar_border"], width=1)
+        canvas.create_oval(left + 5, top + 3, left + 10, top + 8, fill=p["accent"], outline="")
+        rounded_rect(canvas, left + 3, top + 11, left + 18, top + 18, 3, fill=p["accent"], outline="")
+        for i in range(3):
+            canvas.create_rectangle(left + 5, top + 22 + i * 5, left + 15, top + 24 + i * 5, fill=p["text_dim"], outline="")
+        rounded_rect(canvas, left + 27, top, right, top + 20, 5, fill=p["panel"], outline=p["card_border"], width=1)
+        canvas.create_line(left + 32, top + 13, left + 47, top + 13, fill=p["accent"], width=3)
+        canvas.create_line(left + 52, top + 13, left + 60, top + 8, left + 66, top + 13, fill=p["cyan"], width=1.5)
+        rounded_rect(canvas, left + 27, top + 24, right, bottom, 5, fill=p["panel"], outline=p["card_border"], width=1)
+        canvas.create_line(left + 32, top + 30, left + 42, top + 30, fill=p["text_dim"], width=1)
+        canvas.create_line(left + 32, top + 34, left + 39, top + 34, fill=p["text_dim"], width=1)
+        canvas.create_line(
+            left + 46, top + 35, left + 54, top + 29, left + 60, top + 32, left + 66, top + 27,
+            fill=p["accent"], width=1.5, smooth=True,
+        )
+
     def _commit_theme(self, mode: str) -> None:
         if self.winfo_exists():
             self.app.set_theme(mode)
@@ -1175,6 +1312,10 @@ class SettingsPanel(_BasePage):
     def _commit_accent(self, accent_id: str) -> None:
         if self.winfo_exists():
             self.app.set_accent(accent_id)
+
+    def _commit_look(self, look_id: str) -> None:
+        if self.winfo_exists():
+            self.app.set_look(look_id)
 
     def _after_palette_rebuild(self) -> None:
         pending = getattr(self, "_focus_after_rebuild", None)
@@ -1187,7 +1328,12 @@ class SettingsPanel(_BasePage):
         self.after(30, lambda: self._restore_tile_focus(kind, value))
 
     def _restore_tile_focus(self, kind: str, value: str) -> None:
-        tiles = self._theme_tiles if kind == "theme" else self._accent_tiles
+        if kind == "look":
+            tiles = self._look_tiles
+        elif kind == "theme":
+            tiles = self._theme_tiles
+        else:
+            tiles = self._accent_tiles
         canvas = tiles.get(value)
         if canvas is not None:
             try:

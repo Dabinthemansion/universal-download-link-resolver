@@ -18,6 +18,7 @@ from vikingfile_resolver.catalog import provider_directory
 from vikingfile_resolver.models import ContentKind, ResolveState, ResolverError
 from vikingfile_resolver.providers import detect_provider, provider_ids, provider_names, providers
 from vikingfile_resolver.providers.base import Provider, api_request
+from vikingfile_resolver.providers.bzzhr import BzzhrProvider
 from vikingfile_resolver.providers.datanodes import DataNodesProvider
 from vikingfile_resolver.providers.dropbox import DropboxProvider
 from vikingfile_resolver.providers.filekeeper import FileKeeperProvider
@@ -357,6 +358,182 @@ class ProviderFixtureHandler(BaseHTTPRequestHandler):
             self._file(FILE_BODY, "should-not-be-used.zip")
             return
 
+        # BZZHR (HTMX share page -> signed download button -> CDN file)
+        if path == "/bzzhr/bz12345678":
+            if self.headers.get("hx-request") != "true":
+                self._send(
+                    403,
+                    "<html><head><title>Just a moment...</title></head><body>challenge-platform</body></html>",
+                    content_type="text/html; charset=UTF-8",
+                    headers={"Cf-Mitigated": "challenge"},
+                )
+                return
+            self._html(
+                "<!doctype html><html><head><title>BZZHR share page</title></head><body>"
+                '<p class="file-name">bzzhr-demo.zip</p>'
+                '<a class="download-btn" hx-get="/bzzhr/bz12345678/download?t=signed-token">Download File</a>'
+                '<a class="link-button" hx-get="/bzzhr/bz12345678/download?t=signed-token&amp;alt=true">Slow? Try mirror 2</a>'
+                '<a class="link-button" hx-get="/bzzhr/bz12345678/preview?t=signed-token">Open in browser instead</a>'
+                "</body></html>"
+            )
+            return
+        if path == "/bzzhr/bz12345678/download":
+            self._send(204, b"", headers={"HX-Redirect": base + "/bzzhr-cdn/demo.zip"})
+            return
+        if path == "/bzzhr-cdn/demo.zip":
+            self._file(FILE_BODY, "bzzhr-demo.zip", "application/zip")
+            return
+        if path == "/bzzhr/bzaltfirst":
+            self._html(
+                "<title>alt-first.bin - bzzhr.to</title><body>"
+                '<a hx-get="/bzzhr/bzaltfirst/download?t=signed-token&amp;alt=true">mirror 2</a>'
+                '<a class="download-btn" hx-get="/bzzhr/bzaltfirst/download?t=signed-token">Download File</a>'
+                "</body></html>"
+            )
+            return
+        if path == "/bzzhr/bzaltfirst/download":
+            self._send(204, b"", headers={"HX-Redirect": base + "/bzzhr-cdn/alt-first.bin"})
+            return
+        if path == "/bzzhr-cdn/alt-first.bin":
+            self._file(FILE_BODY, "alt-first.bin")
+            return
+        if path == "/bzzhr/bzlegacy1":
+            self._html("<title>Legacy Demo.zip</title><body><p>No button here.</p></body>")
+            return
+        if path == "/bzzhr/bzlegacy1/download":
+            self._send(204, b"", headers={"HX-Redirect": base + "/bzzhr-cdn/legacy.zip"})
+            return
+        if path == "/bzzhr-cdn/legacy.zip":
+            self._file(FILE_BODY, "legacy.zip", "application/zip")
+            return
+        if path == "/bzzhr/bzmissing1":
+            self._html(
+                "<!doctype html><html><head><title>Not Found</title></head><body>"
+                "<p>Whatever lived here has returned to the void.</p></body></html>",
+                status=404,
+            )
+            return
+        if path == "/bzzhr/bzchalleng1":
+            self._send(
+                403,
+                "<html><head><title>Just a moment...</title></head><body>challenge-platform</body></html>",
+                content_type="text/html; charset=UTF-8",
+                headers={"Cf-Mitigated": "challenge"},
+            )
+            return
+        if path == "/bzzhr/bzinactive1":
+            self._send(603, "This file is inactive.", content_type="text/plain")
+            return
+        if path == "/bzzhr/bztrigchall":
+            self._html(
+                '<title>trig.bin</title><body><a class="download-btn" '
+                'hx-get="/bzzhr/bztrigchall/download?t=tok">Download File</a></body>'
+            )
+            return
+        if path == "/bzzhr/bztrigchall/download":
+            self._send(
+                403,
+                "<html><head><title>Just a moment...</title></head><body>challenge-platform</body></html>",
+                content_type="text/html; charset=UTF-8",
+                headers={"Cf-Mitigated": "challenge"},
+            )
+            return
+        if path == "/bzzhr/bzhtmlprobe":
+            self._html(
+                '<title>probe.bin - BZZHR</title><body><a class="download-btn" '
+                'hx-get="/bzzhr/bzhtmlprobe/download?t=tok">Download File</a></body>'
+            )
+            return
+        if path == "/bzzhr/bzhtmlprobe/download":
+            self._send(204, b"", headers={"HX-Redirect": base + "/bzzhr-cdn/not-a-file.html"})
+            return
+        if path == "/bzzhr-cdn/not-a-file.html":
+            self._html("<html><head><title>Error</title></head><body>Not a file</body></html>")
+            return
+        if path == "/bzzhr/bznoredir1":
+            self._html(
+                '<title>noredir.bin</title><body><a class="download-btn" '
+                'hx-get="/bzzhr/bznoredir1/download?t=tok">Download File</a></body>'
+            )
+            return
+        if path == "/bzzhr/bznoredir1/download":
+            self._send(204, b"")
+            return
+        if path == "/bzzhr/bzotherhost1":
+            self._html(
+                '<title>other.bin</title><body><a class="download-btn" '
+                'hx-get="http://evil.example/bzotherhost1/download?t=tok">Download File</a>'
+                "</body>"
+            )
+            return
+        if path == "/bzzhr/bzotherhost1/download":
+            self._send(204, b"", headers={"HX-Redirect": base + "/bzzhr-cdn/demo.zip"})
+            return
+        if path == "/bzzhr/bzrelredir":
+            self._html(
+                '<title>rel.bin</title><body><a class="download-btn" '
+                'hx-get="/bzzhr/bzrelredir/download?t=tok">Download File</a></body>'
+            )
+            return
+        if path == "/bzzhr/bzrelredir/download":
+            self._send(204, b"", headers={"HX-Redirect": "/bzzhr-cdn/rel.bin"})
+            return
+        if path == "/bzzhr-cdn/rel.bin":
+            self._file(FILE_BODY, "rel.bin")
+            return
+        if path == "/bzzhr/bztrig404x":
+            self._html(
+                '<title>trig404.bin</title><body><a class="download-btn" '
+                'hx-get="/bzzhr/bztrig404x/download?t=tok">Download File</a></body>'
+            )
+            return
+        if path == "/bzzhr/bztrig404x/download":
+            self._html(
+                "<html><head><title>Not Found</title></head><body>"
+                "<p>Whatever lived here has returned to the void.</p></body></html>",
+                status=404,
+            )
+            return
+        if path == "/bzzhr/bztriginact":
+            self._html(
+                '<title>inactive.bin</title><body><a class="download-btn" '
+                'hx-get="/bzzhr/bztriginact/download?t=tok">Download File</a></body>'
+            )
+            return
+        if path == "/bzzhr/bztriginact/download":
+            self._send(603, "This file is inactive.", content_type="text/plain")
+            return
+        if path == "/bzzhr/bzsamepage":
+            self._html(
+                '<title>samepage.bin</title><body><a class="download-btn" '
+                'hx-get="/bzzhr/bzsamepage/download?t=tok">Download File</a></body>'
+            )
+            return
+        if path == "/bzzhr/bzsamepage/download":
+            self._send(204, b"", headers={"HX-Redirect": base + "/bzzhr/bzsamepage"})
+            return
+        if path == "/bzzhr/bzprobe404":
+            self._html(
+                '<title>probe404.bin</title><body><a class="download-btn" '
+                'hx-get="/bzzhr/bzprobe404/download?t=tok">Download File</a></body>'
+            )
+            return
+        if path == "/bzzhr/bzprobe404/download":
+            self._send(204, b"", headers={"HX-Redirect": base + "/bzzhr-cdn/missing.zip"})
+            return
+        if path == "/bzzhr-cdn/missing.zip":
+            self._send(404, b"missing", content_type="text/plain")
+            return
+        if path == "/bzzhr/bzgenerictitle":
+            self._html(
+                "<html><head><title>BZZHR - Fast and reliable file hosting service</title>"
+                "</head><body><p>Nothing here.</p></body></html>"
+            )
+            return
+        if path == "/bzzhr/bzgenerictitle/download":
+            self._send(204, b"")
+            return
+
         # MediaFire
         if path == "/mediafire/normal/mf123456":
             self._html(MEDIAFIRE_PAGE)
@@ -636,6 +813,7 @@ class ProviderRegistryTests(ProviderTestBase):
                 "mega",
                 "datanodes",
                 "filekeeper",
+                "bzzhr",
             ),
         )
         self.assertEqual(
@@ -651,9 +829,10 @@ class ProviderRegistryTests(ProviderTestBase):
                 "MEGA",
                 "DataNodes",
                 "FileKeeper",
+                "BZZHR",
             ),
         )
-        self.assertEqual(len(providers()), 10)
+        self.assertEqual(len(providers()), 11)
         samples = {
             "https://vikingfile.com/f/AbCdEfGhIj": "vikingfile",
             "https://vik1ngf1le.online/f/AbCdEfGhIj": "vikingfile",
@@ -677,6 +856,11 @@ class ProviderRegistryTests(ProviderTestBase):
             "https://filekeeper.net/ejlzy0u1lrpv": "filekeeper",
             "https://filekeeper.net/abcd1234/File.pdf": "filekeeper",
             "https://filekeeper.net/preview/abcd1234": "filekeeper",
+            "https://bzzhr.co/AbCdEf123456": "bzzhr",
+            "https://bzzhr.to/AbCdEf123456": "bzzhr",
+            "https://www.bzzhr.to/AbCdEf123456": "bzzhr",
+            "https://buzzheavier.com/AbCdEf123456": "bzzhr",
+            "https://www.buzzheavier.com/AbCdEf123456": "bzzhr",
         }
         for url, expected in samples.items():
             with self.subTest(url=url):
@@ -689,6 +873,13 @@ class ProviderRegistryTests(ProviderTestBase):
         self.assertIsNone(detect_provider("https://s1.datanodes.to/d/xuf4jz/demo.zip"))
         self.assertIsNone(detect_provider("https://s1.filekeeper.net/upload/01"))
         self.assertIsNone(detect_provider("https://edge01.fetchio.cc/f/token?sig=abc"))
+        self.assertIsNone(detect_provider("https://ts.bzzhr.to/d/AbCdEf123456?v=abc"))
+        self.assertIsNone(detect_provider("https://ts.bzzhr.co/d/AbCdEf123456?v=abc"))
+        self.assertIsNone(detect_provider("https://ts.buzzheavier.com/d/AbCdEf123456?v=abc"))
+        self.assertIsNone(detect_provider("https://w.bzzhr.co/upload.bin"))
+        self.assertIsNone(detect_provider("https://fuckingfast.co/AbCdEf123456"))
+        self.assertFalse(BzzhrProvider().matches("https://ts.bzzhr.to/d/AbCdEf123456?v=abc"))
+        self.assertTrue(BzzhrProvider().matches("https://www.bzzhr.to/AbCdEf123456"))
         self.assertFalse(DataNodesProvider().matches("https://s1.datanodes.to/d/xuf4jz/demo.zip"))
         self.assertTrue(DataNodesProvider().matches("https://datanodes.to/r15jehizbocm/demo.zip"))
         self.assertFalse(FileKeeperProvider().matches("https://s1.filekeeper.net/upload/01"))
@@ -1725,13 +1916,195 @@ class FileKeeperProviderTests(ProviderTestBase):
         self.assertIsNone(detect_provider("https://edge01.fetchio.cc/f/token?sig=abc"))
 
 
+class BzzhrProviderTests(ProviderTestBase):
+    def provider(self) -> BzzhrProvider:
+        return BzzhrProvider(web_base=self.base + "/bzzhr")
+
+    def test_bzzhr_htmx_flow_returns_direct_file(self) -> None:
+        result = self.resolve_with(self.provider(), "https://bzzhr.co/bz12345678")
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.kind, ContentKind.FILE)
+        self.assertEqual(result.provider_name, "BZZHR")
+        self.assertEqual(result.host, "bzzhr.co")
+        self.assertEqual(result.filename, "bzzhr-demo.zip")
+        self.assertEqual(result.size_bytes, len(FILE_BODY))
+        self.assertEqual(result.content_type, "application/zip")
+        self.assertEqual(result.final_url, self.base + "/bzzhr-cdn/demo.zip")
+        self.assertTrue(result.can_open_fdm)
+        self.assertTrue(any("HTMX" in note for note in result.notes))
+
+        share = self.requests("/bzzhr/bz12345678")
+        self.assertEqual(len(share), 1)
+        self.assertEqual(share[0]["headers"].get("hx-request"), "true")
+        self.assertEqual(
+            share[0]["headers"].get("hx-current-url"), self.base + "/bzzhr/bz12345678"
+        )
+        self.assertEqual(share[0]["headers"].get("referer"), self.base + "/bzzhr/bz12345678")
+        trigger = self.requests("/bzzhr/bz12345678/download")
+        self.assertEqual(len(trigger), 1)
+        self.assertEqual(trigger[0]["query"].get("t"), ["signed-token"])
+        self.assertNotIn("alt", trigger[0]["query"])
+        self.assertEqual(trigger[0]["headers"].get("hx-request"), "true")
+        self.assertEqual(trigger[0]["headers"].get("hx-target"), "server-links")
+        self.assertEqual(trigger[0]["headers"].get("hx-trigger"), "dl-btn")
+        self.assertEqual(trigger[0]["headers"].get("origin"), self.base)
+        self.assertEqual(trigger[0]["headers"].get("referer"), self.base + "/bzzhr/bz12345678")
+        self.assertEqual(self.requests("/bzzhr/bz12345678/preview"), [])
+        self.assert_no_cookies()
+
+    def test_bzzhr_prefers_primary_button_and_old_download_path(self) -> None:
+        alt = self.resolve_with(self.provider(), "https://bzzhr.to/bzaltfirst")
+        self.assertEqual(alt.state, ResolveState.READY)
+        self.assertEqual(alt.filename, "alt-first.bin")
+        trigger = self.requests("/bzzhr/bzaltfirst/download")
+        self.assertEqual(trigger[0]["query"].get("t"), ["signed-token"])
+        self.assertNotIn("alt", trigger[0]["query"])
+
+        legacy = self.resolve_with(self.provider(), "https://buzzheavier.com/bzlegacy1")
+        self.assertEqual(legacy.state, ResolveState.READY)
+        self.assertEqual(legacy.filename, "legacy.zip")
+        self.assertEqual(legacy.final_url, self.base + "/bzzhr-cdn/legacy.zip")
+        legacy_trigger = self.requests("/bzzhr/bzlegacy1/download")
+        self.assertEqual(len(legacy_trigger), 1)
+        self.assertEqual(legacy_trigger[0]["query"], {})
+        self.assert_no_cookies()
+
+    def test_bzzhr_challenge_falls_back_to_browser_without_cookies(self) -> None:
+        result = self.resolve_with(self.provider(), "http://www.bzzhr.to/bzchalleng1")
+        self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(result.kind, ContentKind.OTHER)
+        self.assertEqual(result.status, 0)
+        self.assertEqual(result.download_status, "Action needed")
+        self.assertEqual(result.final_url, "https://bzzhr.to/bzchalleng1")
+        self.assertIn("Cloudflare", result.message)
+        self.assertIn("Open in browser", result.hint or "")
+        self.assertIn("does not solve or bypass", result.hint or "")
+        self.assertTrue(any("http://" in note for note in result.notes))
+        self.assertTrue(any("www." in note for note in result.notes))
+        self.assertEqual(
+            sum(1 for note in result.notes if "http://" in note), 1
+        )
+        self.assertEqual(self.requests("/bzzhr/bzchalleng1/download"), [])
+        self.assertEqual(len(self.requests("/bzzhr/bzchalleng1")), 1)
+        self.assert_no_cookies()
+
+        triggered = self.resolve_with(self.provider(), "https://bzzhr.co/bztrigchall")
+        self.assertEqual(triggered.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(triggered.filename, "trig.bin")
+        self.assertIn("Cloudflare", triggered.message)
+        self.assertEqual(triggered.final_url, "https://bzzhr.co/bztrigchall")
+        self.assertIn("Open in browser", triggered.hint or "")
+        self.assert_no_cookies()
+
+    def test_bzzhr_missing_and_inactive_links_raise_provider_errors(self) -> None:
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(self.provider(), "https://bzzhr.co/bzmissing1")
+        self.assertEqual(caught.exception.code, "provider_not_found")
+        self.assertIn("BZZHR", caught.exception.message)
+
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(self.provider(), "https://bzzhr.co/bzinactive1")
+        self.assertEqual(caught.exception.code, "provider_unavailable")
+        self.assertIn("inactive", caught.exception.message.lower())
+
+    def test_bzzhr_trigger_errors_and_redirect_checks(self) -> None:
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(self.provider(), "https://bzzhr.co/bztrig404x")
+        self.assertEqual(caught.exception.code, "provider_not_found")
+
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(self.provider(), "https://bzzhr.co/bztriginact")
+        self.assertEqual(caught.exception.code, "provider_unavailable")
+        self.assertIn("inactive", caught.exception.message.lower())
+
+        same_page = self.resolve_with(self.provider(), "https://bzzhr.co/bzsamepage")
+        self.assertEqual(same_page.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(same_page.filename, "samepage.bin")
+        self.assertIn("did not return a direct file link", same_page.message)
+        self.assertEqual(same_page.final_url, "https://bzzhr.co/bzsamepage")
+        self.assertIn("Open in browser", same_page.hint or "")
+        self.assertFalse(same_page.can_open_fdm)
+
+        relative = self.resolve_with(self.provider(), "https://bzzhr.to/bzrelredir")
+        self.assertEqual(relative.state, ResolveState.READY)
+        self.assertEqual(relative.filename, "rel.bin")
+        self.assertEqual(relative.final_url, self.base + "/bzzhr-cdn/rel.bin")
+        self.assert_no_cookies()
+
+    def test_bzzhr_probe_failure_and_generic_page_title(self) -> None:
+        failed_probe = self.resolve_with(self.provider(), "https://bzzhr.co/bzprobe404")
+        self.assertEqual(failed_probe.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(failed_probe.filename, "probe404.bin")
+        self.assertIn("did not confirm a file", failed_probe.message)
+        self.assertIn("Open in browser", failed_probe.hint or "")
+        self.assertEqual(failed_probe.final_url, "https://bzzhr.co/bzprobe404")
+        self.assertFalse(failed_probe.can_open_fdm)
+
+        generic = self.resolve_with(self.provider(), "https://bzzhr.co/bzgenerictitle")
+        self.assertEqual(generic.state, ResolveState.NEEDS_ACTION)
+        self.assertIsNone(generic.filename)
+        self.assertIn("did not return a direct file link", generic.message)
+        self.assertEqual(generic.final_url, "https://bzzhr.co/bzgenerictitle")
+        self.assert_no_cookies()
+
+    def test_bzzhr_trigger_without_redirect_and_html_probe_use_browser_fallback(self) -> None:
+        no_redirect = self.resolve_with(self.provider(), "https://bzzhr.co/bznoredir1")
+        self.assertEqual(no_redirect.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(no_redirect.filename, "noredir.bin")
+        self.assertIn("did not return a direct file link", no_redirect.message)
+        self.assertIn("Open in browser", no_redirect.hint or "")
+        self.assertEqual(no_redirect.final_url, "https://bzzhr.co/bznoredir1")
+        self.assertFalse(no_redirect.can_open_fdm)
+
+        html_probe = self.resolve_with(self.provider(), "https://bzzhr.co/bzhtmlprobe")
+        self.assertEqual(html_probe.state, ResolveState.NEEDS_ACTION)
+        self.assertEqual(html_probe.filename, "probe.bin")
+        self.assertIn("web page instead of the file", html_probe.message)
+        self.assertEqual(html_probe.final_url, "https://bzzhr.co/bzhtmlprobe")
+        self.assertIn("Open in browser", html_probe.hint or "")
+        self.assertFalse(html_probe.can_open_fdm)
+        self.assert_no_cookies()
+
+    def test_bzzhr_ignores_download_button_on_another_host(self) -> None:
+        result = self.resolve_with(self.provider(), "https://bzzhr.co/bzotherhost1")
+        self.assertEqual(result.state, ResolveState.READY)
+        trigger = self.requests("/bzzhr/bzotherhost1/download")
+        self.assertEqual(len(trigger), 1)
+        self.assertEqual(trigger[0]["query"], {})
+        for item in self.server.requests:  # type: ignore[attr-defined]
+            self.assertIn("127.0.0.1", item["headers"].get("host", ""))
+        self.assert_no_cookies()
+
+    def test_bzzhr_non_file_links_use_browser_without_network(self) -> None:
+        for url in (
+            "https://bzzhr.co/",
+            "https://bzzhr.to/pricing",
+            "https://bzzhr.co/download",
+            "https://bzzhr.co/ab",
+            "https://bzzhr.co/bz12345678/extra",
+            "https://bzzhr.co/bz12345678/download",
+        ):
+            with self.subTest(url=url):
+                result = self.resolve_with(self.provider(), url)
+                self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
+                self.assertIn("not a single-file", result.message.lower())
+                self.assertIn("Open in browser", result.hint or "")
+                self.assertFalse(result.can_open_fdm)
+        self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
+        self.assert_no_cookies()
+
+
 class ProviderCatalogTests(unittest.TestCase):
     def test_provider_directory_lists_browser_flows_and_key_states(self) -> None:
         with mock.patch.dict(os.environ, {}, clear=True):
             rows = provider_directory()
-        self.assertEqual(len(rows), 10)
-        self.assertEqual([row["id"] for row in rows[-2:]], ["datanodes", "filekeeper"])
+        self.assertEqual(len(rows), 11)
+        self.assertEqual([row["id"] for row in rows[-3:]], ["datanodes", "filekeeper", "bzzhr"])
         by_id = {row["id"]: row for row in rows}
+        self.assertEqual(by_id["bzzhr"]["status"], "PUBLIC FLOW")
+        self.assertEqual(by_id["bzzhr"]["tone"], "success")
+        self.assertIn("No token needed", by_id["bzzhr"]["detail"])
+        self.assertIn("browser", by_id["bzzhr"]["detail"].lower())
         self.assertEqual(by_id["datanodes"]["status"], "BROWSER STEP")
         self.assertEqual(by_id["datanodes"]["tone"], "info")
         self.assertIn("DATANODES_API_KEY", by_id["datanodes"]["detail"])

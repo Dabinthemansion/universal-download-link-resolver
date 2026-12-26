@@ -76,6 +76,19 @@ def default_download_dir() -> str:
     return str(downloads if downloads.is_dir() else Path.home())
 
 
+def overall_progress_display(progress: float, *, total: int, completed: int) -> tuple[float, str]:
+    """Return the bar fraction and label for the queue-wide progress.
+
+    Only a queue whose items are all completed shows 100%. Other queues are
+    capped at 99%, so a failed or running item never looks finished.
+    """
+    value = max(0.0, min(100.0, float(progress or 0.0)))
+    if total > 0 and completed >= total:
+        return 1.0, "100%"
+    value = min(value, 99.0)
+    return value / 100.0, f"{int(value)}%"
+
+
 def sanitize_speed_limit_kib(value: object) -> int:
     """Return a bounded speed limit in KiB/s; 0 means unlimited."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):

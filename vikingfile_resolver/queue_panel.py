@@ -13,7 +13,7 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog
-from typing import Callable
+from typing import Callable, Mapping
 
 import customtkinter as ctk
 
@@ -33,6 +33,7 @@ from .queue_models import (
     format_size,
     format_speed,
     format_time,
+    overall_progress_display,
 )
 from .queue_store import QueueStore
 from .ui_kit import collect_tk_garbage, heading_text
@@ -1505,19 +1506,13 @@ class QueuePanel(ctk.CTkScrollableFrame):
             progress_row, height=4, corner_radius=0, fg_color=c["track"], progress_color=c["accent"]
         )
         bar.grid(row=0, column=0, sticky="ew")
-        percent = item.progress_percent
-        bar.set((percent or 0.0) / 100.0)
-        if item.status == "Completed":
-            bar.configure(progress_color=c["success_fg"])
-        elif item.status == "Failed":
-            bar.configure(progress_color=c["error_fg"])
         pct_label = ctk.CTkLabel(
             progress_row,
-            text="—" if percent is None else f"{percent:.0f}%",
+            text="—",
             font=ctk.CTkFont(family=DISPLAY_FONT, size=12, weight="bold"),
             text_color=c["ink"],
             anchor="e",
-            width=44,
+            width=64,
         )
         pct_label.grid(row=0, column=1, sticky="e", padx=(8, 10))
         speed_label = ctk.CTkLabel(
@@ -1592,18 +1587,31 @@ class QueuePanel(ctk.CTkScrollableFrame):
         if not widgets:
             return
         c = self.c
+        status = str(item.status or "")
         percent = item.progress_percent
+        failed = status == "Failed"
         bar = widgets["bar"]
-        bar.set(100.0 / 100.0 if item.status == "Completed" else ((percent or 0.0) / 100.0))
+        if failed:
+            bar.set(0.0)
+        elif status == "Completed":
+            bar.set(1.0)
+        else:
+            bar.set(max(0.0, min(1.0, (percent or 0.0) / 100.0)))
         if hasattr(bar, "configure"):
-            if item.status == "Completed":
+            if status == "Completed":
                 bar.configure(progress_color=c["success_fg"])
-            elif item.status == "Failed":
+            elif failed:
                 bar.configure(progress_color=c["error_fg"])
             else:
                 bar.configure(progress_color=c["accent"])
         pct = widgets["percent"]
-        pct.configure(text="—" if percent is None else f"{percent:.0f}%")
+        if failed:
+            # A failed item is not finished: never show a full bar or 100%.
+            pct.configure(text="FAILED", text_color=c["error_fg"])
+        else:
+            # Round down so an item that is not completed never shows 100%.
+            pct_text = "—" if percent is None else f"{int(max(0.0, percent))}%"
+            pct.configure(text=pct_text, text_color=c["ink"])
         speed_label = widgets["speed"]
         if item.status in {"Downloading", "Paused", "Waiting", "Resolving"}:
             if item.tracking:
@@ -1879,7 +1887,10 @@ class QueuePanel(ctk.CTkScrollableFrame):
             else:
                 title = "Queue finished"
             self.overall_title.configure(text=title)
-            self.overall_bar.set(max(0.0, min(1.0, view.overall_progress / 100.0)))
+            overall_fraction, overall_text = overall_progress_display(
+                view.overall_progress, total=total, completed=view.completed_count
+            )
+            self.overall_bar.set(overall_fraction)
             self.overall_bar.configure(
                 progress_color=c["success_fg"]
                 if total and view.completed_count == total
@@ -1899,7 +1910,7 @@ class QueuePanel(ctk.CTkScrollableFrame):
             self.overall_counts.configure(text=" · ".join(segments))
             self.overall_stats.configure(
                 text=(
-                    f"Overall progress {view.overall_progress:.0f}% · "
+                    f"Overall progress {overall_text} · "
                     f"Speed {format_speed(view.overall_speed_mib_s)} · ETA {format_eta(view.overall_eta_seconds)}"
                 )
             )
@@ -2003,31 +2014,56 @@ class QueuePanel(ctk.CTkScrollableFrame):
                 pass
         self._draw_status_strip()
 
-    def apply_theme(self, theme: str, accent: str = "ember") -> None:
-        """Switch palette without firing the app callback (used by the shell)."""
+    def apply_theme(
+        self,
+        theme: str,
+        accent: str = "ember",
+        palette: Mapping[str, str] | None = None,
+    ) -> None:
+        """Switch palette without firing the app callback (used by the shell).
+
+        ``palette`` is the full role map of an active design look. When it is
+        omitted, the Classic palette for the theme and accent is used.
+        """
         target_theme = "dark" if str(theme).lower() == "dark" else "light"
         target_accent = normalize_accent(accent)
+        target_palette = (
+            dict(palette) if palette is not None else palette_for(target_theme, target_accent)
+        )
         if (
             target_theme == self._theme
             and target_accent == self._accent
+            and target_palette == self.c
             and not getattr(self, "_theme_dirty", False)
         ):
             return
         self._theme = target_theme
         self._accent = target_accent
-        self.c = palette_for(self._theme, self._accent)
+        self.c = target_palette
         self._theme_dirty = False
         self._rebuild_for_theme()
 
-    def defer_theme(self, theme: str, accent: str = "ember") -> None:
+    def defer_theme(
+        self,
+        theme: str,
+        accent: str = "ember",
+        palette: Mapping[str, str] | None = None,
+    ) -> None:
         """Record a palette change for the hidden panel; rebuild on next show."""
         target_theme = "dark" if str(theme).lower() == "dark" else "light"
         target_accent = normalize_accent(accent)
-        if target_theme == self._theme and target_accent == self._accent:
+        target_palette = (
+            dict(palette) if palette is not None else palette_for(target_theme, target_accent)
+        )
+        if (
+            target_theme == self._theme
+            and target_accent == self._accent
+            and target_palette == self.c
+        ):
             return
         self._theme = target_theme
         self._accent = target_accent
-        self.c = palette_for(self._theme, self._accent)
+        self.c = target_palette
         self._theme_dirty = True
 
     def _toggle_theme(self) -> None:

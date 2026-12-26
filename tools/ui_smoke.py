@@ -1312,6 +1312,35 @@ def main() -> int:
         assert app._theme == original_theme
         print("PASS Clipboard monitoring detects copied links, ignores unrelated text, never auto-downloads and turns off")
 
+        # Design looks switch the shell and palette, keep the resolver link and return to Classic.
+        from vikingfile_resolver.theme import look_palette
+
+        app._show_tab("resolver", focus_entry=False)
+        app.update()
+        typed_url = "https://example.com/share/look-check"
+        app.url_var.set(typed_url)
+        app.set_look("ember")
+        app.update()
+        assert app.url_var.get() == typed_url
+        assert app.url_entry.cget("fg_color").upper() == look_palette("ember")["input_bg"].upper()
+        app._show_tab("overview", focus_entry=False)
+        app.set_look("aurora")
+        app.update_idletasks()
+        app.update()
+        assert app._nav_host.winfo_width() <= 130, app._nav_host.winfo_width()
+        assert len(app._nav_canvases) == len(app.NAV_ITEMS)
+        assert load_prefs().look == "aurora"
+        app._show_tab("resolver", focus_entry=False)
+        app.update()
+        assert app.url_var.get() == typed_url
+        app.set_theme(original_theme)
+        app.update()
+        assert app._look == "classic"
+        assert load_prefs().look == "classic"
+        app._show_tab("overview", focus_entry=False)
+        app.update()
+        print("PASS Looks switch the shell and palette, keep the resolver link and return to Classic")
+
         # Window close must cancel and wait for the benchmark worker cleanup.
         worker_done = threading.Event()
         panel._cancel_event = threading.Event()

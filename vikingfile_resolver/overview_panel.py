@@ -18,15 +18,19 @@ from .queue_models import (
     format_size,
     format_speed,
     format_time,
+    overall_progress_display,
 )
 from .theme import (
     FONT_MONO,
     FONT_UI,
+    active_style,
     build_retint_map,
+    card_inset,
     display_font,
     font,
     mono_font,
     retint_tree,
+    surface_color,
 )
 from .ui_kit import (
     empty_art,
@@ -81,6 +85,7 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         self._build_telemetry()
         cols = ctk.CTkFrame(self, fg_color="transparent")
         cols.pack(fill="x", padx=28, pady=(10, 0))
+        self._cols_frame = cols
         cols.grid_columnconfigure(0, weight=3, uniform="overview")
         cols.grid_columnconfigure(1, weight=2, uniform="overview")
         left = ctk.CTkFrame(cols, fg_color="transparent")
@@ -108,8 +113,11 @@ class OverviewPanel(ctk.CTkScrollableFrame):
 
     def _build_telemetry(self) -> None:
         c = self.c
-        section = ctk.CTkFrame(self, fg_color="transparent")
-        section.pack(fill="x", padx=28, pady=(8, 2))
+        if active_style().get("cards"):
+            _card, section = panel(self, c, side_pad=28, top_pad=8, inner_y=(8, 14))
+        else:
+            section = ctk.CTkFrame(self, fg_color="transparent")
+            section.pack(fill="x", padx=28, pady=(8, 2))
         header, _ = section_header(section, c, "01 / TRANSFER TELEMETRY")
         self.state_badge = tag(header, c, "IDLE", "neutral")
         self.state_badge.pack(side="right")
@@ -208,7 +216,7 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         self.chart_canvas = tk.Canvas(
             scope,
             height=172,
-            bg=c["bg"],
+            bg=surface_color(c),
             highlightthickness=0,
             bd=0,
         )
@@ -378,14 +386,17 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         speed = float(getattr(view, "overall_speed_mib_s", 0.0) or 0.0)
         eta = getattr(view, "overall_eta_seconds", None)
 
+        bar_fraction, progress_text = overall_progress_display(
+            progress, total=total, completed=completed
+        )
         self.speed_value.configure(text=format_speed(speed))
-        self.progress_pct.configure(text=f"{progress:.0f}%")
-        self.overall_bar.set(max(0.0, min(1.0, progress / 100.0)))
+        self.progress_pct.configure(text=progress_text)
+        self.overall_bar.set(bar_fraction)
         if total and completed == total:
             bar_color = c["success"]
             state_text, state_tone = "COMPLETE", "success"
             title = "All queued downloads completed"
-        elif total and failed and not (active or resolving or waiting or paused) and completed == 0:
+        elif total and failed and not (active or resolving or waiting or paused):
             bar_color = c["error"]
             state_text, state_tone = "ATTENTION", "error"
             title = f"Queue finished with {failed} failed"
@@ -534,7 +545,7 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         c = self.c
         empty = ctk.CTkFrame(self.active_frame, fg_color="transparent")
         empty.pack(fill="x", pady=(2, 2))
-        art = tk.Canvas(empty, width=42, height=42, bg=c["bg"], highlightthickness=0, bd=0)
+        art = tk.Canvas(empty, width=42, height=42, bg=surface_color(c), highlightthickness=0, bd=0)
         art.pack(pady=(0, 5))
         empty_art(art, c, 1, 1, 40)
         ctk.CTkLabel(
@@ -784,7 +795,7 @@ class OverviewPanel(ctk.CTkScrollableFrame):
             return
         c = self.c
         try:
-            canvas.configure(bg=c["bg"], highlightthickness=0)
+            canvas.configure(bg=surface_color(c), highlightthickness=0)
         except Exception:
             pass
         width = int(canvas.winfo_width())
@@ -922,9 +933,38 @@ class OverviewPanel(ctk.CTkScrollableFrame):
             canvas.tag_raise(text_id)
 
     # ------------------------------------------------------------------ theme
-    def apply_palette(self, c: Mapping[str, str]) -> None:
+    def apply_palette(self, c: Mapping[str, str], *, rebuild: bool = False) -> None:
         old = self.c
         new = dict(c)
+        if rebuild:
+            # Card and shell styles changed (for example Classic to a glass
+            # look). Rebuild the static chrome from the new palette instead of
+            # remapping the old one.
+            self.c = new
+            try:
+                self.configure(
+                    fg_color=self.c["bg"],
+                    scrollbar_button_color=self.c["scroll"],
+                    scrollbar_button_hover_color=self.c["scroll_hover"],
+                )
+            except Exception:
+                pass
+            for child in list(self.winfo_children()):
+                try:
+                    child.destroy()
+                except Exception:
+                    pass
+            self._wrap_labels = []
+            self._active_widgets = {}
+            self._active_order = []
+            self._active_sig = None
+            self._recent_sig = None
+            self._build_ui()
+            self._render_managers()
+            self._render_hosts()
+            self._refresh(force=True)
+            self._draw_chart()
+            return
         # Static chrome (telemetry, KPI ticks, headers, footer) is built once,
         # so recolour the whole subtree from the old palette before refreshing
         # the dynamic rows and chart.
@@ -952,10 +992,20 @@ class OverviewPanel(ctk.CTkScrollableFrame):
 
     def on_resize(self, width: int) -> None:
         self._width = max(640, int(width))
+        wrap = max(220, min(880, self._width - 90 - card_inset()))
+        # Labels in the two-column area must wrap to their column, not to the
+        # full page width, or they clip at the card edge.
+        cols = getattr(self, "_cols_frame", None)
+        cols_prefix = f"{cols}." if cols is not None else ""
+        column_wrap = max(190, int((self._width - 150) * 0.34))
         for label in list(self._wrap_labels):
             try:
-                if label.winfo_exists():
-                    label.configure(wraplength=max(220, min(880, self._width - 90)))
+                if not label.winfo_exists():
+                    continue
+                target = wrap
+                if cols_prefix and str(label).startswith(cols_prefix):
+                    target = column_wrap
+                label.configure(wraplength=target)
             except Exception:
                 pass
         self._draw_chart()

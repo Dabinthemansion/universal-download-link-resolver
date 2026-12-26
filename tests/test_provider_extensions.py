@@ -42,6 +42,7 @@ from vikingfile_resolver.providers import (
     unregister_provider,
     validate_provider_contract,
 )
+from vikingfile_resolver.providers.bzzhr import BzzhrProvider
 from vikingfile_resolver.providers.datanodes import DataNodesProvider
 from vikingfile_resolver.providers.filekeeper import FileKeeperProvider
 from vikingfile_resolver.resolver import ResolveOptions, Resolver
@@ -225,7 +226,7 @@ class FakeExtensionProvider(ExtensionProvider):
 class ProviderCompatibilityTests(unittest.TestCase):
     def test_all_registered_providers_meet_the_extension_contract(self) -> None:
         items = providers()
-        self.assertEqual(len(items), 10)
+        self.assertEqual(len(items), 11)
         seen_ids: set[str] = set()
         seen_names: set[str] = set()
         for index, provider in enumerate(items):
@@ -256,6 +257,7 @@ class ProviderCompatibilityTests(unittest.TestCase):
                 "mega",
                 "datanodes",
                 "filekeeper",
+                "bzzhr",
             ),
         )
 
@@ -277,6 +279,11 @@ class ProviderCompatibilityTests(unittest.TestCase):
             "https://datanodes.to/f/folder123": ("datanodes", "folder", "folder123"),
             "https://filekeeper.net/preview/abcd1234/File.pdf": ("filekeeper", "file", "abcd1234"),
             "https://www.filekeeper.net/abcd1234/File.pdf": ("filekeeper", "file", "abcd1234"),
+            "https://bzzhr.co/AbCdEf123456": ("bzzhr", "file", "AbCdEf123456"),
+            "https://bzzhr.to/AbCdEf123456": ("bzzhr", "file", "AbCdEf123456"),
+            "https://www.bzzhr.to/AbCdEf123456": ("bzzhr", "file", "AbCdEf123456"),
+            "https://buzzheavier.com/AbCdEf123456": ("bzzhr", "file", "AbCdEf123456"),
+            "https://bzzhr.co/pricing": ("bzzhr", "unknown", None),
         }
         with mock.patch("urllib.request.urlopen", side_effect=AssertionError("network call during detection")):
             for url, (expected_id, expected_kind, expected_identifier) in samples.items():
@@ -290,6 +297,8 @@ class ProviderCompatibilityTests(unittest.TestCase):
             self.assertEqual(mega.detail("key"), "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfG")
             self.assertIsNone(detect_link("https://example.com/files/demo.zip"))
             self.assertIsNone(detect_link("https://s1.filekeeper.net/upload/01"))
+            self.assertIsNone(detect_link("https://ts.bzzhr.to/d/AbCdEf123456?v=abc"))
+            self.assertIsNone(detect_link("https://fuckingfast.co/AbCdEf123456"))
 
     def test_declared_capabilities_match_provider_implementation(self) -> None:
         by_id = {provider.id: provider for provider in providers()}
@@ -311,6 +320,16 @@ class ProviderCompatibilityTests(unittest.TestCase):
         self.assertEqual(filekeeper.credentials(), ())
         self.assertEqual(filekeeper.allowed_api_hosts(), ())
         self.assertIn("FILEKEEPER_API_KEY", RESERVED_CREDENTIAL_ENV_NAMES)
+
+        bzzhr = by_id["bzzhr"]
+        self.assertTrue(bzzhr.capabilities.metadata)
+        self.assertTrue(bzzhr.capabilities.direct_download)
+        self.assertTrue(bzzhr.capabilities.browser_fallback)
+        self.assertFalse(bzzhr.capabilities.official_api)
+        self.assertTrue(bzzhr.capabilities.public_access)
+        self.assertFalse(bzzhr.capabilities.batch_metadata)
+        self.assertEqual(bzzhr.credentials(), ())
+        self.assertEqual(bzzhr.allowed_api_hosts(), ("bzzhr.co", "bzzhr.to", "buzzheavier.com"))
 
         self.assertTrue(by_id["pixeldrain"].capabilities.metadata)
         self.assertTrue(by_id["pixeldrain"].capabilities.direct_download)

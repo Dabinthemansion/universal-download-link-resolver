@@ -50,6 +50,7 @@ from .onedrive import OneDriveProvider  # noqa: E402
 from .mega import MegaProvider  # noqa: E402
 from .datanodes import DataNodesProvider  # noqa: E402
 from .filekeeper import FileKeeperProvider  # noqa: E402
+from .bzzhr import BzzhrProvider  # noqa: E402
 
 # Priority order shown in the UI and used by auto-detection.
 _PROVIDERS: tuple[Provider, ...] = (
@@ -63,6 +64,7 @@ _PROVIDERS: tuple[Provider, ...] = (
     MegaProvider(),
     DataNodesProvider(),
     FileKeeperProvider(),
+    BzzhrProvider(),
 )
 
 
