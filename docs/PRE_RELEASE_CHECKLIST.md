@@ -160,7 +160,7 @@ Run from source on the committed code with local loopback files only. Motrix 2.7
 ## Published pre-release — v2.2.0-pre.3 (December 26, 2026)
 
 - **Release:** [Universal Download Link Resolver v2.2.0-pre.3](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.3) is published on GitHub as a pre-release (release id `498869669`, published `2026-12-26T21:18:32Z`). It is not a stable release, and GitHub has no stable `v2.2.0` tag or release.
-- **Tag and commit:** local annotated tag `v2.2.0-pre.3` (tag object `128fa3ccca89f40cdce1e4aad93c5ba88eb37061`) points to commit `bc9a58ed68188ccba5704aa0d5dd956966a2e240` (short `bc9a58e`) on branch `pre-release/v2.2.0`, which adds the four liquid-glass looks and the BZZHR provider. Only this tag was pushed to `origin`; no branch was pushed.
+- **Tag and commit:** local annotated tag `v2.2.0-pre.3` (tag object `128fa3ccca89f40cdce1e4aad93c5ba88eb37061`) points to commit `bc9a58ed68188ccba5704aa0d5dd956966a2e240` (short `bc9a58e`) on branch `pre-release/v2.2.0`, which adds the four liquid-glass looks, the BZZHR provider and the Overview Active Queue fix. Only this tag was pushed to `origin`; no branch was pushed.
 - **Assets:**
 
 | Asset | Size | SHA-256 |
