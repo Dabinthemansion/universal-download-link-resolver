@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -1174,6 +1175,49 @@ class PrepareTests(unittest.TestCase):
         self.assertTrue((self.root / "release" / TAG / release.NOTES_BODY_NAME).is_file())
 
 
+RECORD_MARKER_PREFIX = "<!-- release-record:"
+RECORD_MARKER_LINE_RE = re.compile(r"^<!-- release-record:([^:<>]+):(start|end) -->$")
+
+
+def assert_well_formed_record_markers(test: unittest.TestCase, text: str, label: str) -> None:
+    """Accept paired release-record markers from tools/release.py and reject broken ones."""
+    found: list[tuple[str, str]] = []
+    for line in text.split("\n"):
+        if RECORD_MARKER_PREFIX not in line:
+            continue
+        match = RECORD_MARKER_LINE_RE.fullmatch(line)
+        test.assertIsNotNone(match, f"{label}: malformed release-record marker line: {line!r}")
+        assert match is not None
+        found.append((match.group(1), match.group(2)))
+    test.assertEqual(
+        text.count(RECORD_MARKER_PREFIX),
+        len(found),
+        f"{label}: each release-record marker must be on its own line",
+    )
+    open_tags: list[str] = []
+    seen: set[str] = set()
+    for tag, kind in found:
+        if kind == "start":
+            try:
+                release.validate_tag(tag)
+            except release.ReleaseError as exc:
+                test.fail(f"{label}: release-record tag {tag!r} is not valid: {exc}")
+            test.assertNotIn(tag, seen, f"{label}: tag {tag} has more than one release record")
+            test.assertEqual(
+                open_tags, [], f"{label}: release record {tag} starts before {open_tags} ends"
+            )
+            open_tags.append(tag)
+            seen.add(tag)
+        else:
+            test.assertEqual(
+                open_tags,
+                [tag],
+                f"{label}: release-record end marker for {tag} does not match the open record",
+            )
+            open_tags.pop()
+    test.assertEqual(open_tags, [], f"{label}: release-record start marker has no end marker")
+
+
 class WorkflowTests(unittest.TestCase):
     def test_unit_test_workflow_runs_on_push_with_pinned_actions(self):
         path = ROOT / ".github" / "workflows" / "tests.yml"
@@ -1200,7 +1244,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("secrets.", text)
         self.assertNotIn("write", text)
 
-        # The repository documents keep one clean marker block for the renderer.
+        # The repository documents keep one release-current block and only
+        # well-formed release-record blocks written by tools/release.py.
         readme_raw = (ROOT / "README.md").read_bytes()
         self.assertEqual(readme_raw.count(b"\r\n"), readme_raw.count(b"\n"), "README.md must keep CRLF line endings")
         readme_text = readme_raw.decode("utf-8").replace("\r\n", "\n")
@@ -1208,13 +1253,42 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(readme_text.count(release.CURRENT_END), 1)
         self.assertGreater(readme_text.find(release.CURRENT_START + "\n"), 0)
         self.assertGreater(readme_text.find(release.CURRENT_END + "\n"), readme_text.find(release.CURRENT_START + "\n"))
-        self.assertNotIn("<!-- release-record:", readme_text)
+        assert_well_formed_record_markers(self, readme_text, "README.md")
         rendered = release.replace_marked_block(readme_text, release.CURRENT_START, release.CURRENT_END, "x", "README.md")
         self.assertIsNotNone(rendered)
         self.assertIn("<!-- release-current:start -->\nx\n<!-- release-current:end -->", rendered)
         checklist_raw = (ROOT / "docs" / "PRE_RELEASE_CHECKLIST.md").read_bytes()
         self.assertNotIn(b"\r", checklist_raw)
-        self.assertNotIn("<!-- release-record:", checklist_raw.decode("utf-8"))
+        checklist_text = checklist_raw.decode("utf-8")
+        assert_well_formed_record_markers(self, checklist_text, "docs/PRE_RELEASE_CHECKLIST.md")
+
+        # Records written by tools/release.py pass the same check, and broken
+        # markers still fail it.
+        facts = make_facts()
+        readme_recorded = release.render_readme_record(readme_text, facts)
+        self.assertIn(f"<!-- release-record:{TAG}:start -->\n", readme_recorded)
+        assert_well_formed_record_markers(self, readme_recorded, "README.md with a rendered record")
+        checklist_recorded = release.render_checklist_record(checklist_text, facts)
+        self.assertIn(f"<!-- release-record:{TAG}:start -->\n", checklist_recorded)
+        assert_well_formed_record_markers(self, checklist_recorded, "checklist with a rendered record")
+        with self.assertRaises(AssertionError):
+            assert_well_formed_record_markers(
+                self, f"<!-- release-record:{TAG}:start -->\nRecord body.\n", "missing end marker"
+            )
+        with self.assertRaises(AssertionError):
+            assert_well_formed_record_markers(
+                self, f"Record body.\n<!-- release-record:{TAG}:end -->\n", "missing start marker"
+            )
+        with self.assertRaises(AssertionError):
+            assert_well_formed_record_markers(
+                self,
+                readme_recorded + f"<!-- release-record:{TAG}:start -->\n<!-- release-record:{TAG}:end -->\n",
+                "duplicate tag",
+            )
+        with self.assertRaises(AssertionError):
+            assert_well_formed_record_markers(
+                self, f"text <!-- release-record:{TAG}:start -->\n", "inline marker"
+            )
 
 
 if __name__ == "__main__":

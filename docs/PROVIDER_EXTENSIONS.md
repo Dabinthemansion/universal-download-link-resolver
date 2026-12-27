@@ -121,16 +121,16 @@ register_provider(provider)
 
 The host in `api_base` must be HTTPS. Plain HTTP is allowed only for loopback hosts (`127.0.0.1`, `localhost`, `::1`) in tests. After registration, links for `examplehost.test` resolve through `ExampleProvider` with no resolver or UI change.
 
-**Registration is in code, not automatic.** Version 2.2.0 does not scan plugin folders or load provider files at runtime. Register a provider from a small launcher script before starting the app or before calling `Resolver.resolve()`:
+**Two ways to register a provider.** Save the file in the extensions folder and turn on **Settings > 03 / Provider Extensions** (off by default): the window, `--resolve` and a current build of the packaged executable load it at startup. See **Loading an extension from a folder** below for the folder path, file rules and limits. Or register the provider in code before the window or `Resolver.resolve()` starts, for example in a source run:
 
 ```python
-from example_provider import provider  # registers on import
+import example_provider  # the file above calls register_provider() on import
 from vikingfile_resolver.ui import run
 
-    run()
+run()
 ```
 
-Registration adds the provider to the end of the priority order, after BZZHR. Built-in hosts keep their earlier priority. To replace a provider with the same id, call `register_provider(new_provider, replace=True)`. The packaged executable has no registration hook; third-party providers need a source run with a launcher like this (see **Limitations**).
+Registration adds the provider to the end of the priority order, after BZZHR. Built-in hosts keep their earlier priority. To replace a provider with the same id, call `register_provider(new_provider, replace=True)`. A file that calls `register_provider()` while the extensions folder loads is also accepted.
 
 ## Standard hook flow (`ExtensionProvider`)
 
