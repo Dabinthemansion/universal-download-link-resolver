@@ -10,6 +10,7 @@ import os
 from typing import Any
 
 from .download_managers import get_manager, manager_ids
+from .provider_loader import loaded_extension_ids
 from .providers import providers
 
 # Short, user-facing descriptions that match each provider implementation.
@@ -20,7 +21,7 @@ _PROVIDER_META: dict[str, dict[str, object]] = {
     },
     "pixeldrain": {
         "mode": "PUBLIC API",
-        "summary": "Official file API. An optional key raises request limits; public files resolve without one.",
+        "summary": "Official file API. An optional key raises request limits; public files resolve without one. List links (/l/) show their files so they can be added to the queue or the Batch Link Inspector.",
     },
     "gofile": {
         "mode": "ACCOUNT API",
@@ -32,15 +33,15 @@ _PROVIDER_META: dict[str, dict[str, object]] = {
     },
     "google_drive": {
         "mode": "DRIVE API",
-        "summary": "Drive API metadata or a direct-link probe. Direct links need no key; other share links can open in your browser.",
+        "summary": "Drive API metadata or a direct-link probe. Folder links list their files with an API key or access token; direct links need no key.",
     },
     "dropbox": {
         "mode": "LINK PROBE",
-        "summary": "Force-download link check. An optional access token adds file metadata.",
+        "summary": "Force-download link check. An optional access token adds file metadata and lists shared folders for reference.",
     },
     "onedrive": {
         "mode": "GRAPH API",
-        "summary": "Microsoft Graph share lookup. Needs a Graph access token; browser fallback is available.",
+        "summary": "Microsoft Graph share lookup. Needs a Graph access token; shared folders list their files with temporary download links.",
     },
     "mega": {
         "mode": "WEB CLIENT",
@@ -64,12 +65,19 @@ _PROVIDER_META: dict[str, dict[str, object]] = {
 def provider_directory() -> list[dict[str, object]]:
     """Return provider rows with real local configuration status."""
     rows: list[dict[str, object]] = []
+    extension_ids = set(loaded_extension_ids())
     for provider in providers():
         pid = provider.id
-        meta = _PROVIDER_META.get(
-            pid,
-            {"mode": "PROVIDER", "summary": "Registered download link provider."},
-        )
+        is_extension = pid in extension_ids
+        meta = _PROVIDER_META.get(pid)
+        if meta is None:
+            if is_extension:
+                meta = {
+                    "mode": "EXTENSION",
+                    "summary": "Provider extension loaded from the extensions folder. Hosts, credentials and limits come from its own declarations.",
+                }
+            else:
+                meta = {"mode": "PROVIDER", "summary": "Registered download link provider."}
         specs = provider.credentials()
         envs = tuple(spec.env_var for spec in specs)
         required = tuple(spec.env_var for spec in specs if spec.required)
@@ -105,6 +113,9 @@ def provider_directory() -> list[dict[str, object]]:
             status, tone, detail = "TOKEN NEEDED", "warning", "Missing: GOFILE_TOKEN"
         elif pid == "onedrive":
             status, tone, detail = "TOKEN NEEDED", "warning", "Missing: ONEDRIVE_ACCESS_TOKEN"
+        elif is_extension:
+            env_text = "Declared: " + ", ".join(envs) if envs else "No environment variable is declared."
+            status, tone, detail = "LOADED", "success", env_text
         else:
             status, tone, detail = "PUBLIC FLOW", "success", "No optional token is set."
         rows.append(

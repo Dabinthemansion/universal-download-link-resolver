@@ -932,6 +932,8 @@ class ThemePrefs:
     stored: bool = False
     clipboard_monitor: bool = False
     look: str = "classic"
+    load_extensions: bool = False
+    check_updates: bool = False
 
 
 def load_prefs() -> ThemePrefs:
@@ -950,6 +952,8 @@ def load_prefs() -> ThemePrefs:
         stored=True,
         clipboard_monitor=raw.get("clipboard_monitor") is True,
         look=normalize_look(raw.get("look")),
+        load_extensions=raw.get("load_extensions") is True,
+        check_updates=raw.get("check_updates") is True,
     )
 
 
@@ -959,14 +963,20 @@ def save_prefs(
     *,
     clipboard_monitor: bool = False,
     look: str | None = None,
+    load_extensions: bool | None = None,
+    check_updates: bool | None = None,
 ) -> None:
     path = ui_prefs_path()
+    stored = load_prefs()
     payload = {
         "theme": normalize_theme(theme),
         "accent": normalize_accent(accent),
         "clipboard_monitor": bool(clipboard_monitor),
-        # Callers that do not know about looks keep the stored look.
-        "look": normalize_look(load_prefs().look if look is None else look),
+        # Callers that do not know about looks, extension loading or the
+        # update check keep the stored choice instead of turning it off.
+        "look": normalize_look(stored.look if look is None else look),
+        "load_extensions": bool(stored.load_extensions if load_extensions is None else load_extensions),
+        "check_updates": bool(stored.check_updates if check_updates is None else check_updates),
     }
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

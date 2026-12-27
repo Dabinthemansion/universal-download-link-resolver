@@ -16,7 +16,15 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Mapping
 
-from ..models import ContentKind, RedirectHop, ResolveResult, ResolveState, ResolverError
+from ..models import (
+    ContentKind,
+    FolderEntry,
+    FolderListing,
+    RedirectHop,
+    ResolveResult,
+    ResolveState,
+    ResolverError,
+)
 
 EXTENSION_API_VERSION = 1
 
@@ -367,6 +375,68 @@ def validate_file_metadata(
     return metadata
 
 
+def validate_folder_listing(
+    folder: object,
+    *,
+    provider: object | None = None,
+) -> FolderListing:
+    """Validate a folder listing before the app shows it or adds its files."""
+    provider_name = str(getattr(provider, "name", "Provider")) if provider is not None else "Provider"
+    if not isinstance(folder, FolderListing):
+        raise _contract_error(provider_name, f"{provider_name} returned an invalid folder listing.")
+    if (
+        not isinstance(folder.name, str)
+        or not folder.name
+        or len(folder.name) > 240
+        or any(ord(ch) < 32 or ord(ch) == 127 for ch in folder.name)
+    ):
+        raise _contract_error(provider_name, f"{provider_name} returned an invalid folder name.")
+    if not isinstance(folder.entries, tuple) or len(folder.entries) > 1000:
+        raise _contract_error(provider_name, f"{provider_name} returned an invalid folder file list.")
+    if (
+        isinstance(folder.skipped, bool)
+        or not isinstance(folder.skipped, int)
+        or not 0 <= folder.skipped < 10**7
+    ):
+        raise _contract_error(provider_name, f"{provider_name} returned an invalid folder skip count.")
+    if not isinstance(folder.truncated, bool):
+        raise _contract_error(provider_name, f"{provider_name} returned invalid folder flags.")
+    if not isinstance(folder.notes, (tuple, list)) or any(
+        not isinstance(note, str) or len(note) > 2000 for note in folder.notes
+    ):
+        raise _contract_error(provider_name, f"{provider_name} returned invalid folder notes.")
+    for entry in folder.entries:
+        if not isinstance(entry, FolderEntry):
+            raise _contract_error(provider_name, f"{provider_name} returned an invalid folder entry.")
+        if not _safe_filename(entry.name):
+            raise _contract_error(provider_name, f"{provider_name} returned an invalid folder file name.")
+        if entry.url and _safe_http_url(entry.url) is None:
+            raise _contract_error(provider_name, f"{provider_name} returned an invalid folder file link.")
+        if entry.size_bytes is not None:
+            if (
+                isinstance(entry.size_bytes, bool)
+                or not isinstance(entry.size_bytes, int)
+                or not 0 <= entry.size_bytes < 10**15
+            ):
+                raise _contract_error(provider_name, f"{provider_name} returned an invalid folder file size.")
+        if entry.content_type is not None and (
+            not isinstance(entry.content_type, str)
+            or not entry.content_type
+            or len(entry.content_type) > 160
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in entry.content_type)
+        ):
+            raise _contract_error(provider_name, f"{provider_name} returned an invalid folder file type.")
+        if (
+            not isinstance(entry.path, str)
+            or len(entry.path) > 400
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in entry.path)
+        ):
+            raise _contract_error(provider_name, f"{provider_name} returned an invalid folder path.")
+        if not isinstance(entry.direct, bool):
+            raise _contract_error(provider_name, f"{provider_name} returned invalid folder entry flags.")
+    return folder
+
+
 def validate_provider_result(
     result: object,
     provider: object,
@@ -434,6 +504,8 @@ def validate_provider_result(
         not isinstance(note, str) or len(note) > 2000 for note in result.notes
     ):
         raise _contract_error(provider_name, f"{provider_name} returned invalid result notes.")
+    if result.folder is not None:
+        validate_folder_listing(result.folder, provider=provider)
     if not isinstance(result.redirects, (list, tuple)):
         raise _contract_error(provider_name, f"{provider_name} returned invalid redirect data.")
     redirect_text: list[str] = []
@@ -465,6 +537,13 @@ def validate_provider_result(
         *result.notes,
         *redirect_text,
     ]
+    if result.folder is not None:
+        checkable_values.append(result.folder.name)
+        checkable_values.extend(result.folder.notes)
+        for entry in result.folder.entries:
+            checkable_values.extend(
+                (entry.name, entry.url, entry.path, entry.content_type or "")
+            )
     for secret in secrets:
         if isinstance(secret, str) and secret and any(secret in value for value in checkable_values):
             raise ProviderError(

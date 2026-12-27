@@ -8,10 +8,12 @@ This guide explains how to add a file-host provider to Universal Download Link R
 | --- | --- |
 | `vikingfile_resolver/providers/contract.py` | Declarations (`CredentialSpec`, `ProviderCapabilities`, `HostMatcher`, `LinkInfo`, `DetectedLink`, `FileMetadata`), the extension API version, validation rules and `ProviderError`. |
 | `vikingfile_resolver/providers/base.py` | `Provider` base class, `ExtensionProvider` hook flow, `ProviderContext` helpers and the API client. |
-| `vikingfile_resolver/providers/__init__.py` | The built-in registry in priority order, `register_provider()`, `unregister_provider()`, `detect_provider()`, `detect_link()`, `providers()` and `provider_ids()`. |
+| `vikingfile_resolver/providers/__init__.py` | The built-in registry in priority order, `register_provider()`, `unregister_provider()`, `restore_providers()`, `detect_provider()`, `detect_link()`, `providers()` and `provider_ids()`. |
+| `vikingfile_resolver/provider_loader.py` | Opt-in loader for extension files in the extensions folder: `load_extensions()`, `unload_extensions()`, `extensions_dir()`, `ensure_extensions_dir()` and the `ExtensionReport` result types. |
 | `vikingfile_resolver/catalog.py` | Data used by the **Supported Hosts** page; it reads declarations from the registry. |
 | `vikingfile_resolver/child_env.py` | Removes every declared credential variable from child-process environments. |
 | `tests/test_provider_extensions.py` | Contract, registration, isolation, output-validation and fixture-server tests to copy from. |
+| `tests/test_provider_loader.py` | Folder loading, validation, rollback, reload, unload, built-in protection and preference tests. |
 
 ## Minimal extension
 
@@ -148,7 +150,7 @@ Override `resolve(ctx)` directly (as the built-ins do) when a provider needs a d
 - `ctx.api_request(method, url, *, headers=None, json_body=None, form_body=None)` — API call to a declared host. HTTPS only (loopback HTTP in tests), no browser cookies, no redirect following. Returns a response with `.status` and `.json()`.
 - `ctx.probe(url, *, credential_headers=None, credential_hosts=())` — checks a candidate download URL with the shared redirect and range probe. Credential headers are sent only to `credential_hosts` over HTTPS (plain HTTP only for loopback hosts in tests) and are stripped on cross-host redirects.
 - `ctx.follow_redirects(url)` — follows up to five redirects without credentials.
-- `ctx.make_result(state=..., message=..., hint=..., kind=..., status=..., reason=..., final_url=..., filename=..., size_bytes=..., size_display=..., content_type=..., notes=...)` — builds a `ResolveResult` tied to this provider, input URL and host. `size_display` is filled from `size_bytes` when omitted.
+- `ctx.make_result(state=..., message=..., hint=..., kind=..., status=..., reason=..., final_url=..., filename=..., size_bytes=..., size_display=..., content_type=..., notes=..., folder=...)` — builds a `ResolveResult` tied to this provider, input URL and host. `size_display` is filled from `size_bytes` when omitted. `folder` takes a `FolderListing` (`name`, `entries` of `FolderEntry(name, url, size_bytes, content_type, path, direct)`, `notes`, `skipped`, `truncated`) and is meant for `kind=ContentKind.FOLDER` with `state=ResolveState.READY`.
 - `ctx.apply_metadata(result, filename=..., size_bytes=..., content_type=...)` — fills result details from API metadata.
 - `ctx.provider_error(kind, message, hint=None)` — standard error with a stable code and default hint.
 - `ctx.secret_values()` — values loaded through this context; the runtime checks results against them.
@@ -172,13 +174,13 @@ Override `resolve(ctx)` directly (as the built-ins do) when a provider needs a d
 | `credential_env_names()` | Must match the names from `credentials()`. |
 | Detection | `detect()` is called for every host in the effective matcher (`HostMatcher.exact` plus `HostMatcher.suffixes`, or the `hosts` suffixes when no matcher is set) with `https://<host>/`; it must return a valid `DetectedLink` without network calls. |
 
-`parse_link()` and `detect()` must never make network requests. Return `LinkInfo(kind="file", identifier=...)` for file links; other kinds (`folder`, `unsupported`, `unknown`, `share`, `short_link`, `content`) describe links the app will not download.
+`parse_link()` and `detect()` must never make network requests. Return `LinkInfo(kind="file", identifier=...)` for file links; other kinds (`folder`, `unsupported`, `unknown`, `share`, `short_link`, `content`) describe links the app will not download as one file. The built-in Pixeldrain, Google Drive, Dropbox and OneDrive providers handle `folder` links with their own folder listing; an extension that returns `folder` gets the normal browser fallback from `ExtensionProvider`.
 
 ## Runtime checks
 
 - **Credentials are scoped.** `ctx.credential()` accepts only variables declared by the provider, and never one owned by another registered provider. Values are read from the process environment and remembered only to block leaks; they are not logged or saved.
 - **API hosts are allowlisted.** `api_request()` rejects undeclared hosts and non-HTTPS URLs (except loopback in tests) before any request is sent. It does not follow redirects and sends no browser cookies.
-- **Results are validated.** `validate_provider_result()` blocks a result when the provider name, state, kind, HTTP status (0-999), input or final URL (must be `http://` or `https://` without user name or password), file name, size, text length, redirect hop or flags are invalid. It also blocks any result whose text contains a loaded credential value. The error code is `provider_bad_output`.
+- **Results are validated.** `validate_provider_result()` blocks a result when the provider name, state, kind, HTTP status (0-999), input or final URL (must be `http://` or `https://` without user name or password), file name, size, text length, redirect hop or flags are invalid. A folder listing is checked by `validate_folder_listing()`: up to 1,000 entries, safe file names, `http://` or `https://` entry links without user name or password, sizes, types, paths and flags. It also blocks any result whose text, notes or folder entry values contain a loaded credential value. The error code is `provider_bad_output`.
 - **Metadata is validated.** `validate_file_metadata()` checks the file name, non-negative size below 10^15 bytes, content type and source lengths.
 - **Detection is validated.** `validate_detected_link()` requires provider id, URL, host, kind, identifier, file name and detail limits to be consistent with the provider and input.
 - **Unexpected errors are hidden.** An unexpected exception in detection, matching or resolution becomes `ProviderError(kind="error")` with the message "<Provider> failed with an internal error."; internal details never reach the UI.
@@ -211,9 +213,43 @@ Use `ctx.provider_error(kind, message, hint=None)` or `provider_error(...)` so c
 5. Test child environment cleaning with a declared variable and an undeclared one.
 6. Run `.venv\Scripts\python -m unittest tests.test_provider_extensions -v` and then the full suite.
 
+## Loading an extension from a folder
+
+The app can load extension files from a local folder at startup. Loading is off by default. Turn it on in **Settings > 03 / Provider Extensions** with **Load provider extensions from the extensions folder** and confirm the trusted-code dialog. The choice is saved as `load_extensions` in `preferences.json`.
+
+- **Folder:** `%LOCALAPPDATA%\Universal Download Link Resolver\extensions`, or `~/.vikingfile-download-resolver/extensions` when `LOCALAPPDATA` is not set. Set `VIKINGFILE_RESOLVER_EXTENSIONS_DIR` to use a different folder.
+- **Files:** the loader scans the top-level `*.py` files in name order, up to 50 files. Names that start with `_` or `.`, other file types and subfolders are ignored. The suffix can be any letter case, and the loader does not write `__pycache__` files into the folder.
+- **Finding providers:** a file can create a `Provider` (or `ExtensionProvider`) instance at module level, place instances in a module-level tuple or list such as `PROVIDERS`, or call `register_provider()` while it loads. Import-time code runs, so keep module-level code free of side effects other than the extension setup. A file that calls `load_extensions()` or `unload_extensions()` while it is loading gets an error and is not loaded.
+- **Validation:** every provider from the file is validated with `validate_provider_contract()` before it joins the registry, the same as a built-in. Credentials must start with the provider id in uppercase plus `_` and are stripped from child-process environments. A file that adds no provider is a problem.
+- **All or nothing:** if anything in a file fails (syntax error, exception on import, contract error, duplicate id), the loader removes every provider that file added and reports one problem with the file name and a short reason. Other files still load.
+- **Existing providers are protected:** after a file loads, the loader checks that every provider registered before it is still registered as the same object in the same order. A file that replaces, removes or reorders an existing provider is rejected and the registry is restored with `restore_providers()`.
+- **Status:** **Settings** shows the loaded files and their provider ids, and lists problems in a warning colour. The log gets one line per loaded file and one warning per problem.
+- **Reload and unload:** **Reload extensions** calls `load_extensions()` again: the providers added by the previous call are removed first, then the folder is read again, so edits, new files and deleted files take effect without a restart. Turning the switch off calls `unload_extensions()` and does not read or run any file. A provider registered by other code is never removed.
+- **Command line:** `--resolve` calls `load_extensions(enabled=load_prefs().load_extensions)`, so it follows the same switch. `--self-test` calls `load_extensions(enabled=False)` to confirm the loader is bundled and never runs user files.
+
+```python
+# %LOCALAPPDATA%\Universal Download Link Resolver\extensions\example.py
+from vikingfile_resolver.providers import ExtensionProvider, HostMatcher, LinkInfo
+
+
+class ExampleProvider(ExtensionProvider):
+    id = "examplehost"
+    name = "Example Host"
+    hosts = ("examplehost.test",)
+    host_matcher = HostMatcher(exact=("examplehost.test",))
+
+    def parse_link(self, url: str) -> LinkInfo:
+        ...  # Return LinkInfo(kind="file", identifier=...) for file links.
+
+
+provider = ExampleProvider()  # Registered when Load provider extensions is on.
+```
+
+`load_extensions(directory=None, *, enabled=True)` returns a frozen `ExtensionReport` with `directory`, `enabled`, `files`, `loaded` (`LoadedExtension(file, providers)`) and `problems` (`ExtensionProblem(file, message)`).
+
 ### Adding a built-in provider
 
-Adding an extension through `register_provider()` needs no core edits. Adding a new built-in also needs:
+Adding an extension through `register_provider()` or the extensions folder needs no core edits. Adding a new built-in also needs:
 
 - Append the instance to `_PROVIDERS` in `vikingfile_resolver/providers/__init__.py`.
 - Update the expected order and count in `tests/test_provider_extensions.py` (`ProviderCompatibilityTests`) and the local detection samples.
@@ -243,9 +279,9 @@ VikingFile declares metadata and direct-download support because it uses the exi
 
 ## Limitations
 
-- Extensions must be written in Python and registered in code; there is no plugin download, marketplace or automatic discovery in 2.2.0.
-- The distributed `Universal Download Link Resolver.exe` includes only the eleven built-in providers and has no registration hook. Third-party providers require running the app from source with a small launcher script that calls `register_provider()` before `run()`.
-- The extension runs in the app process with the same Python permissions as the app. Install or write extensions only from sources you trust.
+- Extensions must be written in Python. There is no plugin download or marketplace; extension files are loaded only from the local extensions folder and only when **Load provider extensions** is on (off by default).
+- The published `v2.2.0-pre.3` executable predates folder loading and contains only the eleven built-in providers. A build from the current source bundles `provider_loader.py`: the window and `--resolve` load the extensions folder when the preference is on, and `--self-test` checks the loader with loading disabled.
+- The extension runs in the app process with the same Python permissions as the app, and the loader has no sandbox. Install or write extensions only from sources you trust; the settings switch asks for confirmation before loading starts.
 - Extensions cannot solve CAPTCHAs, expand folders or hand credentials to download managers. A download that needs a credential stays **Action needed** unless an anonymous signed URL works.
 - Capability flags are declarations. The UI trusts them for labels and Batch Inspector behaviour, so keep them accurate and back them with tests.
 - `EXTENSION_API_VERSION` is `1`. A future incompatible contract change will increase it, and old providers will fail registration with a clear message.

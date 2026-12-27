@@ -6,7 +6,7 @@ import logging
 import queue
 import threading
 import tkinter as tk
-from typing import Callable
+from typing import Callable, Sequence
 
 import customtkinter as ctk
 
@@ -894,6 +894,40 @@ class BatchInspectorPanel(BasePage):
         else:
             self._set_queue_status(message or "No links were added.", "error")
         self._update_controls()
+
+    def load_links(self, urls: Sequence[str], *, source: str = "") -> bool:
+        """Replace the input box with *urls* so the user can inspect and add them.
+
+        Returns False when an inspection is running and the input is left alone.
+        """
+        if self._running:
+            return False
+        text = "\n".join(str(url).strip() for url in urls if str(url).strip())
+        self._input_text = text
+        try:
+            self.links_box.configure(state="normal")
+            self.links_box.delete("1.0", "end")
+            if text:
+                self.links_box.insert("1.0", text + "\n")
+        except Exception:
+            pass
+        lines = len([line for line in text.splitlines() if line.strip()])
+        self._report = None
+        self._selected = set()
+        self._added = set()
+        self._select_vars = {}
+        self._summary_text = "No links inspected yet."
+        self._selection_text = "Selected 0 of 0 addable link(s)."
+        self._set_queue_status("", "muted")
+        where = f" from {source}" if source else ""
+        self._set_progress(
+            0.0,
+            f"Loaded {lines} link(s){where}. Select Inspect links to check them.",
+            "muted",
+        )
+        self._render_report()
+        self._update_controls()
+        return True
 
     def on_show(self) -> None:
         self._update_controls()

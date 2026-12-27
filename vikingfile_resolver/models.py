@@ -13,6 +13,7 @@ class ContentKind(str, Enum):
     FILE = "file"
     WEBPAGE = "webpage"
     OTHER = "other"
+    FOLDER = "folder"
 
 
 class ResolveState(str, Enum):
@@ -30,6 +31,61 @@ class RedirectHop:
     status: int
     from_url: str
     to_url: str
+
+
+@dataclass(frozen=True)
+class FolderEntry:
+    """One file inside a shared folder or list.
+
+    ``url`` is the link that the app uses to queue or inspect the file. It is
+    empty when the host provides no usable per-file link. ``direct`` is True
+    when ``url`` is already a finished download link (for example a temporary
+    OneDrive download URL) instead of a share link that needs resolving.
+    """
+
+    name: str
+    url: str = ""
+    size_bytes: int | None = None
+    content_type: str | None = None
+    path: str = ""
+    direct: bool = False
+
+    @property
+    def display_path(self) -> str:
+        """Return the file name with its folder path inside the shared folder."""
+        return f"{self.path}/{self.name}" if self.path else self.name
+
+
+@dataclass(frozen=True)
+class FolderListing:
+    """What the app found inside a shared folder or list link."""
+
+    name: str
+    entries: tuple[FolderEntry, ...] = ()
+    notes: tuple[str, ...] = ()
+    skipped: int = 0
+    truncated: bool = False
+
+    @property
+    def file_count(self) -> int:
+        return len(self.entries)
+
+    @property
+    def total_bytes(self) -> int | None:
+        """Return the combined size, or None when any file size is unknown."""
+        if not self.entries:
+            return None
+        total = 0
+        for entry in self.entries:
+            if entry.size_bytes is None:
+                return None
+            total += entry.size_bytes
+        return total
+
+    @property
+    def addable_count(self) -> int:
+        """Return how many files have a link that the app can queue."""
+        return sum(1 for entry in self.entries if entry.url)
 
 
 class ResolverError(Exception):
@@ -66,6 +122,7 @@ class ResolveResult:
     provider_name: str = "Other site"
     host: str = ""
     notes: list[str] = field(default_factory=list)
+    folder: FolderListing | None = None
 
     @property
     def can_open_fdm(self) -> bool:
@@ -81,6 +138,9 @@ class ResolveResult:
         """Short status for the result card, separate from the HTTP status."""
         if self.state is ResolveState.READY and self.kind is ContentKind.FILE:
             return "Ready - direct file"
+        if self.state is ResolveState.READY and self.kind is ContentKind.FOLDER:
+            count = self.folder.file_count if self.folder is not None else 0
+            return f"Folder - {count} file" if count == 1 else f"Folder - {count} files"
         if self.state is ResolveState.NEEDS_ACTION:
             if self.kind is ContentKind.WEBPAGE:
                 return "Action needed - web page"

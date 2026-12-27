@@ -106,7 +106,11 @@ def _run_self_test(output_path: str) -> int:
             provider = detect_provider(url)
             if provider is None or provider.id != expected:
                 return False
-        return True
+        # The extension loader must be bundled. A disabled load changes nothing.
+        from vikingfile_resolver.provider_loader import load_extensions
+
+        report = load_extensions(enabled=False)
+        return report.enabled is False and not report.loaded and provider_ids() == expected_order
 
     def browser_launch_check() -> bool:
         from vikingfile_resolver.browser_launch import BrowserOpenError, open_in_browser
@@ -286,8 +290,12 @@ def _run_resolve_cli(url: str, output_path: str) -> int:
     Provider API tokens from environment variables are used when configured.
     """
     from vikingfile_resolver.models import ResolverError
+    from vikingfile_resolver.provider_loader import load_extensions
     from vikingfile_resolver.resolver import Resolver
+    from vikingfile_resolver.theme import load_prefs
 
+    # Use the same opt-in provider extensions as the window.
+    load_extensions(enabled=bool(load_prefs().load_extensions))
     try:
         result = Resolver().resolve(url)
         payload: dict[str, object] = {
@@ -307,6 +315,21 @@ def _run_resolve_cli(url: str, output_path: str) -> int:
             "hint": result.hint,
             "notes": result.notes,
         }
+        if result.folder is not None:
+            payload["folder"] = {
+                "name": result.folder.name,
+                "skipped": result.folder.skipped,
+                "truncated": result.folder.truncated,
+                "files": [
+                    {
+                        "name": entry.display_path,
+                        "size_bytes": entry.size_bytes,
+                        "url": entry.url,
+                        "direct": entry.direct,
+                    }
+                    for entry in result.folder.entries
+                ],
+            }
     except ResolverError as exc:
         payload = {
             "ok": False,

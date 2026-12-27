@@ -124,6 +124,21 @@ def unregister_provider(provider_id: str) -> bool:
     return True
 
 
+def restore_providers(snapshot: tuple[Provider, ...]) -> None:
+    """Replace the registry with a snapshot taken earlier.
+
+    The extension loader uses this to undo a failed or unsafe load. Every item
+    must pass the same contract validation as a normal registration.
+    """
+    global _PROVIDERS
+    items = tuple(snapshot)
+    for item in items:
+        if not isinstance(item, Provider):
+            raise ProviderRegistrationError("Registry snapshot must contain Provider instances.")
+    _validate_all(items)
+    _PROVIDERS = items
+
+
 def provider_credential_env_names() -> tuple[str, ...]:
     """Return every credential environment variable declared by a registered provider."""
     names: list[str] = []
@@ -182,6 +197,7 @@ __all__ = [
     "provider_names",
     "providers",
     "register_provider",
+    "restore_providers",
     "safe_http_url",
     "unregister_provider",
     "validate_detected_link",

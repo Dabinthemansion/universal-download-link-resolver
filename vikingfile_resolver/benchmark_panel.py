@@ -1356,11 +1356,12 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             return
         result = self._get_result()
         try:
-            from .models import ResolveState
+            from .models import ContentKind, ResolveState
 
             ready = bool(
                 result is not None
                 and getattr(result, "state", None) is ResolveState.READY
+                and getattr(result, "kind", None) is ContentKind.FILE
                 and getattr(result, "final_url", "")
             )
         except Exception:
@@ -1419,11 +1420,12 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             return
         result = self._get_result()
         try:
-            from .models import ResolveState
+            from .models import ContentKind, ResolveState
 
             ready = bool(
                 result is not None
                 and getattr(result, "state", None) is ResolveState.READY
+                and getattr(result, "kind", None) is ContentKind.FILE
                 and getattr(result, "final_url", "")
             )
         except Exception:
