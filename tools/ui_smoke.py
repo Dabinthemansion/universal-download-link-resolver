@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import shutil
 import sys
@@ -26,6 +27,7 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 import vikingfile_resolver.benchmark_panel as panel_module  # noqa: E402
 import vikingfile_resolver.download_tools.collections_section as tools_collections_module  # noqa: E402
 import vikingfile_resolver.download_tools.health_section as tools_health_module  # noqa: E402
+import vikingfile_resolver.info_panels as info_panels_module  # noqa: E402
 import vikingfile_resolver.ui as ui_module  # noqa: E402
 from ui_preview import DemoHandler  # noqa: E402
 from vikingfile_resolver.benchmark import CSV_COLUMNS, BenchmarkSession  # noqa: E402
@@ -57,6 +59,7 @@ def main() -> int:
     os.environ["VIKINGFILE_RESOLVER_BENCHMARK_DIR"] = str(smoke_root / "benchmark")
     os.environ["VIKINGFILE_RESOLVER_QUEUE_DIR"] = str(smoke_root / "queue")
     os.environ["VIKINGFILE_RESOLVER_UI_DIR"] = str(smoke_root / "ui")
+    os.environ["VIKINGFILE_RESOLVER_EXTENSIONS_DIR"] = str(smoke_root / "extensions")
     server = ThreadingHTTPServer(("127.0.0.1", 0), DemoHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -77,6 +80,8 @@ def main() -> int:
     original_tools_save = tools_collections_module.filedialog.asksaveasfilename
     original_tools_open = tools_collections_module.filedialog.askopenfilename
     original_tools_ask = tools_health_module.messagebox.askyesno
+    original_ext_ask = info_panels_module.messagebox.askokcancel
+    original_update_check = ui_module.check_for_update
     try:
         # 0. The Browser list includes Auto and every detected supported browser.
         detected = available_browsers()
@@ -951,6 +956,142 @@ def main() -> int:
         app.update()
         print("PASS Batch Link Inspector validates, groups, finds duplicates and adds selected links")
 
+        # Folder listing: shows files, adds all to the queue and loads batch links.
+        from vikingfile_resolver.models import FolderEntry, FolderListing
+
+        app._show_tab("resolver", focus_entry=False)
+        app.update()
+        folder_listing = FolderListing(
+            name="Shared Folder",
+            entries=(
+                FolderEntry(name="one.bin", url="https://pixeldrain.com/u/folderone", size_bytes=2048),
+                FolderEntry(name="two.bin", url="https://pixeldrain.com/u/foldertwo", size_bytes=1024, path="Sub"),
+            ),
+            notes=("Folder contents came from a test listing.",),
+        )
+        folder_result = ResolveResult(
+            input_url="https://pixeldrain.com/l/AbCdEf12",
+            final_url="https://pixeldrain.com/l/AbCdEf12",
+            status=200,
+            reason="API check",
+            kind=ContentKind.FOLDER,
+            state=ResolveState.READY,
+            filename="Shared Folder",
+            size_display="3.00 KB (3,072 bytes)",
+            message="Pixeldrain list “Shared Folder” has 2 file(s).",
+            provider_name="Pixeldrain",
+            host="pixeldrain.com",
+            notes=list(folder_listing.notes),
+            folder=folder_listing,
+        )
+        app._finish_resolve(folder_result, None, ())
+        app.update()
+        assert app._result is folder_result
+        assert app.kind_badge.cget("text") == "FOLDER LISTING"
+        assert app.download_value.cget("text") == "Folder - 2 files"
+        assert app.banner_title.cget("text") == "Folder listing ready"
+        assert app.folder_section.winfo_manager() == "grid"
+        listed_text = app.folder_box.get("1.0", "end-1c")
+        assert "one.bin" in listed_text and "Sub/two.bin" in listed_text
+        assert app.folder_queue_button.winfo_manager() == "grid"
+        assert app.folder_batch_button.winfo_manager() == "grid"
+        assert not app.add_to_queue_button.winfo_manager()
+        assert not app.fdm_button.winfo_manager()
+        assert app.copy_button.cget("state") == "normal"
+        assert app.browser_button.cget("state") == "normal"
+        assert app.folder_queue_button.cget("state") == "normal"
+        assert app.folder_batch_button.cget("state") == "normal"
+        assert "Add all to" in app.folder_queue_button.cget("text")
+        # A theme switch rebuilds the resolver card and keeps the folder actions.
+        app.set_theme("dark")
+        app.update()
+        assert app._result is folder_result
+        assert app.folder_section.winfo_manager() == "grid"
+        assert "one.bin" in app.folder_box.get("1.0", "end-1c")
+        assert app.folder_queue_button.winfo_manager() == "grid"
+        assert app.folder_batch_button.winfo_manager() == "grid"
+        assert app.folder_queue_button.cget("state") == "normal"
+        assert app.folder_batch_button.cget("state") == "normal"
+        assert not app.add_to_queue_button.winfo_manager()
+        assert not app.fdm_button.winfo_manager()
+        app.set_theme("light")
+        app.update()
+        assert app._result is folder_result
+        assert app.folder_queue_button.winfo_manager() == "grid"
+        assert app.folder_batch_button.winfo_manager() == "grid"
+        assert not app.add_to_queue_button.winfo_manager()
+        assert not app.fdm_button.winfo_manager()
+        # Add all to batch loads the share links into the Batch Link Inspector.
+        bpanel = app.batch_inspector_panel
+        bpanel.links_box.delete("1.0", "end")
+        bpanel._on_text_changed()
+        app._add_folder_to_batch()
+        app.update()
+        assert app._active_tab == "batch"
+        batch_text = bpanel.links_box.get("1.0", "end-1c")
+        assert "https://pixeldrain.com/u/folderone" in batch_text
+        assert "https://pixeldrain.com/u/foldertwo" in batch_text
+        assert "Loaded 2 link(s)" in bpanel.progress_label.cget("text")
+        assert "Shared Folder" in bpanel.progress_label.cget("text")
+        # While an inspection is running, Add all to batch changes nothing and says so.
+        bpanel._running = True
+        batch_before = bpanel.links_box.get("1.0", "end-1c")
+        app._add_folder_to_batch()
+        app.update()
+        assert bpanel.links_box.get("1.0", "end-1c") == batch_before
+        assert app.banner_title.cget("text") == "Batch inspection is running"
+        bpanel._running = False
+        bpanel.links_box.delete("1.0", "end")
+        bpanel._on_text_changed()
+        bpanel._on_inspect()
+        app.update()
+        # Add all to queue goes through the real queue engine and switches to the queue.
+        app._show_tab("resolver", focus_entry=False)
+        app.update()
+        app._finish_resolve(folder_result, None, ())
+        app.update()
+        app._add_folder_to_queue()
+        app.update()
+        assert app._active_tab == "queue"
+        folder_urls = {"https://pixeldrain.com/u/folderone", "https://pixeldrain.com/u/foldertwo"}
+        folder_items = [item for item in qengine.snapshot().items if item.original_url in folder_urls]
+        assert len(folder_items) == 2, len(folder_items)
+        for item in folder_items:
+            qengine.remove_item(item.id)
+        qpanel.poll(force=True)
+        app.update()
+        # A Dropbox-style listing without per-file links disables both folder actions.
+        dropbox_listing = FolderListing(name="Dropbox Folder", entries=(FolderEntry(name="ref.bin", size_bytes=5),))
+        dropbox_result = ResolveResult(
+            input_url="https://www.dropbox.com/scl/fo/demo/abc",
+            final_url="https://www.dropbox.com/scl/fo/demo/abc",
+            status=200,
+            reason="API check",
+            kind=ContentKind.FOLDER,
+            state=ResolveState.READY,
+            filename="Dropbox Folder",
+            message="Dropbox folder “Dropbox Folder” has 1 file(s).",
+            provider_name="Dropbox",
+            host="www.dropbox.com",
+            notes=["Dropbox does not provide separate public links for files inside a shared folder."],
+            folder=dropbox_listing,
+        )
+        app._show_tab("resolver", focus_entry=False)
+        app._finish_resolve(dropbox_result, None, ())
+        app.update()
+        assert app.folder_queue_button.cget("state") == "disabled"
+        assert app.folder_batch_button.cget("state") == "disabled"
+        assert app.folder_section.winfo_manager() == "grid"
+        # A regular file result brings the normal buttons back and hides the folder list.
+        app._finish_resolve(result, None, ())
+        app.update()
+        assert not app.folder_section.winfo_manager()
+        assert app.add_to_queue_button.winfo_manager() == "grid"
+        assert app.fdm_button.winfo_manager() == "grid"
+        assert not app.folder_queue_button.winfo_manager()
+        assert not app.folder_batch_button.winfo_manager()
+        print("PASS folder listing shows files and adds them all to the queue or the Batch Link Inspector")
+
         # Download Tools: duplicates, hashes, speed limits, collections and host health.
         assert len(app.NAV_ITEMS) == 11, len(app.NAV_ITEMS)
         assert any(key == "tools" for key, _label, _group in app.NAV_ITEMS)
@@ -1313,7 +1454,7 @@ def main() -> int:
         print("PASS Clipboard monitoring detects copied links, ignores unrelated text, never auto-downloads and turns off")
 
         # Design looks switch the shell and palette, keep the resolver link and return to Classic.
-        from vikingfile_resolver.theme import look_palette
+        from vikingfile_resolver.theme import look_palette, look_style
 
         app._show_tab("resolver", focus_entry=False)
         app.update()
@@ -1324,15 +1465,28 @@ def main() -> int:
         assert app.url_var.get() == typed_url
         assert app.url_entry.cget("fg_color").upper() == look_palette("ember")["input_bg"].upper()
         app._show_tab("overview", focus_entry=False)
-        app.set_look("aurora")
-        app.update_idletasks()
         app.update()
-        assert app._nav_host.winfo_width() <= 130, app._nav_host.winfo_width()
-        assert len(app._nav_canvases) == len(app.NAV_ITEMS)
-        assert load_prefs().look == "aurora"
-        app._show_tab("resolver", focus_entry=False)
-        app.update()
-        assert app.url_var.get() == typed_url
+        for look_id in ("ember", "aurora", "tide", "prism"):
+            app.set_look(look_id)
+            app.update_idletasks()
+            app.update()
+            assert app._look == look_id, app._look
+            assert load_prefs().look == look_id, load_prefs().look
+            assert app._style["shell"] == look_style(look_id)["shell"]
+            assert bool(app.nav_dock_slot.winfo_ismapped()) == (look_id == "tide"), look_id
+            assert bool(app._nav_host.winfo_ismapped()) == (look_id != "tide"), look_id
+            if look_id == "aurora":
+                assert app._nav_host.winfo_width() <= 130, app._nav_host.winfo_width()
+            assert len(app._nav_canvases) == len(app.NAV_ITEMS), look_id
+            app._show_tab("resolver", focus_entry=False)
+            app.update()
+            assert app.url_var.get() == typed_url, look_id
+            assert (
+                app.url_entry.cget("fg_color").upper()
+                == look_palette(look_id)["input_bg"].upper()
+            ), look_id
+            app._show_tab("overview", focus_entry=False)
+            app.update()
         app.set_theme(original_theme)
         app.update()
         assert app._look == "classic"
@@ -1340,6 +1494,240 @@ def main() -> int:
         app._show_tab("overview", focus_entry=False)
         app.update()
         print("PASS Looks switch the shell and palette, keep the resolver link and return to Classic")
+
+        # Provider extensions are off by default, confirm before loading, load on, and unload on off.
+        from vikingfile_resolver.catalog import provider_directory
+        from vikingfile_resolver.providers import provider_ids as registry_provider_ids
+
+        app._show_tab("settings", focus_entry=False)
+        app.update()
+        sp = app.settings_panel
+        base_ids = registry_provider_ids()
+        assert len(base_ids) == 11, base_ids
+        assert app._extensions_enabled is False
+        assert bool(sp.extensions_var.get()) is False
+        assert "off" in sp.extensions_status.cget("text").lower()
+        ext_dir = smoke_root / "extensions"
+        ext_dir.mkdir(parents=True, exist_ok=True)
+        (ext_dir / "smoke_ext.py").write_text(
+            "from urllib.parse import urlsplit\n\n"
+            "from vikingfile_resolver.providers import ExtensionProvider, HostMatcher, LinkInfo\n\n\n"
+            "class SmokeExtension(ExtensionProvider):\n"
+            "    id = 'smoke_ext'\n"
+            "    name = 'Smoke Extension'\n"
+            "    version = '1.0'\n"
+            "    hosts = ('smoke-ext.test',)\n"
+            "    host_matcher = HostMatcher(exact=('smoke-ext.test',))\n\n"
+            "    def parse_link(self, url):\n"
+            "        parts = [part for part in urlsplit(url).path.split('/') if part]\n"
+            "        if len(parts) >= 2 and parts[0] == 'f':\n"
+            "            return LinkInfo(kind='file', identifier=parts[1])\n"
+            "        return LinkInfo()\n\n\n"
+            "provider = SmokeExtension()\n",
+            encoding="utf-8",
+        )
+        # Declining the trusted-code prompt keeps loading off, saves nothing and reads nothing.
+        info_panels_module.messagebox.askokcancel = lambda *args, **kwargs: False
+        sp.extensions_var.set(True)
+        sp._on_extensions_toggle()
+        app.update()
+        assert app._extensions_enabled is False
+        assert bool(sp.extensions_var.get()) is False
+        assert registry_provider_ids() == base_ids
+        assert load_prefs().load_extensions is False
+
+        info_panels_module.messagebox.askokcancel = lambda *args, **kwargs: True
+        sp.extensions_var.set(True)
+        sp._on_extensions_toggle()
+        app.update()
+        assert app._extensions_enabled is True
+        assert registry_provider_ids() == (*base_ids, "smoke_ext")
+        assert app.extension_report is not None and app.extension_report.provider_ids == ("smoke_ext",)
+        assert load_prefs().load_extensions is True
+        status_text = sp.extensions_status.cget("text").lower()
+        assert "loaded 1 provider" in status_text and "smoke_ext.py" in status_text, status_text
+        rows = {str(row["id"]): row for row in provider_directory()}
+        assert rows["smoke_ext"]["mode"] == "EXTENSION"
+
+        # Turning loading off unregisters the extension and saves the choice.
+        sp.extensions_var.set(False)
+        sp._on_extensions_toggle()
+        app.update()
+        assert app._extensions_enabled is False
+        assert registry_provider_ids() == base_ids
+        assert load_prefs().load_extensions is False
+        assert "off" in sp.extensions_status.cget("text").lower()
+        print("PASS Provider extensions are off by default, confirm before loading, load on, and unload on off")
+
+        # The update check is off by default, asks GitHub only when on or clicked, and shows a notice.
+        from vikingfile_resolver.updates import ReleaseEntry, UpdateCheck, parse_version
+
+        app._show_tab("settings", focus_entry=False)
+        app.update()
+        sp = app.settings_panel
+        assert app._updates_enabled is False
+        assert bool(sp.updates_var.get()) is False
+        assert "off" in sp.updates_status.cget("text").lower()
+        assert app.update_notice.winfo_manager() == ""
+        assert load_prefs().check_updates is False
+
+        newer_version = parse_version("v2.3.0-pre.1")
+        older_version = parse_version("v2.2.0-pre.3")
+        assert newer_version is not None and older_version is not None
+        release_base = "https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/"
+        newer_entry = ReleaseEntry(
+            tag="v2.3.0-pre.1",
+            version=newer_version,
+            name="Universal Download Link Resolver v2.3.0-pre.1",
+            html_url=release_base + "v2.3.0-pre.1",
+            prerelease=True,
+            published_at="2026-12-26T21:18:32Z",
+        )
+        older_entry = ReleaseEntry(
+            tag="v2.2.0-pre.3",
+            version=older_version,
+            name="Universal Download Link Resolver v2.2.0-pre.3",
+            html_url=release_base + "v2.2.0-pre.3",
+            prerelease=True,
+            published_at="2026-12-26T21:18:32Z",
+        )
+        update_calls: list[str] = []
+        update_results: list[UpdateCheck] = []
+
+        def fake_update_check(*args, **kwargs):
+            update_calls.append("check")
+            return update_results.pop(0)
+
+        def pump_update(timeout: float = 5.0) -> None:
+            deadline = time.time() + timeout
+            while app._update_checking and time.time() < deadline:
+                app.update()
+                time.sleep(0.03)
+            for _ in range(6):
+                app.update()
+                time.sleep(0.03)
+
+        ui_module.check_for_update = fake_update_check
+        update_results.append(UpdateCheck(ok=True, current="2.2.0", latest=newer_entry, update=newer_entry))
+        sp.updates_var.set(True)
+        sp._on_updates_toggle()
+        pump_update()
+        assert update_calls == ["check"]
+        assert app._updates_enabled is True
+        assert load_prefs().check_updates is True
+        assert app.update_check is not None and app.update_check.update is not None
+        assert app.update_notice.winfo_manager() == "grid"
+        assert "v2.3.0-pre.1" in app.update_notice_title.cget("text")
+        assert "2.2.0" in app.update_notice_text.cget("text")
+        update_status = sp.updates_status.cget("text").lower()
+        assert "newer release is available" in update_status and "v2.3.0-pre.1" in update_status, update_status
+
+        # Dismiss hides the notice for this release until the next check.
+        app._dismiss_update_notice_clicked()
+        app.update()
+        assert app.update_notice.winfo_manager() == ""
+
+        assert "dismissed" in sp.updates_status.cget("text").lower()
+
+        # Open release page passes only the validated GitHub release URL.
+        opened_updates: list[str] = []
+        ui_module.open_in_browser = lambda url, **kwargs: opened_updates.append(url)
+        app._open_update_release()
+        assert opened_updates == [newer_entry.html_url]
+
+        # A new automatic result for the dismissed tag keeps the notice hidden;
+        # Check now clears the dismissal and shows the notice again.
+        update_results.append(UpdateCheck(ok=True, current="2.2.0", latest=newer_entry, update=newer_entry))
+        app.start_update_check()
+        pump_update()
+        assert app.update_notice.winfo_manager() == ""
+        assert "dismissed" in sp.updates_status.cget("text").lower(), sp.updates_status.cget("text")
+        update_results.append(UpdateCheck(ok=True, current="2.2.0", latest=newer_entry, update=newer_entry))
+        sp._on_updates_check_now()
+        pump_update()
+        assert app.update_notice.winfo_manager() == "grid"
+        assert "open release page" in sp.updates_status.cget("text").lower()
+        assert update_calls == ["check", "check", "check"]
+        app._dismiss_update_notice_clicked()
+        app.update()
+        assert app.update_notice.winfo_manager() == ""
+
+        # Check now works on demand and reports when no newer release exists.
+        update_results.append(UpdateCheck(ok=True, current="2.2.0", latest=older_entry, update=None))
+        sp._on_updates_check_now()
+        pump_update()
+        assert update_calls == ["check", "check", "check", "check"]
+        assert app.update_notice.winfo_manager() == ""
+        no_update_status = sp.updates_status.cget("text").lower()
+        assert "no newer release" in no_update_status and "v2.2.0-pre.3" in no_update_status, no_update_status
+
+        # A failed check shows a warning state and leaves the app working.
+        update_results.append(
+            UpdateCheck(
+                ok=False,
+                current="2.2.0",
+                error="Could not reach GitHub. Check your internet connection and try again.",
+            )
+        )
+        sp._on_updates_check_now()
+        pump_update()
+        assert "could not check for updates" in sp.updates_status.cget("text").lower()
+        assert app.update_notice.winfo_manager() == ""
+        assert app._update_checking is False
+
+        # Turning the switch off hides the notice, clears the state and saves the choice.
+        update_results.append(UpdateCheck(ok=True, current="2.2.0", latest=newer_entry, update=newer_entry))
+        sp._on_updates_check_now()
+        pump_update()
+        assert app.update_notice.winfo_manager() == "grid"
+        sp.updates_var.set(False)
+        sp._on_updates_toggle()
+        app.update()
+        assert app._updates_enabled is False
+        assert load_prefs().check_updates is False
+        assert app.update_check is None
+        assert app.update_notice.winfo_manager() == ""
+        assert "off" in sp.updates_status.cget("text").lower()
+        prefs_data = json.loads((smoke_root / "ui" / "preferences.json").read_text(encoding="utf-8"))
+        assert prefs_data.get("check_updates") is False
+        assert update_calls == ["check"] * 6
+
+        # A check that is still in flight when the switch goes off is discarded.
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_update_check(*args, **kwargs):
+            update_calls.append("check")
+            started.set()
+            release.wait(3.0)
+            return UpdateCheck(ok=True, current="2.2.0", latest=newer_entry, update=newer_entry)
+
+        ui_module.check_for_update = slow_update_check
+        sp.updates_var.set(True)
+        sp._on_updates_toggle()
+        deadline = time.time() + 5.0
+        while not started.is_set() and time.time() < deadline:
+            app.update()
+            time.sleep(0.02)
+        assert started.is_set() and app._update_checking is True
+        assert "checking" in sp.updates_status.cget("text").lower()
+        sp.updates_var.set(False)
+        sp._on_updates_toggle()
+        app.update()
+        assert app._updates_enabled is False
+        assert app._update_checking is False
+        assert "off" in sp.updates_status.cget("text").lower()
+        release.set()
+        for _ in range(20):
+            app.update()
+            time.sleep(0.03)
+        assert app.update_check is None
+        assert app._update_checking is False
+        assert app.update_notice.winfo_manager() == ""
+        assert "off" in sp.updates_status.cget("text").lower()
+        assert load_prefs().check_updates is False
+        assert update_calls == ["check"] * 7
+        print("PASS Update check is off by default, runs on demand, shows and dismisses a newer-release notice, drops a cancelled check, and saves the switch")
 
         # Window close must cancel and wait for the benchmark worker cleanup.
         worker_done = threading.Event()
@@ -1370,6 +1758,8 @@ def main() -> int:
         tools_collections_module.filedialog.asksaveasfilename = original_tools_save
         tools_collections_module.filedialog.askopenfilename = original_tools_open
         tools_health_module.messagebox.askyesno = original_tools_ask
+        info_panels_module.messagebox.askokcancel = original_ext_ask
+        ui_module.check_for_update = original_update_check
         try:
             if old_clipboard is not None:
                 app.clipboard_clear()

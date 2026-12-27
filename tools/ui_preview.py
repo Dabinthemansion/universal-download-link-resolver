@@ -9,12 +9,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import ctypes
 import os
 import shutil
 import sys
 import tempfile
 import threading
 import time
+from ctypes import wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -23,13 +25,14 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from PIL import ImageGrab  # noqa: E402
+from PIL import Image, ImageGrab  # noqa: E402
 
 from vikingfile_resolver.benchmark_server import BenchmarkServer, generate_test_file  # noqa: E402
 from vikingfile_resolver.download_managers.aria2 import find_aria2_executable  # noqa: E402
 from vikingfile_resolver.models import ContentKind, ResolveResult, ResolveState  # noqa: E402
 from vikingfile_resolver.queue_models import format_size  # noqa: E402
 from vikingfile_resolver.queue_store import QueueStore  # noqa: E402
+from vikingfile_resolver.theme import LOOK_ORDER  # noqa: E402
 from vikingfile_resolver.ui import App  # noqa: E402
 
 DEMO_SIZE = 842_137_600
@@ -82,14 +85,106 @@ class DemoHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", wintypes.LONG),
+        ("biHeight", wintypes.LONG),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", wintypes.LONG),
+        ("biYPelsPerMeter", wintypes.LONG),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+_WIN32_API: tuple[object, object] | None = None
+
+
+def _win32_api() -> tuple[object, object] | None:
+    """Declare the Win32 calls used by PrintWindow once and return (user32, gdi32)."""
+    global _WIN32_API
+    if _WIN32_API is not None:
+        return _WIN32_API
+    try:
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
+    except AttributeError:
+        return None
+    user32.GetWindowDC.restype = wintypes.HDC
+    user32.GetWindowDC.argtypes = [wintypes.HWND]
+    user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    gdi32.SelectObject.restype = wintypes.HGDIOBJ
+    gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    gdi32.DeleteDC.argtypes = [wintypes.HDC]
+    gdi32.GetDIBits.argtypes = [
+        wintypes.HDC,
+        wintypes.HBITMAP,
+        wintypes.UINT,
+        wintypes.UINT,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.UINT,
+    ]
+    _WIN32_API = (user32, gdi32)
+    return _WIN32_API
+
+
+def _print_window(hwnd: int, width: int, height: int) -> Image.Image | None:
+    """Copy the window's own pixels with PrintWindow, so overlays stay out."""
+    api = _win32_api()
+    if api is None:
+        return None
+    user32, gdi32 = api
+    hwnd_dc = user32.GetWindowDC(hwnd)
+    mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
+    bitmap = gdi32.CreateCompatibleBitmap(hwnd_dc, width, height)
+    old = gdi32.SelectObject(mem_dc, bitmap)
+    ok = user32.PrintWindow(hwnd, mem_dc, 2)
+    header = _BITMAPINFOHEADER()
+    header.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+    header.biWidth = width
+    header.biHeight = -height
+    header.biPlanes = 1
+    header.biBitCount = 32
+    header.biCompression = 0
+    buffer = ctypes.create_string_buffer(width * height * 4)
+    lines = gdi32.GetDIBits(mem_dc, bitmap, 0, height, buffer, ctypes.byref(header), 0)
+    gdi32.SelectObject(mem_dc, old)
+    gdi32.DeleteObject(bitmap)
+    gdi32.DeleteDC(mem_dc)
+    user32.ReleaseDC(hwnd, hwnd_dc)
+    if not ok or lines != height:
+        return None
+    image = Image.frombuffer("RGB", (width, height), buffer.raw, "raw", "BGRX", 0, 1).copy()
+    if all(low == high for low, high in image.getextrema()):
+        return None
+    return image
+
+
 def grab_window(app: App, out_path: Path, *, label: str) -> None:
     app.lift()
     app.attributes("-topmost", True)
     app.update()
     time.sleep(0.2)
+    app.update()
     x, y = app.winfo_rootx(), app.winfo_rooty()
     w, h = app.winfo_width(), app.winfo_height()
-    image = ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True)
+    # Prefer the window's own pixels: PrintWindow ignores anything that overlaps
+    # the app on screen, such as the Start menu or a notification. Fall back to
+    # a screen grab when PrintWindow is unavailable or returns a blank image.
+    image = _print_window(app.winfo_id(), w, h)
+    if image is None:
+        image = ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     image.save(out_path)
     app.attributes("-topmost", False)
@@ -209,6 +304,54 @@ def neutral_preview_root() -> Path:
     )
 
 
+SETTLED_MIN_SPEED = 0.05  # MiB/s; below this the Overview shows no live transfer
+SETTLED_MAX_SPEED = 1.5  # MiB/s; the local preview transfers stay well below this
+
+
+def _overview_speed(app: App) -> float:
+    view = app.overview_panel._view()
+    if view is None:
+        return 0.0
+    return float(getattr(view, "overall_speed_mib_s", 0.0) or 0.0)
+
+
+def _wait_for_transfer(app: App, *, timeout: float = 25.0) -> bool:
+    """Wait for a settled live speed and drop one-off speed spikes from the chart."""
+    panel = app.overview_panel
+    deadline = time.time() + timeout
+    settled = 0
+    while time.time() < deadline:
+        app.update()
+        speed = _overview_speed(app)
+        if SETTLED_MIN_SPEED <= speed <= SETTLED_MAX_SPEED:
+            settled += 1
+        else:
+            settled = 0
+        if settled >= 3:
+            # A start-of-item burst is not real throughput. It would stretch the
+            # chart scale for every later look, so keep only settled samples.
+            panel._samples = [sample for sample in panel._samples if sample[1] <= SETTLED_MAX_SPEED]
+            panel._refresh(force=True)
+            app.update()
+            if SETTLED_MIN_SPEED <= _overview_speed(app) <= SETTLED_MAX_SPEED:
+                return True
+            settled = 0
+        time.sleep(0.3)
+    return False
+
+
+def capture_looks(app: App, out_dir: Path, *, label: str, wait: bool = True) -> None:
+    """Save one Overview screenshot for each liquid-glass look."""
+    app._show_tab("overview", focus_entry=False)
+    app.update()
+    for look in LOOK_ORDER:
+        app.set_look(look)
+        app.update()
+        if wait:
+            _wait_for_transfer(app)
+        grab_window(app, out_dir / f"look-{look}.png", label=f"look {look} overview {label}")
+
+
 def capture_queue(app: App, out_dir: Path, preview_root: Path) -> None:
     app._show_tab("queue", focus_entry=False)
     app.update()
@@ -248,9 +391,7 @@ def capture_queue(app: App, out_dir: Path, preview_root: Path) -> None:
         max_connections=2,
     ).start()
     try:
-        def make_result(name: str, item_number: int) -> ResolveResult:
-            # Each item needs its own URL so the duplicate check accepts all three.
-            url = f"{server.url}?item={item_number}"
+        def make_result(url: str, name: str, item_size: int) -> ResolveResult:
             return ResolveResult(
                 input_url=url,
                 final_url=url,
@@ -259,16 +400,23 @@ def capture_queue(app: App, out_dir: Path, preview_root: Path) -> None:
                 kind=ContentKind.FILE,
                 state=ResolveState.READY,
                 filename=name,
-                size_bytes=size,
-                size_display=format_size(size),
+                size_bytes=item_size,
+                size_display=format_size(item_size),
                 provider_name="Local demo host",
                 host="127.0.0.1",
                 message="Direct file link ready.",
             )
 
-        first = panel.engine.add_resolved(make_result("Design Archive.zip", 1), manager_id="aria2", priority="High")
-        panel.engine.add_resolved(make_result("Project Assets.zip", 2), manager_id="aria2", priority="Normal")
-        panel.engine.add_resolved(make_result("Photo Backup.zip", 3), manager_id="aria2", priority="Low")
+        # Each item needs its own URL so the duplicate check accepts all of them.
+        first = panel.engine.add_resolved(
+            make_result(f"{server.url}?item=1", "Design Archive.zip", size), manager_id="aria2", priority="High"
+        )
+        panel.engine.add_resolved(
+            make_result(f"{server.url}?item=2", "Project Assets.zip", size), manager_id="aria2", priority="Normal"
+        )
+        panel.engine.add_resolved(
+            make_result(f"{server.url}?item=3", "Photo Backup.zip", size), manager_id="aria2", priority="Low"
+        )
         deadline = time.time() + 12
         while time.time() < deadline:
             app.update()
@@ -288,6 +436,28 @@ def capture_queue(app: App, out_dir: Path, preview_root: Path) -> None:
         scroll_panel_to(app, panel, panel.rows_frame, offset=-98)
         app.update()
         grab_window(app, out_dir / "queue-dark.png", label="queue tab live dark")
+        look_size = 32 * 1024 * 1024
+        look_fixture = preview_root / "looks-fixture.bin"
+        look_digest = generate_test_file(look_fixture, look_size)
+        look_server = BenchmarkServer(
+            look_fixture,
+            filename="Photo Library.zip",
+            sha256=look_digest,
+            size_bytes=look_size,
+            throttle_bps=600_000,
+            max_connections=2,
+        ).start()
+        try:
+            # A low-priority fourth item keeps one real transfer live while the
+            # looks rebuild the shell, so each look screenshot shows live speed.
+            panel.engine.add_resolved(
+                make_result(look_server.url, "Photo Library.zip", look_size),
+                manager_id="aria2",
+                priority="Low",
+            )
+            capture_looks(app, out_dir, label="live")
+        finally:
+            look_server.close()
         try:
             panel.engine.pause_all()
         except Exception:
@@ -310,6 +480,7 @@ def main() -> int:
     os.environ["VIKINGFILE_RESOLVER_BENCHMARK_DIR"] = str(preview_root / "benchmark")
     os.environ["VIKINGFILE_RESOLVER_QUEUE_DIR"] = str(preview_root / "queue")
     os.environ["VIKINGFILE_RESOLVER_UI_DIR"] = str(preview_root / "ui")
+    os.environ["VIKINGFILE_RESOLVER_EXTENSIONS_DIR"] = str(preview_root / "extensions")
     # Save the neutral capture folder first so the Link Resolver and Queue
     # pages never show the real user profile path.
     QueueStore(preview_root / "queue").save_settings({"download_dir": str(downloads)})
@@ -335,6 +506,13 @@ def main() -> int:
         capture(app, f"http://127.0.0.1:{server.server_address[1]}/demo", out_dir / "ready.png")
         capture_benchmark(app, out_dir)
         capture_queue(app, out_dir, preview_root)
+        if not (out_dir / "look-ember.png").exists():
+            capture_looks(app, out_dir, label="idle", wait=False)
+        # The look captures leave the window in the last look; return to Classic
+        # light so the optional live capture and the theme passes start clean.
+        app.set_look("classic")
+        app.set_theme("light")
+        app.update()
         if args.live:
             app._show_tab("resolver", focus_entry=False)
             capture(app, "https://vikingfile.com/f/0NIvZlfmqX", out_dir / "live-page.png")

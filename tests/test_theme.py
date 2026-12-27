@@ -1,0 +1,323 @@
+"""Tests for the design looks, their palettes and look preference storage."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import unittest
+from unittest import mock
+
+from vikingfile_resolver.theme import (
+    ACCENTS,
+    ACCENT_ORDER,
+    LOOK_LABELS,
+    LOOK_ORDER,
+    LOOKS,
+    _ALIASES,
+    active_style,
+    build_retint_map,
+    card_inset,
+    load_prefs,
+    look_accent,
+    look_mode,
+    look_palette,
+    look_style,
+    normalize_accent,
+    normalize_look,
+    normalize_theme,
+    palette_for,
+    save_prefs,
+    set_active_look,
+    surface_color,
+    ui_prefs_path,
+)
+
+_HEX = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_LOOK_KEYS = {"label", "note", "mode", "accent", "style", "palette"}
+_STYLE_KEYS = {
+    "shell",
+    "cards",
+    "radius",
+    "radius_card",
+    "radius_control",
+    "card_pad_x",
+    "nav_width",
+}
+_LOOK_ONLY_KEYS = {"card_border", "card_highlight", "sidebar_border", "pill_gloss"}
+_ACCENT_KEYS = {
+    "accent",
+    "accent_hover",
+    "accent_soft",
+    "accent_border",
+    "accent_text",
+    "on_accent",
+    "selection",
+}
+
+
+def _luminance(value: str) -> float:
+    raw = value.lstrip("#")
+    channels = [int(raw[index : index + 2], 16) / 255 for index in (0, 2, 4)]
+    linear = [
+        channel / 12.92 if channel <= 0.03928 else ((channel + 0.055) / 1.055) ** 2.4
+        for channel in channels
+    ]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast(first: str, second: str) -> float:
+    high = max(_luminance(first), _luminance(second))
+    low = min(_luminance(first), _luminance(second))
+    return (high + 0.05) / (low + 0.05)
+
+
+class LookDefinitionTests(unittest.TestCase):
+    def test_look_ids_order_and_labels(self) -> None:
+        self.assertEqual(LOOK_ORDER, ("ember", "aurora", "tide", "prism"))
+        self.assertEqual(set(LOOKS), set(LOOK_ORDER))
+        self.assertEqual(list(LOOKS), list(LOOK_ORDER))
+        self.assertEqual(LOOK_LABELS["classic"], "Classic")
+        labels = [LOOK_LABELS[look_id] for look_id in LOOK_ORDER]
+        self.assertEqual(len(set(labels)), len(labels))
+        for look_id in LOOK_ORDER:
+            self.assertEqual(LOOK_LABELS[look_id], LOOKS[look_id]["label"])
+
+    def test_look_metadata_is_complete(self) -> None:
+        for look_id, look in LOOKS.items():
+            with self.subTest(look=look_id):
+                self.assertEqual(set(look), _LOOK_KEYS)
+                self.assertIsInstance(look["label"], str)
+                self.assertTrue(look["label"])
+                self.assertIsInstance(look["note"], str)
+                self.assertTrue(look["note"])
+                self.assertIn(look["mode"], {"light", "dark"})
+                self.assertIn(look["accent"], ACCENTS)
+
+    def test_look_styles_are_complete(self) -> None:
+        for look_id, look in LOOKS.items():
+            with self.subTest(look=look_id):
+                style = look["style"]
+                self.assertIsInstance(style, dict)
+                self.assertEqual(set(style), _STYLE_KEYS)
+                self.assertIn(style["shell"], {"sidebar", "card", "rail", "dock"})
+                self.assertIsInstance(style["cards"], bool)
+                for key in ("radius", "radius_card", "radius_control", "card_pad_x", "nav_width"):
+                    self.assertIsInstance(style[key], int, key)
+                    self.assertGreaterEqual(style[key], 0, key)
+                if style["shell"] == "dock":
+                    self.assertEqual(style["nav_width"], 0)
+                else:
+                    self.assertGreater(style["nav_width"], 0)
+                self.assertEqual(look_style(look_id), style)
+
+    def test_each_look_palette_covers_every_theme_role(self) -> None:
+        base_roles = set(palette_for("light", "ember")) - set(_ALIASES)
+        for look_id, look in LOOKS.items():
+            with self.subTest(look=look_id):
+                raw = look["palette"]
+                self.assertEqual(set(raw), base_roles | _LOOK_ONLY_KEYS)
+                self.assertEqual(
+                    set(look_palette(look_id)),
+                    set(palette_for("light", "ember")) | _LOOK_ONLY_KEYS,
+                )
+
+    def test_each_look_palette_values_are_hex_colours(self) -> None:
+        for look_id, look in LOOKS.items():
+            with self.subTest(look=look_id):
+                for key, value in look["palette"].items():
+                    self.assertIsInstance(value, str, key)
+                    self.assertRegex(value, _HEX, f"{look_id}.{key}")
+
+    def test_each_look_palette_aliases_match_targets(self) -> None:
+        for look_id in LOOK_ORDER:
+            palette = look_palette(look_id)
+            with self.subTest(look=look_id):
+                for alias, target in _ALIASES.items():
+                    self.assertIn(alias, palette)
+                    self.assertEqual(palette[alias], palette[target], alias)
+
+    def test_each_look_palette_keeps_text_readable(self) -> None:
+        for look_id, look in LOOKS.items():
+            palette = look["palette"]
+            with self.subTest(look=look_id):
+                background = _luminance(palette["bg"])
+                if look["mode"] == "dark":
+                    self.assertLess(background, 0.05)
+                else:
+                    self.assertGreater(background, 0.6)
+                self.assertGreaterEqual(_contrast(palette["text"], palette["bg"]), 7.0)
+                self.assertGreaterEqual(_contrast(palette["text"], palette["panel"]), 7.0)
+                self.assertGreaterEqual(_contrast(palette["text_muted"], palette["bg"]), 4.0)
+                self.assertGreaterEqual(_contrast(palette["on_accent"], palette["accent"]), 3.0)
+
+
+class LookHelperTests(unittest.TestCase):
+    def setUp(self) -> None:
+        set_active_look("classic")
+        self.addCleanup(set_active_look, "classic")
+
+    def test_normalize_look_accepts_known_ids_and_falls_back(self) -> None:
+        for look_id in LOOK_ORDER:
+            self.assertEqual(normalize_look(look_id), look_id)
+            self.assertEqual(normalize_look(f"  {look_id.upper()} "), look_id)
+        for value in (None, "", "classic", " Classic ", "neon", "0", 5):
+            self.assertEqual(normalize_look(value), "classic", repr(value))  # type: ignore[arg-type]
+
+    def test_look_mode_and_accent_for_each_look(self) -> None:
+        expected_modes = {"ember": "light", "aurora": "dark", "tide": "light", "prism": "dark"}
+        expected_accents = {"ember": "ember", "aurora": "ember", "tide": "tide", "prism": "cobalt"}
+        for look_id in LOOK_ORDER:
+            self.assertEqual(look_mode(look_id), expected_modes[look_id])
+            self.assertEqual(look_accent(look_id), expected_accents[look_id])
+        for value in ("classic", "neon", None):
+            self.assertEqual(look_mode(value), "light")
+            self.assertEqual(look_accent(value), "ember")
+
+    def test_look_style_resolves_look_and_classic(self) -> None:
+        classic = look_style("classic")
+        self.assertEqual(classic["shell"], "sidebar")
+        self.assertFalse(classic["cards"])
+        self.assertEqual(classic["nav_width"], 226)
+        for look_id in LOOK_ORDER:
+            self.assertIs(look_style(look_id), LOOKS[look_id]["style"])
+        self.assertIs(look_style(None), classic)
+        set_active_look("tide")
+        self.assertIs(look_style(), LOOKS["tide"]["style"])
+        self.assertIs(active_style(), LOOKS["tide"]["style"])
+        self.assertEqual(look_style("unknown")["shell"], "sidebar")
+
+    def test_active_look_drives_active_style_and_surface(self) -> None:
+        palette = palette_for("light", "ember")
+        self.assertEqual(surface_color(palette), palette["bg"])
+        self.assertEqual(card_inset(), 0)
+        for look_id in LOOK_ORDER:
+            set_active_look(look_id)
+            style = LOOKS[look_id]["style"]
+            self.assertIs(active_style(), style)
+            self.assertEqual(surface_color(palette), palette["panel"])
+            self.assertEqual(card_inset(), int(style["card_pad_x"]) * 2)
+        set_active_look("classic")
+        self.assertEqual(surface_color(palette), palette["bg"])
+
+    def test_look_palette_falls_back_to_light_ember_and_is_cached(self) -> None:
+        self.assertEqual(look_palette("classic"), palette_for("light", "ember"))
+        self.assertEqual(look_palette("unknown"), palette_for("light", "ember"))
+        first = look_palette("ember")
+        self.assertIs(first, look_palette("ember"))
+        for look_id in LOOK_ORDER:
+            self.assertIs(look_palette(look_id), look_palette(look_id))
+
+    def test_card_inset_matches_active_style(self) -> None:
+        self.assertEqual(card_inset(), 0)
+        for look_id in LOOK_ORDER:
+            set_active_look(look_id)
+            self.assertEqual(
+                card_inset(), LOOKS[look_id]["style"]["card_pad_x"] * 2, look_id
+            )
+        set_active_look("classic")
+        self.assertEqual(card_inset(), 0)
+
+    def test_build_retint_map_maps_roles_and_skips_conflicts(self) -> None:
+        old = {"bg": "#111111", "text": "#222222", "note": "plain", "rule": "#111111"}
+        new = {"bg": "#AAAAAA", "text": "#BBBBBB", "note": "#CCCCCC", "rule": "#DDDDDD"}
+        mapping = build_retint_map(old, new)
+        self.assertEqual(mapping["#111111"], "#AAAAAA")
+        self.assertEqual(mapping["#222222"], "#BBBBBB")
+        self.assertEqual(len(mapping), 2)
+        self.assertNotIn("PLAIN", mapping)
+        self.assertEqual(build_retint_map({}, new), {})
+        self.assertEqual(build_retint_map({"bg": "#111111"}, {"bg": "red"}), {})
+        self.assertEqual(build_retint_map({"bg": "red"}, {"bg": "#AAAAAA"}), {})
+
+
+class ThemePaletteTests(unittest.TestCase):
+    def test_palette_for_has_every_role_and_alias(self) -> None:
+        theme_roles = set(palette_for("light", "ember")) - set(_ALIASES)
+        for mode in ("light", "dark"):
+            for accent in ACCENT_ORDER:
+                palette = palette_for(mode, accent)
+                with self.subTest(mode=mode, accent=accent):
+                    self.assertEqual(set(palette), theme_roles | set(_ALIASES))
+                    for alias, target in _ALIASES.items():
+                        self.assertEqual(palette[alias], palette[target], alias)
+
+    def test_palette_for_applies_each_accent_preset(self) -> None:
+        for mode in ("light", "dark"):
+            for accent in ACCENT_ORDER:
+                palette = palette_for(mode, accent)
+                preset = ACCENTS[accent][mode]
+                with self.subTest(mode=mode, accent=accent):
+                    for key in _ACCENT_KEYS:
+                        self.assertEqual(palette[key], preset[key], key)
+                    self.assertEqual(palette["accent_fg"], preset["on_accent"])
+
+    def test_palette_for_normalizes_theme_and_accent(self) -> None:
+        self.assertEqual(palette_for("sepia", "neon"), palette_for("light", "ember"))
+        self.assertEqual(palette_for(" DARK ", " Moss "), palette_for("dark", "moss"))
+        self.assertIs(palette_for("dark", "tide"), palette_for("dark", "tide"))
+
+    def test_accents_are_complete_hex_presets(self) -> None:
+        self.assertEqual(tuple(ACCENTS), ACCENT_ORDER)
+        self.assertEqual(set(ACCENT_ORDER), {"ember", "tide", "cobalt", "moss"})
+        for accent_id, preset in ACCENTS.items():
+            with self.subTest(accent=accent_id):
+                self.assertEqual(set(preset), {"label", "note", "light", "dark"})
+                self.assertTrue(preset["label"])
+                self.assertTrue(preset["note"])
+                for mode in ("light", "dark"):
+                    self.assertEqual(set(preset[mode]), _ACCENT_KEYS)
+                    for key, value in preset[mode].items():
+                        self.assertRegex(value, _HEX, f"{accent_id}.{mode}.{key}")
+
+    def test_normalize_theme_and_accent(self) -> None:
+        self.assertEqual(normalize_theme("dark"), "dark")
+        self.assertEqual(normalize_theme(" LIGHT "), "light")
+        for value in (None, "", "sepia", 3):
+            self.assertEqual(normalize_theme(value), "light")  # type: ignore[arg-type]
+        self.assertEqual(normalize_accent("tide"), "tide")
+        self.assertEqual(normalize_accent(" COBALT "), "cobalt")
+        for value in (None, "", "neon", 3):
+            self.assertEqual(normalize_accent(value), "ember")  # type: ignore[arg-type]
+
+
+class LookPreferenceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory(prefix="vfr-look-prefs-")
+        self.addCleanup(self._temp.cleanup)
+        self._env = mock.patch.dict(
+            os.environ, {"VIKINGFILE_RESOLVER_UI_DIR": self._temp.name}
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
+
+    def test_look_round_trip_and_unknown_values_fall_back(self) -> None:
+        self.assertEqual(load_prefs().look, "classic")
+        save_prefs("dark", "tide", look="aurora")
+        saved = load_prefs()
+        self.assertEqual((saved.theme, saved.accent, saved.look), ("dark", "tide", "aurora"))
+        payload = json.loads(ui_prefs_path().read_text(encoding="utf-8"))
+        self.assertEqual(payload["look"], "aurora")
+        for value in ("neon", 5, None, ["ember"]):
+            path = ui_prefs_path()
+            path.write_text(
+                json.dumps({"theme": "light", "accent": "ember", "look": value}),
+                encoding="utf-8",
+            )
+            self.assertEqual(load_prefs().look, "classic", repr(value))
+
+    def test_other_saves_keep_the_stored_look(self) -> None:
+        save_prefs("dark", "moss", look="prism")
+        save_prefs("light", "ember")
+        self.assertEqual(load_prefs().look, "prism")
+        save_prefs("light", "ember", look="classic")
+        self.assertEqual(load_prefs().look, "classic")
+        save_prefs("dark", "ember", look=" Tide ")
+        self.assertEqual(load_prefs().look, "tide")
+        save_prefs("dark", "ember", look="bogus")
+        self.assertEqual(load_prefs().look, "classic")
+
+
+if __name__ == "__main__":
+    unittest.main()

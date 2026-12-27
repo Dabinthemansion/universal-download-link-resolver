@@ -1,0 +1,285 @@
+"""Look, theme and accent switching for the main window.
+
+``AppearanceMixin`` changes the look, theme and accent, rebuilds the shell
+and retints or rebuilds every page from the new palette. It is mixed into
+``ui.App``; the look definitions themselves live in ``theme.py``.
+"""
+
+from __future__ import annotations
+
+import logging
+
+import customtkinter as ctk
+
+from .theme import (
+    RADIUS_CONTROL,
+    build_retint_map,
+    look_accent,
+    look_mode,
+    look_palette,
+    look_style,
+    normalize_accent,
+    normalize_look,
+    normalize_theme,
+    palette_for,
+    retint_tree,
+    save_prefs,
+    set_active_look,
+)
+
+log = logging.getLogger(__name__)
+
+
+class AppearanceMixin:
+    """Switch the look, theme or accent and re-theme the window."""
+
+    # ------------------------------------------------------------------ theme
+    def _active_palette(self) -> dict[str, str]:
+        if self._look != "classic":
+            return look_palette(self._look)
+        return palette_for(self._theme, self._accent)
+
+    def _look_palette_arg(self) -> dict[str, str] | None:
+        """Palette passed to the queue and benchmark panels, or None for Classic."""
+        return look_palette(self._look) if self._look != "classic" else None
+
+    def _apply_appearance(
+        self,
+        old_palette: dict[str, str],
+        *,
+        sync_queue_store: bool = True,
+    ) -> None:
+        """Re-theme the shell and every page without touching functional state."""
+        self._style = look_style(self._look)
+        set_active_look(self._look)
+        c = self._active_palette()
+        look_pal = self._look_palette_arg()
+        signature = (self._style["shell"], bool(self._style["cards"]))
+        structure_changed = signature != self._shell_signature
+        mapping = build_retint_map(old_palette, c)
+        self.palette = c
+        self._shell_dark = self._theme == "dark"
+        # CustomTkinter's Windows title-bar update withdraws the window and
+        # schedules a focus restore for the widget that was focused at that
+        # moment. Move focus to the window first so that callback can never
+        # target a tile or row that this appearance change replaces. Accent
+        # changes keep the same appearance mode and skip that window redraw.
+        if getattr(self, "_ctk_mode", self._theme) != self._theme:
+            try:
+                if self.focus_get() is not None:
+                    self.focus_set()
+            except Exception:
+                pass
+            try:
+                ctk.set_appearance_mode(self._theme)
+            except Exception:
+                pass
+            self._ctk_mode = self._theme
+        # Rebuild the shell chrome from the new palette. This also switches
+        # the navigation shell (sidebar, rail or top dock) and the top bar
+        # when the look changes. Hidden pages, and the hidden queue, benchmark
+        # and resolver views, are rebuilt or recoloured when they are shown.
+        try:
+            self._build_shell()
+        except Exception:
+            log.exception("Shell rebuild failed")
+        self._shell_signature = signature
+        for notice_name in ("clipboard_notice", "update_notice"):
+            notice = getattr(self, notice_name, None)
+            if notice is None:
+                continue
+            try:
+                retint_tree(notice, mapping)
+                notice.configure(fg_color=c["panel_alt"])
+            except Exception:
+                log.debug("%s retint skipped", notice_name, exc_info=True)
+        if getattr(self, "content", None) is not None:
+            if self._active_tab == "resolver":
+                # Rebuild the resolver from the new palette and restore its
+                # state (link box, result, log). A hidden resolver rebuilds
+                # the next time it is shown.
+                try:
+                    self._rebuild_resolver_content()
+                except Exception:
+                    log.exception("Resolver rebuild failed")
+                self._resolver_needs_rebuild = False
+            else:
+                self._resolver_needs_rebuild = True
+        try:
+            self.configure(fg_color=c["bg"])
+        except Exception:
+            pass
+        for widget_name, role in (
+            ("main_host", "bg"),
+            ("tab_host", "bg"),
+            ("nav_dock_slot", "bg"),
+        ):
+            widget = getattr(self, widget_name, None)
+            if widget is not None:
+                try:
+                    widget.configure(fg_color=c[role])
+                except Exception:
+                    pass
+        nav_host = getattr(self, "_nav_host", None)
+        if nav_host is not None:
+            try:
+                nav_host.configure(
+                    fg_color=c["sidebar"] if self._style["shell"] == "sidebar" else c["bg"]
+                )
+            except Exception:
+                pass
+        content = getattr(self, "content", None)
+        if content is not None:
+            try:
+                content.configure(
+                    fg_color=c["bg"],
+                    scrollbar_button_color=c["scroll"],
+                    scrollbar_button_hover_color=c["scroll_hover"],
+                )
+            except Exception:
+                pass
+        try:
+            self._draw_ext_tile(self._result)
+        except Exception:
+            pass
+        active_page = self._pages.get(self._active_tab)
+        try:
+            if self._active_tab == "queue":
+                self.queue_panel.apply_theme(self._theme, self._accent, palette=look_pal)
+            else:
+                self.queue_panel.defer_theme(self._theme, self._accent, palette=look_pal)
+        except Exception:
+            log.exception("Queue panel theme update failed")
+        try:
+            if self._active_tab == "benchmark":
+                self.benchmark_panel.apply_theme(self._theme, self._accent, palette=look_pal)
+            else:
+                self.benchmark_panel.defer_theme(self._theme, self._accent, palette=look_pal)
+        except Exception:
+            log.exception("Benchmark panel theme update failed")
+        for page in (
+            getattr(self, "overview_panel", None),
+            getattr(self, "managers_panel", None),
+            getattr(self, "hosts_panel", None),
+            getattr(self, "history_panel", None),
+            getattr(self, "analytics_panel", None),
+            getattr(self, "batch_inspector_panel", None),
+            getattr(self, "download_tools_panel", None),
+            getattr(self, "settings_panel", None),
+        ):
+            if page is None:
+                continue
+            try:
+                if page is getattr(self, "overview_panel", None):
+                    # Overview is built once and retinted in place, so it must
+                    # rebuild from the new palette when the card style or the
+                    # shell style changes.
+                    dirty = bool(getattr(page, "_palette_dirty", False))
+                    if structure_changed or dirty or page is active_page:
+                        page.apply_palette(c, rebuild=True)
+                        page._palette_dirty = False
+                    else:
+                        page._palette_dirty = True
+                elif page is active_page:
+                    page.apply_palette(c)
+                    page._palette_dirty = False
+                else:
+                    # Keep the old palette so the page can remap from it when
+                    # it is shown again; BasePage rebuilds and Overview
+                    # retints its static widgets.
+                    page._palette_dirty = True
+            except Exception:
+                log.exception("Page theme update failed")
+        if active_page in (
+            getattr(self, "managers_panel", None),
+            getattr(self, "history_panel", None),
+        ):
+            try:
+                active_page.on_show()
+            except Exception:
+                pass
+        # Re-apply wrap lengths for the new card insets and shell width.
+        self._refresh_page_wraps()
+        save_prefs(
+            self._theme,
+            self._accent,
+            clipboard_monitor=self._clipboard_enabled,
+            look=self._look,
+            load_extensions=self._extensions_enabled,
+            check_updates=self._updates_enabled,
+        )
+        if sync_queue_store:
+            try:
+                self.queue_panel.engine.update_settings({"theme": self._theme})
+            except Exception:
+                log.debug("Queue theme setting could not be updated", exc_info=True)
+
+    def set_theme(self, mode: str) -> None:
+        target = normalize_theme(mode)
+        if self._look == "classic" and target == self._theme:
+            return
+        old = self.palette
+        self._look = "classic"
+        self._theme = target
+        self._apply_appearance(old)
+
+    def set_accent(self, accent: str) -> None:
+        target = normalize_accent(accent)
+        if self._look == "classic" and target == self._accent:
+            return
+        old = self.palette
+        self._look = "classic"
+        self._accent = target
+        self._apply_appearance(old)
+
+    def set_look(self, look: str) -> None:
+        """Switch between Classic and the four liquid-glass design looks."""
+        target = normalize_look(look)
+        if target == self._look:
+            return
+        old = self.palette
+        self._look = target
+        if target != "classic":
+            self._theme = look_mode(target)
+            self._accent = look_accent(target)
+        self._apply_appearance(old)
+
+    def _on_look_menu(self, label: str) -> None:
+        target = self._look_labels.get(label, "classic")
+        if target == self._look:
+            return
+        # Rebuild the shell after the dropdown handler returns: the menu lives
+        # in the top bar that a look change replaces.
+        self.after_idle(lambda: self._apply_look_choice(target))
+
+    def _apply_look_choice(self, target: str) -> None:
+        if self._closing:
+            return
+        self.set_look(target)
+
+    def toggle_theme(self) -> None:
+        self.set_theme("dark" if self._theme == "light" else "light")
+
+    def _theme_button_text(self) -> str:
+        if self._look != "classic":
+            # Make it clear that this button leaves the look for Classic.
+            return f"Classic {'dark' if self._theme == 'light' else 'light'}"
+        return "Light theme" if self._theme == "dark" else "Dark theme"
+
+    def _update_theme_button(self) -> None:
+        button = getattr(self, "theme_toggle_button", None)
+        if button is None:
+            return
+        c = self.palette
+        glass = bool(self._style.get("cards"))
+        try:
+            button.configure(
+                text=self._theme_button_text(),
+                fg_color=c["panel"] if glass else "transparent",
+                hover_color=c["panel_alt"],
+                border_color=c.get("card_border", c["input_border"]) if glass else c["rule"],
+                text_color=c["text"],
+                corner_radius=int(self._style.get("radius_control", RADIUS_CONTROL) or RADIUS_CONTROL),
+            )
+        except Exception:
+            pass

@@ -1,9 +1,9 @@
 """CustomTkinter window for Universal Download Link Resolver.
 
-The shell uses the Graphite & Ember design system: a fixed navigation rail,
-a persistent instrument bar, and one consistent palette for every page. Only
-the presentation lives here; resolving, queue, benchmark and handoff logic are
-the same modules the rest of the app already uses.
+The window layout, Link Resolver page, page wiring and user actions live here.
+The navigation shell and top bar live in ``shell.py``; look, theme and accent
+switching lives in ``appearance.py``. Resolving, queue, benchmark and handoff
+logic are the same modules the rest of the app already uses.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from urllib.parse import urlsplit
 import customtkinter as ctk
 
 from . import __app_name__, __version__
+from .appearance import AppearanceMixin
 from .batch_inspector_panel import BatchInspectorPanel
 from .benchmark_panel import BenchmarkPanel
 from .browser_launch import BrowserOpenError, open_in_browser
@@ -35,24 +36,26 @@ from .clipboard_monitor import (
 from .download_managers import manager_display_name
 from .download_tools_panel import DownloadToolsPanel
 from .fdm import FdmError, open_in_fdm
+from .folders import add_folder_to_queue, folder_batch_links, folder_listing_text
 from .info_panels import HistoryPanel, HostsPanel, ManagersPanel, SettingsPanel
 from .logging_setup import close_logging, configure_logging
-from .models import ContentKind, ResolveResult, ResolveState, ResolverError
+from .models import ContentKind, FolderListing, ResolveResult, ResolveState, ResolverError
 from .analytics_panel import AnalyticsPanel
 from .overview_panel import OverviewPanel
-from .queue_models import AUTO_MANAGER, MANAGER_ORDER, PRIORITY_ORDER, default_download_dir, format_speed
-from .queue_panel import AUTO_MANAGER_LABEL, QueuePanel
+from .provider_loader import load_extensions
+from .queue_display import AUTO_MANAGER_LABEL
+from .queue_models import AUTO_MANAGER, MANAGER_ORDER, PRIORITY_ORDER, default_download_dir
+from .queue_panel import QueuePanel
 from .queue_store import QueueStore
 from .resolver import ResolveOptions, Resolver, normalize_url, redact_url
-from .ui_kit import glass_frame, primary_button, secondary_button, section_header, tag
+from .shell import ShellMixin
+from .ui_kit import glass_frame, primary_button, secondary_button, section_header
 from .theme import (
     FONT_DISPLAY,
     FONT_MONO,
     FONT_UI,
     LOOK_LABELS,
     RADIUS_CONTROL,
-    build_retint_map,
-    draw_brand_mark,
     load_prefs,
     look_accent,
     look_mode,
@@ -62,12 +65,11 @@ from .theme import (
     normalize_look,
     normalize_theme,
     palette_for,
-    retint_tree,
-    rounded_rect,
     save_prefs,
     set_active_look,
     surface_color,
 )
+from .updates import ReleaseEntry, UpdateCheck, check_for_update
 
 log = logging.getLogger(__name__)
 
@@ -76,67 +78,11 @@ def _asset_path(*parts: str) -> Path:
     return base.joinpath("assets", *parts)
 
 
-NAV_ITEMS = (
-    ("overview", "Overview", "WORKSPACE"),
-    ("resolver", "Link Resolver", "WORKSPACE"),
-    ("batch", "Batch Inspector", "WORKSPACE"),
-    ("queue", "Download Queue", "WORKSPACE"),
-    ("tools", "Download Tools", "WORKSPACE"),
-    ("benchmark", "Speed Benchmark", "WORKSPACE"),
-    ("analytics", "Analytics", "WORKSPACE"),
-    ("managers", "Download Managers", "SYSTEM"),
-    ("hosts", "Supported Hosts", "SYSTEM"),
-    ("history", "History", "SYSTEM"),
-    ("settings", "Settings", "SYSTEM"),
-)
-NAV_LABELS = {key: label for key, label, _group in NAV_ITEMS}
-
-
-class App(ctk.CTk):
+class App(AppearanceMixin, ShellMixin, ctk.CTk):
     """The main application window."""
 
     SIDEBAR_WIDTH = 226
     CLIPBOARD_POLL_MS = 700
-    NAV_ITEMS = NAV_ITEMS
-    NAV_LABELS = NAV_LABELS
-    # Brand mark geometry per shell: mark (x, y, size); shells with text add
-    # text_x, name_y, name_size, sub_y, sub_size and rule (x1, x2, y).
-    _BRAND = {
-        "rail": {"mark": (13, 4, 36)},
-        "dock": {"mark": (4, 10, 32), "text_x": 44, "name_y": 20, "name_size": 12,
-                 "sub_y": 35, "sub_size": 7, "rule": (44, 62, 42)},
-        "card": {"mark": (10, 14, 40), "text_x": 62, "name_y": 24, "name_size": 14,
-                 "sub_y": 41, "sub_size": 8, "rule": (62, 80, 50)},
-        "sidebar": {"mark": (14, 16, 42), "text_x": 68, "name_y": 26, "name_size": 15,
-                    "sub_y": 43, "sub_size": 8, "rule": (68, 86, 52)},
-    }
-    NAV_META = {
-        "overview": ("Overview", "LIVE WORKSPACE / TRANSFER TELEMETRY"),
-        "resolver": ("Link Resolver", "WORKSPACE / RESOLVE A LINK"),
-        "batch": ("Batch Link Inspector", "WORKSPACE / BATCH LINK INSPECTOR"),
-        "queue": ("Download Queue", "WORKSPACE / TRANSFER LEDGER"),
-        "tools": ("Download Tools", "WORKSPACE / DOWNLOAD MANAGEMENT TOOLS"),
-        "benchmark": ("Speed Benchmark", "WORKSPACE / LOCAL PERFORMANCE LAB"),
-        "analytics": ("Analytics", "WORKSPACE / LOCAL MEASUREMENT ANALYTICS"),
-        "managers": ("Download Managers", "SYSTEM / INTEGRATIONS"),
-        "hosts": ("Supported Hosts", "SYSTEM / PROVIDER DIRECTORY"),
-        "history": ("History", "SYSTEM / LOCAL ARCHIVE"),
-        "settings": ("Settings", "SYSTEM / APPEARANCE & LOCAL DATA"),
-    }
-    # Short labels for the compact rail and top-dock navigation shells.
-    NAV_SHORT = {
-        "overview": "Overview",
-        "resolver": "Resolver",
-        "batch": "Batch",
-        "queue": "Queue",
-        "tools": "Tools",
-        "benchmark": "Benchmark",
-        "analytics": "Analytics",
-        "managers": "Managers",
-        "hosts": "Hosts",
-        "history": "History",
-        "settings": "Settings",
-    }
 
     def __init__(self) -> None:
         prefs = load_prefs()
@@ -204,6 +150,13 @@ class App(ctk.CTk):
         self._clipboard_pending: ClipboardLink | None = None
         self._clipboard_ignored_url = ""
         self._resolver_needs_rebuild = False
+        self._extensions_enabled = bool(prefs.load_extensions)
+        self._updates_enabled = bool(prefs.check_updates)
+        self.update_check: UpdateCheck | None = None
+        self._update_checking = False
+        self._update_ignored_tag = ""
+        self._update_generation = 0
+        self._update_queue: "queue.Queue[tuple[UpdateCheck, bool, int]]" = queue.Queue()
 
         self.title(__app_name__)
         self._set_app_identity()
@@ -213,6 +166,15 @@ class App(ctk.CTk):
         self._log_setup = configure_logging(ui_queue=self._log_queue)
         self._log_dir = self._log_setup.log_dir
         log.info("%s %s starting", __app_name__, __version__)
+        # Load opt-in provider extensions before the pages read the registry.
+        self.extension_report = load_extensions(enabled=self._extensions_enabled)
+        if self._extensions_enabled:
+            log.info(
+                "Provider extensions: %d provider(s) from %d file(s), %d problem(s)",
+                len(self.extension_report.provider_ids),
+                len(self.extension_report.loaded),
+                len(self.extension_report.problems),
+            )
 
         self._build_ui()
         self.bind("<Configure>", self._on_window_configure)
@@ -220,6 +182,8 @@ class App(ctk.CTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._position_window()
         self._log_poll_job = self.after(120, self._poll_logs)
+        if self._updates_enabled:
+            self.start_update_check()
         if self._clipboard_enabled:
             self._start_clipboard_baseline()
 
@@ -251,253 +215,6 @@ class App(ctk.CTk):
         y = max(0, (screen_h - height) // 2 - 16)
         self.geometry(f"{width}x{height}+{x}+{y}")
 
-    # ------------------------------------------------------------------ theme
-    def _active_palette(self) -> dict[str, str]:
-        if self._look != "classic":
-            return look_palette(self._look)
-        return palette_for(self._theme, self._accent)
-
-    def _look_palette_arg(self) -> dict[str, str] | None:
-        """Palette passed to the queue and benchmark panels, or None for Classic."""
-        return look_palette(self._look) if self._look != "classic" else None
-
-    def _apply_appearance(
-        self,
-        old_palette: dict[str, str],
-        *,
-        sync_queue_store: bool = True,
-    ) -> None:
-        """Re-theme the shell and every page without touching functional state."""
-        self._style = look_style(self._look)
-        set_active_look(self._look)
-        c = self._active_palette()
-        look_pal = self._look_palette_arg()
-        signature = (self._style["shell"], bool(self._style["cards"]))
-        structure_changed = signature != self._shell_signature
-        mapping = build_retint_map(old_palette, c)
-        self.palette = c
-        self._shell_dark = self._theme == "dark"
-        # CustomTkinter's Windows title-bar update withdraws the window and
-        # schedules a focus restore for the widget that was focused at that
-        # moment. Move focus to the window first so that callback can never
-        # target a tile or row that this appearance change replaces. Accent
-        # changes keep the same appearance mode and skip that window redraw.
-        if getattr(self, "_ctk_mode", self._theme) != self._theme:
-            try:
-                if self.focus_get() is not None:
-                    self.focus_set()
-            except Exception:
-                pass
-            try:
-                ctk.set_appearance_mode(self._theme)
-            except Exception:
-                pass
-            self._ctk_mode = self._theme
-        # Rebuild the shell chrome from the new palette. This also switches
-        # the navigation shell (sidebar, rail or top dock) and the top bar
-        # when the look changes. Hidden pages, and the hidden queue, benchmark
-        # and resolver views, are rebuilt or recoloured when they are shown.
-        try:
-            self._build_shell()
-        except Exception:
-            log.exception("Shell rebuild failed")
-        self._shell_signature = signature
-        notice = getattr(self, "clipboard_notice", None)
-        if notice is not None:
-            try:
-                retint_tree(notice, mapping)
-                notice.configure(fg_color=c["panel_alt"])
-            except Exception:
-                log.debug("Clipboard notice retint skipped", exc_info=True)
-        if getattr(self, "content", None) is not None:
-            if self._active_tab == "resolver":
-                # Rebuild the resolver from the new palette and restore its
-                # state (link box, result, log). A hidden resolver rebuilds
-                # the next time it is shown.
-                try:
-                    self._rebuild_resolver_content()
-                except Exception:
-                    log.exception("Resolver rebuild failed")
-                self._resolver_needs_rebuild = False
-            else:
-                self._resolver_needs_rebuild = True
-        try:
-            self.configure(fg_color=c["bg"])
-        except Exception:
-            pass
-        for widget_name, role in (
-            ("main_host", "bg"),
-            ("tab_host", "bg"),
-            ("nav_dock_slot", "bg"),
-        ):
-            widget = getattr(self, widget_name, None)
-            if widget is not None:
-                try:
-                    widget.configure(fg_color=c[role])
-                except Exception:
-                    pass
-        nav_host = getattr(self, "_nav_host", None)
-        if nav_host is not None:
-            try:
-                nav_host.configure(
-                    fg_color=c["sidebar"] if self._style["shell"] == "sidebar" else c["bg"]
-                )
-            except Exception:
-                pass
-        content = getattr(self, "content", None)
-        if content is not None:
-            try:
-                content.configure(
-                    fg_color=c["bg"],
-                    scrollbar_button_color=c["scroll"],
-                    scrollbar_button_hover_color=c["scroll_hover"],
-                )
-            except Exception:
-                pass
-        try:
-            self._draw_ext_tile(self._result)
-        except Exception:
-            pass
-        active_page = self._pages.get(self._active_tab)
-        try:
-            if self._active_tab == "queue":
-                self.queue_panel.apply_theme(self._theme, self._accent, palette=look_pal)
-            else:
-                self.queue_panel.defer_theme(self._theme, self._accent, palette=look_pal)
-        except Exception:
-            log.exception("Queue panel theme update failed")
-        try:
-            if self._active_tab == "benchmark":
-                self.benchmark_panel.apply_theme(self._theme, self._accent, palette=look_pal)
-            else:
-                self.benchmark_panel.defer_theme(self._theme, self._accent, palette=look_pal)
-        except Exception:
-            log.exception("Benchmark panel theme update failed")
-        for page in (
-            getattr(self, "overview_panel", None),
-            getattr(self, "managers_panel", None),
-            getattr(self, "hosts_panel", None),
-            getattr(self, "history_panel", None),
-            getattr(self, "analytics_panel", None),
-            getattr(self, "batch_inspector_panel", None),
-            getattr(self, "download_tools_panel", None),
-            getattr(self, "settings_panel", None),
-        ):
-            if page is None:
-                continue
-            try:
-                if page is getattr(self, "overview_panel", None):
-                    # Overview is built once and retinted in place, so it must
-                    # rebuild from the new palette when the card style or the
-                    # shell style changes.
-                    dirty = bool(getattr(page, "_palette_dirty", False))
-                    if structure_changed or dirty or page is active_page:
-                        page.apply_palette(c, rebuild=True)
-                        page._palette_dirty = False
-                    else:
-                        page._palette_dirty = True
-                elif page is active_page:
-                    page.apply_palette(c)
-                    page._palette_dirty = False
-                else:
-                    # Keep the old palette so the page can remap from it when
-                    # it is shown again; BasePage rebuilds and Overview
-                    # retints its static widgets.
-                    page._palette_dirty = True
-            except Exception:
-                log.exception("Page theme update failed")
-        if active_page in (
-            getattr(self, "managers_panel", None),
-            getattr(self, "history_panel", None),
-        ):
-            try:
-                active_page.on_show()
-            except Exception:
-                pass
-        # Re-apply wrap lengths for the new card insets and shell width.
-        self._refresh_page_wraps()
-        save_prefs(
-            self._theme,
-            self._accent,
-            clipboard_monitor=self._clipboard_enabled,
-            look=self._look,
-        )
-        if sync_queue_store:
-            try:
-                self.queue_panel.engine.update_settings({"theme": self._theme})
-            except Exception:
-                log.debug("Queue theme setting could not be updated", exc_info=True)
-
-    def set_theme(self, mode: str) -> None:
-        target = normalize_theme(mode)
-        if self._look == "classic" and target == self._theme:
-            return
-        old = self.palette
-        self._look = "classic"
-        self._theme = target
-        self._apply_appearance(old)
-
-    def set_accent(self, accent: str) -> None:
-        target = normalize_accent(accent)
-        if self._look == "classic" and target == self._accent:
-            return
-        old = self.palette
-        self._look = "classic"
-        self._accent = target
-        self._apply_appearance(old)
-
-    def set_look(self, look: str) -> None:
-        """Switch between Classic and the four liquid-glass design looks."""
-        target = normalize_look(look)
-        if target == self._look:
-            return
-        old = self.palette
-        self._look = target
-        if target != "classic":
-            self._theme = look_mode(target)
-            self._accent = look_accent(target)
-        self._apply_appearance(old)
-
-    def _on_look_menu(self, label: str) -> None:
-        target = self._look_labels.get(label, "classic")
-        if target == self._look:
-            return
-        # Rebuild the shell after the dropdown handler returns: the menu lives
-        # in the top bar that a look change replaces.
-        self.after_idle(lambda: self._apply_look_choice(target))
-
-    def _apply_look_choice(self, target: str) -> None:
-        if self._closing:
-            return
-        self.set_look(target)
-
-    def toggle_theme(self) -> None:
-        self.set_theme("dark" if self._theme == "light" else "light")
-
-    def _theme_button_text(self) -> str:
-        if self._look != "classic":
-            # Make it clear that this button leaves the look for Classic.
-            return f"Classic {'dark' if self._theme == 'light' else 'light'}"
-        return "Light theme" if self._theme == "dark" else "Dark theme"
-
-    def _update_theme_button(self) -> None:
-        button = getattr(self, "theme_toggle_button", None)
-        if button is None:
-            return
-        c = self.palette
-        glass = bool(self._style.get("cards"))
-        try:
-            button.configure(
-                text=self._theme_button_text(),
-                fg_color=c["panel"] if glass else "transparent",
-                hover_color=c["panel_alt"],
-                border_color=c.get("card_border", c["input_border"]) if glass else c["rule"],
-                text_color=c["text"],
-                corner_radius=int(self._style.get("radius_control", RADIUS_CONTROL) or RADIUS_CONTROL),
-            )
-        except Exception:
-            pass
-
     # ----------------------------------------------------------------- layout
     def _build_ui(self) -> None:
         c = self.palette
@@ -509,15 +226,16 @@ class App(ctk.CTk):
         self._nav_host = ctk.CTkFrame(self, fg_color=c["bg"], corner_radius=0)
         self.main_host = ctk.CTkFrame(self, fg_color=c["bg"], corner_radius=0)
         self.main_host.grid_columnconfigure(0, weight=1)
-        self.main_host.grid_rowconfigure(3, weight=1)
+        self.main_host.grid_rowconfigure(4, weight=1)
         self.nav_dock_slot = ctk.CTkFrame(self.main_host, fg_color=c["bg"], corner_radius=0)
 
         self._build_shell()
         self._shell_signature = (self._style["shell"], bool(self._style["cards"]))
         self._build_clipboard_notice()
+        self._build_update_notice()
 
         self.tab_host = ctk.CTkFrame(self.main_host, fg_color=c["bg"], corner_radius=0)
-        self.tab_host.grid(row=3, column=0, sticky="nsew")
+        self.tab_host.grid(row=4, column=0, sticky="nsew")
         self.tab_host.grid_columnconfigure(0, weight=1)
         self.tab_host.grid_rowconfigure(0, weight=1)
 
@@ -598,728 +316,6 @@ class App(ctk.CTk):
         self._update_theme_button()
         self._resolver_needs_rebuild = False
         self._show_tab("overview", focus_entry=False)
-
-    # ----------------------------------------------------------------- shell
-    def _build_shell(self) -> None:
-        """Build the navigation arrangement and top bar for the active look."""
-        self._nav_canvases = {}
-        self.tab_buttons = self._nav_canvases
-        self._nav_widths = {}
-        self.brand_canvas = None
-        self.sidebar = None
-        self.sidebar_footer = None
-        self.look_menu = None
-        self._look_var = None
-        for slot in (self._nav_host, self.nav_dock_slot):
-            for child in list(slot.winfo_children()):
-                try:
-                    child.destroy()
-                except Exception:
-                    pass
-        old_topbar = getattr(self, "topbar", None)
-        if old_topbar is not None:
-            try:
-                old_topbar.destroy()
-            except Exception:
-                pass
-        shell = str(self._style["shell"])
-        if shell == "sidebar":
-            self._build_nav_classic()
-        elif shell == "dock":
-            self._build_nav_dock()
-        else:
-            self._build_nav_side(rail=shell == "rail")
-        self._build_topbar()
-        self._place_shell()
-        self._update_theme_button()
-        self._update_topbar()
-        self.after_idle(self._draw_all_nav)
-
-    def _place_shell(self) -> None:
-        shell = str(self._style["shell"])
-        c = self.palette
-        self._nav_host.configure(fg_color=c["sidebar"] if shell == "sidebar" else c["bg"])
-        if shell == "dock":
-            self.grid_columnconfigure(0, weight=1, minsize=0)
-            self.grid_columnconfigure(1, weight=0, minsize=0)
-            self._nav_host.grid_remove()
-            self.main_host.grid(row=0, column=0, columnspan=1, sticky="nsew")
-            self.nav_dock_slot.grid(row=0, column=0, sticky="ew")
-        else:
-            width = int(self._style["nav_width"])
-            self.grid_columnconfigure(0, weight=0, minsize=width)
-            self.grid_columnconfigure(1, weight=1)
-            self.nav_dock_slot.grid_remove()
-            self.main_host.grid(row=0, column=1, columnspan=1, sticky="nsew")
-            self._nav_host.grid(row=0, column=0, sticky="nsew")
-
-    def _bind_nav_canvas(self, canvas: tk.Canvas, key: str) -> None:
-        self._nav_canvases[key] = canvas
-        canvas.bind("<Button-1>", lambda _event, k=key: self._on_nav_click(k))
-        canvas.bind("<Enter>", lambda _event, k=key: self._on_nav_hover(k, True))
-        canvas.bind("<Leave>", lambda _event, k=key: self._on_nav_hover(k, False))
-        canvas.bind("<FocusIn>", lambda _event, k=key: self._on_nav_focus(k, True))
-        canvas.bind("<FocusOut>", lambda _event, k=key: self._on_nav_focus(k, False))
-        canvas.bind("<Return>", lambda _event, k=key: self._on_nav_click(k))
-        canvas.bind("<space>", lambda _event, k=key: self._on_nav_click(k))
-        canvas.bind("<Up>", lambda _event, k=key: self._focus_adjacent_nav(k, -1))
-        canvas.bind("<Down>", lambda _event, k=key: self._focus_adjacent_nav(k, 1))
-        canvas.bind("<Configure>", lambda _event, k=key: self._on_nav_resize(k))
-
-    def _on_nav_resize(self, key: str) -> None:
-        canvas = self._nav_canvases.get(key)
-        if canvas is None:
-            return
-        try:
-            width = int(canvas.winfo_width())
-        except Exception:
-            return
-        if width < 8 or self._nav_widths.get(key) == width:
-            return
-        self._nav_widths[key] = width
-        self._draw_nav_item(key)
-
-    def _build_nav_footer(self, *, compact: bool = False) -> None:
-        c = self.palette
-        footer = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        footer.pack(side="bottom", fill="x")
-        if compact:
-            local_row = ctk.CTkFrame(footer, fg_color="transparent")
-            local_row.pack(pady=(2, 1))
-            ctk.CTkLabel(
-                local_row,
-                text="●",
-                font=ctk.CTkFont(family=FONT_UI, size=7),
-                text_color=c["success"],
-            ).pack(side="left", padx=(0, 3))
-            ctk.CTkLabel(
-                local_row,
-                text="LOCAL",
-                font=ctk.CTkFont(family=FONT_MONO, size=7, weight="bold"),
-                text_color=c["text_muted"],
-            ).pack(side="left")
-            ctk.CTkLabel(
-                footer,
-                text=f"v{__version__}",
-                font=ctk.CTkFont(family=FONT_MONO, size=7),
-                text_color=c["text_dim"],
-            ).pack(pady=(1, 8))
-            self.sidebar_footer = footer
-            return
-        self._nav_divider(footer, padx=18, pady=(4, 10), soft=True)
-        local_row = ctk.CTkFrame(footer, fg_color="transparent")
-        local_row.pack(fill="x", padx=20)
-        ctk.CTkLabel(
-            local_row,
-            text="●",
-            font=ctk.CTkFont(family=FONT_UI, size=8),
-            text_color=c["success"],
-        ).pack(side="left", padx=(0, 6))
-        ctk.CTkLabel(
-            local_row,
-            text="LOCAL & PRIVATE",
-            font=ctk.CTkFont(family=FONT_MONO, size=8, weight="bold"),
-            text_color=c["text_muted"],
-            anchor="w",
-        ).pack(side="left")
-        ctk.CTkLabel(
-            footer,
-            text=f"v{__version__}  ·  WINDOWS 11",
-            font=ctk.CTkFont(family=FONT_MONO, size=8),
-            text_color=c["text_dim"],
-            anchor="w",
-        ).pack(fill="x", padx=20, pady=(3, 14))
-        self.sidebar_footer = footer
-
-    def _nav_divider(
-        self, parent: object, *, padx: int, pady: tuple[int, int], soft: bool = False
-    ) -> None:
-        c = self.palette
-        color = c["rule_soft"] if soft else c.get("card_border", c["rule_soft"])
-        # width=1 keeps the divider from forcing the sidebar to 200 px wide.
-        ctk.CTkFrame(parent, width=1, height=1, fg_color=color, corner_radius=0).pack(
-            fill="x", padx=padx, pady=pady
-        )
-
-    def _nav_canvas(self, parent: object, key: str, *, width: int, height: int) -> tk.Canvas:
-        canvas = tk.Canvas(
-            parent,
-            width=width,
-            height=height,
-            bg=self.palette["sidebar"],
-            highlightthickness=0,
-            bd=0,
-            cursor="hand2",
-            takefocus=1,
-        )
-        self._bind_nav_canvas(canvas, key)
-        return canvas
-
-    def _make_brand(self, parent: object, *, width: int, height: int, pack: dict[str, object]) -> None:
-        canvas = tk.Canvas(
-            parent,
-            width=width,
-            height=height,
-            bg=self.palette["sidebar"],
-            highlightthickness=0,
-            bd=0,
-            cursor="hand2",
-        )
-        canvas.pack(**pack)
-        canvas.bind("<Button-1>", lambda _e: self._show_tab("overview", focus_entry=False))
-        self.brand_canvas = canvas
-
-    def _nav_group_label(self, parent: object, text: str, *, padx: int, pady: tuple[int, int]) -> None:
-        ctk.CTkLabel(
-            parent,
-            text=text,
-            font=ctk.CTkFont(family=FONT_MONO, size=8, weight="bold"),
-            text_color=self.palette["text_dim"],
-            anchor="w",
-        ).pack(fill="x", padx=padx, pady=pady)
-
-    def _build_nav_classic(self) -> None:
-        self.sidebar = self._nav_host
-        self._make_brand(self.sidebar, width=210, height=78, pack={"fill": "x", "padx": 8, "pady": (8, 0)})
-        self._nav_divider(self.sidebar, padx=18, pady=(2, 2), soft=True)
-        current_group = None
-        for key, _label, group in self.NAV_ITEMS:
-            if group != current_group:
-                current_group = group
-                self._nav_group_label(
-                    self.sidebar, group, padx=24, pady=(14 if group == "WORKSPACE" else 16, 4)
-                )
-            self._nav_canvas(self.sidebar, key, width=198, height=38).pack(fill="x", padx=12, pady=2)
-        self._build_nav_footer()
-        self._draw_brand()
-
-    def _build_nav_side(self, *, rail: bool) -> None:
-        """Floating glass sidebar card, or the slim icon rail (Aurora Deck)."""
-        c = self.palette
-        self._nav_host.configure(fg_color=c["bg"])
-        margin = 10 if rail else 12
-        self.sidebar = glass_frame(
-            self._nav_host, c, int(self._style["radius"]), fg="sidebar", border="sidebar_border"
-        )
-        self.sidebar.pack(fill="both", expand=True, padx=margin, pady=margin)
-        if rail:
-            self._make_brand(self.sidebar, width=62, height=46, pack={"pady": (8, 2)})
-            self._nav_divider(self.sidebar, padx=14, pady=(2, 4))
-        else:
-            self._make_brand(
-                self.sidebar, width=182, height=72, pack={"fill": "x", "padx": 12, "pady": (10, 0)}
-            )
-            self._nav_divider(self.sidebar, padx=18, pady=(4, 2))
-        current_group = None
-        for key, _label, group in self.NAV_ITEMS:
-            if group != current_group:
-                current_group = group
-                if rail:
-                    if group != "WORKSPACE":
-                        self._nav_divider(self.sidebar, padx=14, pady=(5, 4))
-                else:
-                    self._nav_group_label(
-                        self.sidebar, group, padx=22, pady=(12 if group == "WORKSPACE" else 14, 4)
-                    )
-            canvas = self._nav_canvas(
-                self.sidebar, key, width=62 if rail else 176, height=46 if rail else 40
-            )
-            if rail:
-                canvas.pack(padx=6, pady=1)
-            else:
-                canvas.pack(fill="x", padx=10, pady=2)
-        self._build_nav_footer(compact=rail)
-        self._draw_brand()
-
-    def _build_nav_dock(self) -> None:
-        """Floating top dock with every page (Tide Glass)."""
-        c = self.palette
-        radius = int(self._style["radius"])
-        self.nav_dock_slot.configure(fg_color=c["bg"])
-        holder = ctk.CTkFrame(self.nav_dock_slot, fg_color="transparent")
-        holder.pack(fill="x", padx=16, pady=(12, 2))
-        brand_capsule = glass_frame(
-            holder, c, radius, fg="sidebar", border="sidebar_border", width=176, height=60
-        )
-        brand_capsule.pack(side="left")
-        brand_capsule.pack_propagate(False)
-        self._make_brand(
-            brand_capsule,
-            width=160,
-            height=52,
-            pack={"fill": "both", "expand": True, "padx": 6, "pady": 2},
-        )
-        nav_capsule = glass_frame(
-            holder, c, radius, fg="sidebar", border="sidebar_border", height=60
-        )
-        nav_capsule.pack(side="left", fill="x", expand=True, padx=(10, 0))
-        nav_capsule.pack_propagate(False)
-        for index, (key, _label, _group) in enumerate(self.NAV_ITEMS):
-            nav_capsule.grid_columnconfigure(index, weight=1, uniform="dock")
-            self._nav_canvas(nav_capsule, key, width=72, height=46).grid(
-                row=0, column=index, sticky="ew", padx=2, pady=6
-            )
-        self.sidebar = nav_capsule
-        self._draw_brand()
-
-    def _draw_all_nav(self) -> None:
-        if self._closing:
-            return
-        for key in self._nav_canvases:
-            self._draw_nav_item(key)
-
-    def _draw_brand(self) -> None:
-        canvas = getattr(self, "brand_canvas", None)
-        if canvas is None:
-            return
-        c = self.palette
-        layout = self._BRAND.get(str(self._style["shell"]), self._BRAND["sidebar"])
-        mx, my, msize = layout["mark"]  # type: ignore[misc]
-        try:
-            canvas.configure(bg=c["sidebar"])
-            canvas.delete("all")
-            draw_brand_mark(
-                canvas, mx, my, msize, accent=c["accent"], route="#F2EEE6", node=c["cyan"]
-            )
-            if "text_x" not in layout:
-                return
-            tx = int(layout["text_x"])
-            canvas.create_text(
-                tx, layout["name_y"], text="UNIVERSAL", fill=c["text"], anchor="w",
-                font=(FONT_DISPLAY, layout["name_size"], "bold"),
-            )
-            canvas.create_text(
-                tx, layout["sub_y"], text="DOWNLOAD RESOLVER", fill=c["text_muted"], anchor="w",
-                font=(FONT_MONO, layout["sub_size"]),
-            )
-            x1, x2, y = layout["rule"]  # type: ignore[misc]
-            canvas.create_line(x1, y, x2, y, fill=c["accent"], width=2)
-        except Exception:
-            log.debug("Brand mark could not be drawn", exc_info=True)
-
-    def _draw_nav_icon(
-        self, canvas: tk.Canvas, key: str, cx: int, cy: int, color: str
-    ) -> None:
-        width = 2
-        if key == "overview":
-            squares = (
-                (cx - 8, cy - 8, cx - 3, cy - 3),
-                (cx + 2, cy - 8, cx + 7, cy - 3),
-                (cx - 8, cy + 2, cx - 3, cy + 7),
-                (cx + 2, cy + 2, cx + 7, cy + 7),
-            )
-            for index, (x1, y1, x2, y2) in enumerate(squares):
-                canvas.create_rectangle(
-                    x1, y1, x2, y2,
-                    outline=color, width=width,
-                    fill=color if index == 3 else "",
-                )
-        elif key == "resolver":
-            canvas.create_oval(cx - 8, cy - 2, cx - 4, cy + 2, fill=color, outline=color)
-            canvas.create_line(cx - 4, cy, cx + 6, cy, fill=color, width=width, capstyle="round")
-            canvas.create_line(
-                cx + 2, cy - 4, cx + 6, cy, cx + 2, cy + 4,
-                fill=color, width=width, capstyle="round", joinstyle="round",
-            )
-        elif key == "queue":
-            for offset in (-6, 0, 6):
-                canvas.create_oval(cx - 8, cy + offset - 1.5, cx - 5, cy + offset + 1.5, fill=color, outline=color)
-                canvas.create_line(cx - 1, cy + offset, cx + 8, cy + offset, fill=color, width=width, capstyle="round")
-        elif key == "tools":
-            canvas.create_rectangle(cx - 8, cy - 2, cx + 8, cy + 7, outline=color, width=width)
-            canvas.create_line(
-                cx - 4, cy - 2, cx - 4, cy - 6, cx + 4, cy - 6, cx + 4, cy - 2,
-                fill=color, width=width, capstyle="round", joinstyle="round",
-            )
-            canvas.create_line(cx - 8, cy + 2, cx + 8, cy + 2, fill=color, width=width)
-            canvas.create_line(cx, cy + 2, cx, cy + 7, fill=color, width=width)
-        elif key == "benchmark":
-            for index, height in enumerate((6, 12, 9, 15)):
-                x = cx - 8 + index * 4.5
-                canvas.create_rectangle(x, cy + 7 - height, x + 3, cy + 7, fill=color, outline="")
-        elif key == "batch":
-            for offset in (-6, 0, 6):
-                canvas.create_rectangle(
-                    cx - 8, cy + offset - 2, cx - 4, cy + offset + 2,
-                    outline=color, width=width, fill=color if offset == -6 else "",
-                )
-                canvas.create_line(
-                    cx - 1, cy + offset, cx + 8, cy + offset,
-                    fill=color, width=width, capstyle="round",
-                )
-        elif key == "managers":
-            canvas.create_line(cx, cy - 8, cx, cy + 1, fill=color, width=width, capstyle="round")
-            canvas.create_line(
-                cx - 4, cy - 3, cx, cy + 1, cx + 4, cy - 3,
-                fill=color, width=width, capstyle="round", joinstyle="round",
-            )
-            canvas.create_line(
-                cx - 8, cy + 3, cx - 8, cy + 7, cx + 8, cy + 7, cx + 8, cy + 3,
-                fill=color, width=width, capstyle="round", joinstyle="round",
-            )
-        elif key == "hosts":
-            canvas.create_oval(cx - 8, cy - 8, cx + 8, cy + 8, outline=color, width=width)
-            canvas.create_oval(cx - 3.5, cy - 8, cx + 3.5, cy + 8, outline=color, width=width)
-            canvas.create_line(cx - 8, cy, cx + 8, cy, fill=color, width=width)
-        elif key == "history":
-            canvas.create_oval(cx - 8, cy - 8, cx + 8, cy + 8, outline=color, width=width)
-            canvas.create_line(cx, cy, cx, cy - 5, fill=color, width=width, capstyle="round")
-            canvas.create_line(cx, cy, cx + 4, cy + 2, fill=color, width=width, capstyle="round")
-        elif key == "settings":
-            for offset, knob in ((-6, -3), (0, 4), (6, -1)):
-                y = cy + offset
-                canvas.create_line(cx - 8, y, cx + 8, y, fill=color, width=width, capstyle="round")
-                canvas.create_oval(
-                    cx + knob - 2, y - 2, cx + knob + 2, y + 2,
-                    fill=color, outline=color,
-                )
-
-    def _draw_nav_badge(
-        self,
-        canvas: tk.Canvas,
-        cy: float,
-        base_w: int,
-        height: int,
-        *,
-        fill: str,
-        text_color: str,
-        font_size: int,
-        center_x: float | None = None,
-        right_x: float | None = None,
-        max_right: float | None = None,
-    ) -> None:
-        """Draw the unread queue badge, centred on center_x or right-aligned to right_x."""
-        if self._queue_unread <= 0:
-            return
-        badge = str(min(99, self._queue_unread))
-        bw = base_w + (4 if len(badge) > 1 else 0)
-        if center_x is None:
-            cx = (right_x or 0.0) - bw / 2
-        else:
-            cx = center_x
-        if max_right is not None:
-            cx = min(cx, max_right - bw / 2)
-        canvas.create_oval(cx - bw / 2, cy - height / 2, cx + bw / 2, cy + height / 2, fill=fill, outline="")
-        canvas.create_text(cx, cy, text=badge, fill=text_color, font=(FONT_MONO, font_size, "bold"))
-
-    def _draw_nav_glass(self, canvas: tk.Canvas, key: str) -> None:
-        """Draw one rounded glass nav item for the card, rail and dock shells."""
-        c = self.palette
-        shell = str(self._style["shell"])
-        short = self.NAV_SHORT.get(key, key.title())
-        full = self.NAV_LABELS.get(key, key.title())
-        try:
-            if not canvas.winfo_exists():
-                return
-            width = int(canvas.winfo_width())
-            if width < 16:
-                width = int(canvas.cget("width")) or 80
-            height = int(canvas.cget("height")) or 44
-            self._nav_widths[key] = width
-            canvas.configure(bg=c["sidebar"])
-            canvas.delete("all")
-            active = key == self._active_tab
-            hovered = key == self._nav_hover
-            focused = key == self._nav_focus
-            stacked = shell in {"rail", "dock"}
-            radius = 14 if shell == "dock" else 16
-            if active:
-                rounded_rect(canvas, 2, 2, width - 2, height - 2, radius, fill=c["accent"], outline="")
-                if width > radius * 3:
-                    canvas.create_line(
-                        radius + 2, 6, width - radius - 2, 6,
-                        fill=c["pill_gloss"], width=1, capstyle="round",
-                    )
-            elif hovered:
-                rounded_rect(canvas, 2, 2, width - 2, height - 2, radius, fill=c["panel_alt"], outline="")
-            if focused:
-                rounded_rect(canvas, 1, 1, width - 1, height - 1, radius + 2, fill="", outline=c["accent"], width=1)
-            icon_color = c["on_accent"] if active else (c["text"] if hovered else c["text_muted"])
-            text_color = icon_color
-            if stacked:
-                cx = width / 2
-                icon_y = 15 if height >= 44 else 14
-                self._draw_nav_icon(canvas, key, int(round(cx)), icon_y, icon_color)
-                canvas.create_text(
-                    cx, height - 11, text=short, anchor="center", fill=text_color,
-                    font=(FONT_UI, 8, "bold" if active else "normal"),
-                )
-                if key == "queue":
-                    self._draw_nav_badge(
-                        canvas, 14, 16, 14, fill=c["on_accent"], text_color=c["accent"],
-                        font_size=7, center_x=cx + 12, max_right=width - 3,
-                    )
-            else:
-                self._draw_nav_icon(canvas, key, 22, height // 2, icon_color)
-                canvas.create_text(
-                    42, height / 2, text=full, anchor="w", fill=text_color,
-                    font=(FONT_UI, 11, "bold" if active else "normal"),
-                )
-                if key == "queue":
-                    self._draw_nav_badge(
-                        canvas, height / 2, 18, 18, fill=c["on_accent"], text_color=c["accent"],
-                        font_size=8, right_x=width - 10,
-                    )
-        except Exception:
-            log.debug("Navigation item %s could not be drawn", key, exc_info=True)
-
-    def _draw_nav_item(self, key: str) -> None:
-        canvas = self._nav_canvases.get(key)
-        if canvas is None:
-            return
-        if str(self._style["shell"]) != "sidebar":
-            self._draw_nav_glass(canvas, key)
-            return
-        c = self.palette
-        label = self.NAV_LABELS.get(key, key.title())
-        try:
-            if not canvas.winfo_exists():
-                return
-            width = int(canvas.winfo_width())
-            if width < 60:
-                width = 200
-            height = 38
-            canvas.configure(bg=c["sidebar"])
-            canvas.delete("all")
-            active = key == self._active_tab
-            hovered = key == self._nav_hover
-            focused = key == self._nav_focus
-            if active:
-                canvas.create_rectangle(0, 3, width, height - 3, fill=c["wash"], outline="")
-            elif hovered:
-                canvas.create_rectangle(0, 3, width, height - 3, fill=c["panel_alt"], outline="")
-            if focused:
-                canvas.create_rectangle(1, 2, width - 2, height - 3, outline=c["accent"], width=1)
-            if active:
-                progress = max(0.2, min(1.0, self._nav_progress.get(key, 1.0)))
-                rail_h = int((height - 12) * progress)
-                top = (height - rail_h) / 2
-                canvas.create_rectangle(0, top, 2, top + rail_h, fill=c["accent"], outline="")
-            icon_color = c["accent"] if active else (c["text"] if hovered else c["text_muted"])
-            self._draw_nav_icon(canvas, key, 21, height // 2, icon_color)
-            text_color = c["text"] if (active or hovered) else c["text_muted"]
-            canvas.create_text(
-                44,
-                height / 2,
-                text=label,
-                anchor="w",
-                fill=text_color,
-                font=(FONT_UI, 11, "bold" if active else "normal"),
-            )
-            if key == "queue":
-                self._draw_nav_badge(
-                    canvas, height / 2, 18, 18, fill=c["accent"], text_color=c["on_accent"],
-                    font_size=8, right_x=width - 12,
-                )
-        except Exception:
-            log.debug("Navigation item %s could not be drawn", key, exc_info=True)
-
-    def _on_nav_click(self, key: str) -> None:
-        canvas = self._nav_canvases.get(key)
-        if canvas is not None:
-            try:
-                canvas.focus_set()
-            except Exception:
-                pass
-        self._show_tab(key)
-
-    def _on_nav_hover(self, key: str, entering: bool) -> None:
-        self._nav_hover = key if entering else (None if self._nav_hover == key else self._nav_hover)
-        self._draw_nav_item(key)
-
-    def _on_nav_focus(self, key: str, focused: bool) -> None:
-        if focused:
-            self._nav_focus = key
-        elif self._nav_focus == key:
-            self._nav_focus = None
-        self._draw_nav_item(key)
-
-    def _focus_adjacent_nav(self, key: str, step: int) -> str:
-        keys = list(self.NAV_LABELS)
-        try:
-            index = keys.index(key)
-        except ValueError:
-            index = 0
-        target = keys[(index + step) % len(keys)]
-        canvas = self._nav_canvases.get(target)
-        if canvas is not None:
-            canvas.focus_set()
-        return "break"
-
-    def _animate_nav(self, key: str) -> None:
-        job = self._nav_anim_jobs.pop(key, None)
-        if job is not None:
-            try:
-                self.after_cancel(job)
-            except Exception:
-                pass
-        steps = 5
-
-        def step(index: int) -> None:
-            if self._closing:
-                return
-            self._nav_progress[key] = index / steps
-            self._draw_nav_item(key)
-            if index < steps:
-                try:
-                    self._nav_anim_jobs[key] = self.after(16, lambda: step(index + 1))
-                except Exception:
-                    self._nav_anim_jobs.pop(key, None)
-            else:
-                self._nav_anim_jobs.pop(key, None)
-
-        self._nav_progress[key] = 0.2
-        step(1)
-
-    # ------------------------------------------------------------------ topbar
-    def _build_topbar(self) -> None:
-        c = self.palette
-        self.topbar = ctk.CTkFrame(
-            self.main_host, fg_color=c["topbar"], corner_radius=0, height=68
-        )
-        self.topbar.grid(row=1, column=0, sticky="ew")
-        self.topbar.grid_propagate(False)
-        self.topbar.grid_columnconfigure(0, weight=1)
-
-        titles = ctk.CTkFrame(self.topbar, fg_color="transparent")
-        titles.grid(row=0, column=0, sticky="w", padx=(28, 8), pady=(8, 8))
-        self.page_kicker_label = ctk.CTkLabel(
-            titles,
-            text="LIVE WORKSPACE / TRANSFER TELEMETRY",
-            font=ctk.CTkFont(family=FONT_MONO, size=8, weight="bold"),
-            text_color=c["text_dim"],
-            anchor="w",
-        )
-        self.page_kicker_label.pack(anchor="w")
-        self.page_title_label = ctk.CTkLabel(
-            titles,
-            text="Overview",
-            font=ctk.CTkFont(family=FONT_DISPLAY, size=24, weight="bold"),
-            text_color=c["text"],
-            anchor="w",
-        )
-        self.page_title_label.pack(anchor="w", pady=(0, 0))
-
-        right = ctk.CTkFrame(self.topbar, fg_color="transparent")
-        right.grid(row=0, column=1, sticky="e", padx=(8, 18), pady=10)
-
-        self.queue_status_frame = ctk.CTkFrame(right, fg_color="transparent")
-        self.queue_status_frame.pack(side="left", padx=(0, 12))
-        self._topbar_dot = tk.Canvas(
-            self.queue_status_frame,
-            width=10,
-            height=10,
-            bg=c["topbar"],
-            highlightthickness=0,
-            bd=0,
-        )
-        self._topbar_dot.pack(side="left", padx=(0, 6), pady=8)
-        self.topbar_queue_label = ctk.CTkLabel(
-            self.queue_status_frame,
-            text="QUEUE · IDLE",
-            font=ctk.CTkFont(family=FONT_MONO, size=8, weight="bold"),
-            text_color=c["text_muted"],
-            anchor="w",
-        )
-        self.topbar_queue_label.pack(side="left", pady=6)
-
-        glass = bool(self._style.get("cards"))
-        radius_control = int(self._style.get("radius_control", RADIUS_CONTROL) or RADIUS_CONTROL)
-        self._look_var = tk.StringVar(value=LOOK_LABELS.get(self._look, "Classic"))
-        self.look_menu = ctk.CTkOptionMenu(
-            right,
-            values=list(LOOK_LABELS.values()),
-            variable=self._look_var,
-            command=self._on_look_menu,
-            width=128,
-            height=30,
-            corner_radius=radius_control,
-            fg_color=c["panel"] if glass else c["panel_alt"],
-            button_color=c["panel_alt"] if glass else c["track"],
-            button_hover_color=c["accent_soft"] if glass else c["border_strong"],
-            text_color=c["text"],
-            text_color_disabled=c["text_dim"],
-            dropdown_fg_color=c["panel"],
-            dropdown_hover_color=c["accent_soft"],
-            dropdown_text_color=c["text"],
-            font=ctk.CTkFont(family=FONT_UI, size=10, weight="bold"),
-            dropdown_font=ctk.CTkFont(family=FONT_UI, size=11),
-            dynamic_resizing=False,
-        )
-        self.look_menu.pack(side="left", padx=(0, 8))
-        self.theme_toggle_button = ctk.CTkButton(
-            right,
-            text=self._theme_button_text(),
-            width=104,
-            height=30,
-            corner_radius=radius_control,
-            border_width=1,
-            border_color=c.get("card_border", c["rule"]) if glass else c["rule"],
-            fg_color=c["panel"] if glass else "transparent",
-            hover_color=c["panel_alt"],
-            text_color=c["text"],
-            font=ctk.CTkFont(family=FONT_UI, size=10, weight="bold"),
-            command=self.toggle_theme,
-        )
-        self.theme_toggle_button.pack(side="left")
-
-        ctk.CTkFrame(self.topbar, height=1, fg_color=c["rule_soft"], corner_radius=0).grid(
-            row=1, column=0, columnspan=2, sticky="ew"
-        )
-        self._update_topbar()
-
-    def _update_topbar(self) -> None:
-        title_label = getattr(self, "page_title_label", None)
-        if title_label is not None:
-            title, kicker = self.NAV_META.get(self._active_tab, (self._active_tab.title(), ""))
-            try:
-                self.page_title_label.configure(text=title)
-                self.page_kicker_label.configure(text=kicker)
-            except Exception:
-                pass
-        self._update_topbar_status()
-
-    def _update_topbar_status(self) -> None:
-        label = getattr(self, "topbar_queue_label", None)
-        dot = self._topbar_dot
-        if label is None or dot is None:
-            return
-        c = self.palette
-        view = getattr(getattr(self, "queue_panel", None), "_last_view", None)
-        text = "QUEUE · IDLE"
-        color = c["text_dim"]
-        if view is not None:
-            active = int(getattr(view, "active_count", 0) or 0) + int(
-                getattr(view, "resolving_count", 0) or 0
-            )
-            waiting = int(getattr(view, "waiting_count", 0) or 0)
-            paused = int(getattr(view, "paused_count", 0) or 0)
-            completed = int(getattr(view, "completed_count", 0) or 0)
-            failed = int(getattr(view, "failed_count", 0) or 0)
-            total = int(getattr(view, "total_count", len(getattr(view, "items", []))) or 0)
-            speed = float(getattr(view, "overall_speed_mib_s", 0.0) or 0.0)
-            if active:
-                text = f"QUEUE · {active} ACTIVE · {format_speed(speed)}"
-                color = c["accent"]
-            elif waiting:
-                text = f"QUEUE · {waiting} WAITING"
-                color = c["cyan"]
-            elif paused:
-                text = f"QUEUE · {paused} PAUSED"
-                color = c["warning"]
-            elif failed and not completed:
-                text = f"QUEUE · {failed} FAILED"
-                color = c["error"]
-            elif total and completed == total:
-                text = "QUEUE · COMPLETE"
-                color = c["success"]
-        try:
-            label.configure(text=text, text_color=color if color != c["text_dim"] else c["text_muted"])
-            dot.configure(bg=c["topbar"])
-            dot.delete("all")
-            dot.create_oval(1, 1, 9, 9, fill=color, outline="")
-        except Exception:
-            pass
 
     # ----------------------------------------------------------- navigation
     def _show_tab(self, key: str, *, focus_entry: bool = True) -> None:
@@ -1568,6 +564,14 @@ class App(ctk.CTk):
                 pass
         try:
             self._set_action_buttons(copy_enabled, fdm_enabled, add_enabled)
+        except Exception:
+            pass
+        try:
+            self._set_folder_actions(
+                result.folder
+                if result is not None and result.kind is ContentKind.FOLDER
+                else None
+            )
         except Exception:
             pass
         if self._resolving:
@@ -1969,6 +973,36 @@ class App(ctk.CTk):
         self.url_box.insert("1.0", "No link resolved yet.")
         self.url_box.configure(state="disabled")
 
+        self.folder_section = ctk.CTkFrame(details, fg_color="transparent")
+        self.folder_section.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        self.folder_section.grid_columnconfigure(0, weight=1)
+        self.folder_heading = ctk.CTkLabel(
+            self.folder_section,
+            text="FILES IN THIS FOLDER",
+            font=label_font,
+            text_color=c["text_dim"],
+            anchor="w",
+        )
+        self.folder_heading.grid(row=0, column=0, sticky="w", pady=(0, 3))
+        self.folder_box = ctk.CTkTextbox(
+            self.folder_section,
+            height=96,
+            corner_radius=4,
+            border_width=1,
+            border_color=c["border"],
+            fg_color=c["terminal_bg"],
+            text_color=c["terminal_text"],
+            scrollbar_button_color=c["border_strong"],
+            scrollbar_button_hover_color=c["text_muted"],
+            font=ctk.CTkFont(family=FONT_MONO, size=10),
+            wrap="none",
+            activate_scrollbars=True,
+        )
+        self.folder_box.grid(row=1, column=0, sticky="ew")
+        self.folder_box.insert("1.0", "No folder listing yet.")
+        self.folder_box.configure(state="disabled")
+        self.folder_section.grid_remove()
+
         self.link_note = ctk.CTkLabel(
             details,
             text="",
@@ -1978,11 +1012,11 @@ class App(ctk.CTk):
             justify="left",
             wraplength=900,
         )
-        self.link_note.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        self.link_note.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(6, 0))
         self.link_note.grid_remove()
 
         actions = ctk.CTkFrame(details, fg_color="transparent")
-        actions.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+        actions.grid(row=7, column=0, columnspan=4, sticky="ew", pady=(10, 0))
 
         options_row = ctk.CTkFrame(actions, fg_color="transparent")
         options_row.pack(fill="x", pady=(0, 8))
@@ -2056,6 +1090,8 @@ class App(ctk.CTk):
 
         button_row = ctk.CTkFrame(actions, fg_color="transparent")
         button_row.pack(fill="x")
+        self.button_row = button_row
+        button_row.grid_columnconfigure(0, weight=1)
 
         self.add_to_queue_button = ctk.CTkButton(
             button_row,
@@ -2071,7 +1107,7 @@ class App(ctk.CTk):
             font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
             command=self._add_to_queue,
         )
-        self.add_to_queue_button.pack(side="right", padx=(8, 0))
+        self.add_to_queue_button.grid(row=0, column=1, sticky="e", padx=(8, 0))
 
         self.fdm_button = ctk.CTkButton(
             button_row,
@@ -2088,7 +1124,42 @@ class App(ctk.CTk):
             font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
             command=self._open_fdm,
         )
-        self.fdm_button.pack(side="right", padx=(8, 0))
+        self.fdm_button.grid(row=0, column=2, sticky="e", padx=(8, 0))
+
+        self.folder_queue_button = ctk.CTkButton(
+            button_row,
+            text="Add all to queue",
+            width=136,
+            height=36,
+            corner_radius=RADIUS_CONTROL,
+            border_width=0,
+            fg_color=c["accent"],
+            hover_color=c["accent_hover"],
+            text_color=c["on_accent"],
+            text_color_disabled=c["text_dim"],
+            font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
+            command=self._add_folder_to_queue,
+        )
+        self.folder_queue_button.grid(row=0, column=3, sticky="e", padx=(8, 0))
+        self.folder_queue_button.grid_remove()
+
+        self.folder_batch_button = ctk.CTkButton(
+            button_row,
+            text="Add all to batch",
+            width=136,
+            height=36,
+            corner_radius=RADIUS_CONTROL,
+            border_width=1,
+            border_color=c["rule"],
+            fg_color="transparent",
+            hover_color=c["panel_alt"],
+            text_color=c["text"],
+            text_color_disabled=c["text_dim"],
+            font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
+            command=self._add_folder_to_batch,
+        )
+        self.folder_batch_button.grid(row=0, column=4, sticky="e", padx=(8, 0))
+        self.folder_batch_button.grid_remove()
 
         self.copy_button = ctk.CTkButton(
             button_row,
@@ -2105,7 +1176,7 @@ class App(ctk.CTk):
             font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
             command=self._copy_url,
         )
-        self.copy_button.pack(side="right", padx=(8, 0))
+        self.copy_button.grid(row=0, column=5, sticky="e", padx=(8, 0))
 
         self.browser_button = ctk.CTkButton(
             button_row,
@@ -2122,7 +1193,7 @@ class App(ctk.CTk):
             font=ctk.CTkFont(family=FONT_UI, size=11, weight="bold"),
             command=self._open_in_browser,
         )
-        self.browser_button.pack(side="right", padx=(8, 0))
+        self.browser_button.grid(row=0, column=6, sticky="e", padx=(8, 0))
         self._draw_ext_tile(None)
 
     def _build_activity_card(self) -> None:
@@ -2196,10 +1267,15 @@ class App(ctk.CTk):
             ext = "—"
             ready = False
             if result is not None:
-                ready = result.kind is ContentKind.FILE and result.state is ResolveState.READY
+                ready = (
+                    result.kind in (ContentKind.FILE, ContentKind.FOLDER)
+                    and result.state is ResolveState.READY
+                )
                 if result.kind is ContentKind.FILE:
                     suffix = Path(result.filename or "").suffix.lstrip(".").upper()
                     ext = suffix[:4] if suffix else "FILE"
+                elif result.kind is ContentKind.FOLDER:
+                    ext = "DIR"
                 elif result.kind is ContentKind.WEBPAGE:
                     ext = "HTML"
                 else:
@@ -2222,7 +1298,12 @@ class App(ctk.CTk):
             )
             self._draw_ext_tile(None)
             return
-        if result.filename:
+        if result.kind is ContentKind.FOLDER:
+            folder_name = ""
+            if result.folder is not None:
+                folder_name = result.folder.name
+            name = result.filename or folder_name or "Folder listing"
+        elif result.filename:
             name = result.filename
         elif result.kind is ContentKind.WEBPAGE and result.state is ResolveState.NEEDS_ACTION:
             name = "Web page · browser step needed"
@@ -2279,6 +1360,8 @@ class App(ctk.CTk):
     def _kind_badge_for(self, result: ResolveResult) -> tuple[str, str, str]:
         if result.kind is ContentKind.FILE and result.state is ResolveState.READY:
             return "ACTUAL FILE", "success_bg", "success"
+        if result.kind is ContentKind.FOLDER and result.state is ResolveState.READY:
+            return "FOLDER LISTING", "success_bg", "success"
         if result.kind is ContentKind.WEBPAGE:
             if result.state is ResolveState.FAILED:
                 return "HTML WEB PAGE", "error_bg", "error"
@@ -2371,6 +1454,65 @@ class App(ctk.CTk):
                 text_color=c["text_dim"],
                 text_color_disabled=c["text_dim"],
             )
+
+    def _set_folder_actions(self, listing: FolderListing | None) -> None:
+        """Swap the file actions for folder actions on a folder listing result."""
+        c = self.palette
+        if listing is None:
+            self.folder_queue_button.grid_remove()
+            self.folder_batch_button.grid_remove()
+            if not self.add_to_queue_button.winfo_manager():
+                self.add_to_queue_button.grid()
+            if not self.fdm_button.winfo_manager():
+                self.fdm_button.grid()
+            return
+        batch_links = folder_batch_links(listing)
+        if self.add_to_queue_button.winfo_manager():
+            self.add_to_queue_button.grid_remove()
+        if self.fdm_button.winfo_manager():
+            self.fdm_button.grid_remove()
+        if not self.folder_queue_button.winfo_manager():
+            self.folder_queue_button.grid()
+        if not self.folder_batch_button.winfo_manager():
+            self.folder_batch_button.grid()
+        if listing.addable_count:
+            self.folder_queue_button.configure(
+                state="normal",
+                fg_color=c["accent"],
+                hover_color=c["accent_hover"],
+                text_color=c["on_accent"],
+                text_color_disabled=c["text_dim"],
+            )
+        else:
+            self.folder_queue_button.configure(
+                state="disabled",
+                fg_color=c["panel_alt"],
+                hover_color=c["panel_alt"],
+                text_color=c["text_dim"],
+                text_color_disabled=c["text_dim"],
+            )
+        self._style_secondary_button(self.folder_batch_button, bool(batch_links))
+
+    def _set_folder_box(self, result: ResolveResult | None) -> None:
+        """Show or hide the file list of a folder listing result."""
+        listing = (
+            result.folder
+            if result is not None and result.kind is ContentKind.FOLDER
+            else None
+        )
+        self.folder_box.configure(state="normal")
+        self.folder_box.delete("1.0", "end")
+        if listing is None:
+            self.folder_box.configure(state="disabled")
+            self.folder_section.grid_remove()
+            return
+        self.folder_heading.configure(
+            text=f"FILES IN THIS FOLDER ({listing.file_count})"
+        )
+        self.folder_box.insert("1.0", folder_listing_text(listing))
+        self.folder_box.configure(state="disabled")
+        self.folder_box.yview_moveto(0.0)
+        self.folder_section.grid()
 
     def _resolver_option_menu(
         self,
@@ -2491,19 +1633,88 @@ class App(ctk.CTk):
             return
         self._refresh_queue_destination_label()
 
-    def _add_to_queue(self) -> None:
-        if self._result is None or not self._add_enabled:
-            return
+    def _resolver_manager_choice(self) -> str:
+        """Return the manager id chosen in the result card's queue options."""
         labels = {
             AUTO_MANAGER_LABEL: "auto",
             **{manager_display_name(key): key for key in MANAGER_ORDER},
         }
-        manager_id = labels.get(self.queue_manager_var.get(), "auto")
+        return labels.get(self.queue_manager_var.get(), "auto")
+
+    def _add_to_queue(self) -> None:
+        if self._result is None or not self._add_enabled:
+            return
         self.queue_panel._on_add_resolved(
-            manager_id=manager_id,
+            manager_id=self._resolver_manager_choice(),
             priority=self.queue_priority_var.get(),
         )
         self._show_tab("queue", focus_entry=False)
+
+    def _add_folder_to_queue(self) -> None:
+        """Add every file of the current folder listing to the download queue."""
+        result = self._result
+        listing = (
+            result.folder
+            if result is not None and result.kind is ContentKind.FOLDER
+            else None
+        )
+        panel = getattr(self, "queue_panel", None)
+        if listing is None or panel is None:
+            return
+        report = add_folder_to_queue(
+            panel.engine,
+            listing,
+            manager_id=self._resolver_manager_choice(),
+            priority=self.queue_priority_var.get(),
+            provider_name=result.provider_name or "",
+        )
+        try:
+            panel._row_signature = None
+            panel.poll(force=True)
+            panel._update_routing_hint()
+            if report.added:
+                panel._set_add_status(report.message, "ok")
+        except Exception:
+            log.debug("Queue panel refresh after a folder add failed", exc_info=True)
+        if report.added:
+            self._set_banner(
+                "success", "Folder files added to the queue", report.message, None
+            )
+            self._show_tab("queue", focus_entry=False)
+        else:
+            self._set_banner("warning", "No files were added", report.message, None)
+        log.info("Folder listing added %d of %d file(s) to the queue.", report.added, report.total)
+
+    def _add_folder_to_batch(self) -> None:
+        """Load the current folder listing's share links into the Batch Link Inspector."""
+        result = self._result
+        listing = (
+            result.folder
+            if result is not None and result.kind is ContentKind.FOLDER
+            else None
+        )
+        batch_panel = getattr(self, "batch_inspector_panel", None)
+        if listing is None or batch_panel is None:
+            return
+        links = folder_batch_links(listing)
+        if not links:
+            self._set_banner(
+                "warning",
+                "No links for the batch inspector",
+                "The files in this folder use temporary direct links. Use Add all to queue instead.",
+                None,
+            )
+            return
+        if not batch_panel.load_links(links, source=f"the folder “{listing.name}”"):
+            self._set_banner(
+                "warning",
+                "Batch inspection is running",
+                "Wait for the current inspection to finish or select Stop, then select Add all to batch again.",
+                None,
+            )
+            return
+        self._show_tab("batch", focus_entry=False)
+        log.info("Folder listing loaded %d link(s) into the Batch Link Inspector.", len(links))
 
     def _add_batch_links(self, urls: list[str]) -> tuple[list[str], str]:
         """Add selected Batch Inspector links and return the URLs that were added."""
@@ -2573,7 +1784,9 @@ class App(ctk.CTk):
         self.link_note.grid_remove()
         self._set_kind_badge("NO RESULT", "panel_alt", "text_muted")
         self._update_preview(None)
+        self._set_folder_box(None)
         self._set_action_buttons(False, False, False)
+        self._set_folder_actions(None)
         if hasattr(self, "benchmark_panel"):
             self.benchmark_panel.on_resolved(None)
         if hasattr(self, "queue_panel"):
@@ -2582,7 +1795,9 @@ class App(ctk.CTk):
     def _set_result_fields(
         self, result: ResolveResult, extra_notes: tuple[str, ...] = ()
     ) -> None:
-        if result.filename:
+        if result.kind is ContentKind.FOLDER:
+            filename = result.filename or "Folder listing"
+        elif result.filename:
             filename = result.filename
         elif result.kind is ContentKind.WEBPAGE and result.state is ResolveState.NEEDS_ACTION:
             filename = "Not a file (web page)"
@@ -2597,9 +1812,13 @@ class App(ctk.CTk):
         self.host_value.configure(text=host_text)
         self.download_value.configure(text=result.download_status)
         self.status_value.configure(text=result.status_text or "No status")
-        self.ctype_value.configure(text=result.content_type or "Not provided")
+        self.ctype_value.configure(
+            text=result.content_type
+            or ("Folder listing" if result.kind is ContentKind.FOLDER else "Not provided")
+        )
         self._set_url_box(result.final_url or "No URL", muted=not bool(result.final_url))
         self._update_preview(result)
+        self._set_folder_box(result)
 
         note_parts: list[str] = []
         if result.state is ResolveState.READY and result.hint:
@@ -2642,6 +1861,7 @@ class App(ctk.CTk):
         for label in (
             getattr(self, "clipboard_notice_link", None),
             getattr(self, "clipboard_notice_hint", None),
+            getattr(self, "update_notice_text", None),
         ):
             if label is not None:
                 try:
@@ -2750,6 +1970,13 @@ class App(ctk.CTk):
                 break
             self._finish_resolve(result, error, warnings)
 
+        while True:
+            try:
+                update_result, update_manual, update_generation = self._update_queue.get_nowait()
+            except queue.Empty:
+                break
+            self._finish_update_check(update_result, update_manual, update_generation)
+
         if hasattr(self, "benchmark_panel"):
             try:
                 self.benchmark_panel.poll()
@@ -2824,18 +2051,31 @@ class App(ctk.CTk):
         self.destroy()
 
     # ------------------------------------------------------- clipboard monitor
-    def _build_clipboard_notice(self) -> None:
+    def _build_notice_bar(
+        self, row: int
+    ) -> tuple[ctk.CTkFrame, ctk.CTkFrame, ctk.CTkFrame, ctk.CTkFrame]:
+        """Create one slim notice bar in main_host and return its parts."""
         c = self.palette
         notice = ctk.CTkFrame(self.main_host, fg_color=c["panel_alt"], corner_radius=0)
-        self.clipboard_notice = notice
-        notice.grid(row=2, column=0, sticky="ew")
+        notice.grid(row=row, column=0, sticky="ew")
         notice.grid_columnconfigure(1, weight=1)
-        self.clipboard_notice_rule = ctk.CTkFrame(
-            notice, width=3, fg_color=c["accent"], corner_radius=0
-        )
-        self.clipboard_notice_rule.grid(row=0, column=0, sticky="ns")
+        rule = ctk.CTkFrame(notice, width=3, fg_color=c["accent"], corner_radius=0)
+        rule.grid(row=0, column=0, sticky="ns")
         text_box = ctk.CTkFrame(notice, fg_color="transparent")
         text_box.grid(row=0, column=1, sticky="ew", padx=(14, 8), pady=(8, 7))
+        actions = ctk.CTkFrame(notice, fg_color="transparent")
+        actions.grid(row=0, column=2, sticky="e", padx=(8, 20), pady=(8, 7))
+        ctk.CTkFrame(notice, height=1, fg_color=c["rule"], corner_radius=0).grid(
+            row=1, column=0, columnspan=3, sticky="ew"
+        )
+        notice.grid_remove()
+        return notice, rule, text_box, actions
+
+    def _build_clipboard_notice(self) -> None:
+        c = self.palette
+        notice, rule, text_box, actions = self._build_notice_bar(2)
+        self.clipboard_notice = notice
+        self.clipboard_notice_rule = rule
         self.clipboard_notice_title = ctk.CTkLabel(
             text_box,
             text="",
@@ -2865,8 +2105,6 @@ class App(ctk.CTk):
             wraplength=760,
         )
         self.clipboard_notice_hint.pack(fill="x", pady=(1, 0))
-        actions = ctk.CTkFrame(notice, fg_color="transparent")
-        actions.grid(row=0, column=2, sticky="e", padx=(8, 20), pady=(8, 7))
         self.clipboard_resolve_button = primary_button(
             actions, c, "Resolve link", self._resolve_clipboard_link, width=112, height=30
         )
@@ -2875,10 +2113,39 @@ class App(ctk.CTk):
             actions, c, "Ignore", self._ignore_clipboard_link, width=74, height=30
         )
         self.clipboard_ignore_button.pack(side="left", padx=(8, 0))
-        ctk.CTkFrame(notice, height=1, fg_color=c["rule"], corner_radius=0).grid(
-            row=1, column=0, columnspan=3, sticky="ew"
+
+    def _build_update_notice(self) -> None:
+        c = self.palette
+        notice, rule, text_box, actions = self._build_notice_bar(3)
+        self.update_notice = notice
+        self.update_notice_rule = rule
+        self.update_notice_title = ctk.CTkLabel(
+            text_box,
+            text="",
+            font=ctk.CTkFont(family=FONT_DISPLAY, size=13, weight="bold"),
+            text_color=c["accent_text"],
+            anchor="w",
+            justify="left",
         )
-        notice.grid_remove()
+        self.update_notice_title.pack(fill="x")
+        self.update_notice_text = ctk.CTkLabel(
+            text_box,
+            text="",
+            font=ctk.CTkFont(family=FONT_UI, size=10),
+            text_color=c["text_muted"],
+            anchor="w",
+            justify="left",
+            wraplength=760,
+        )
+        self.update_notice_text.pack(fill="x", pady=(2, 0))
+        self.update_open_button = primary_button(
+            actions, c, "Open release page", self._open_update_release, width=142, height=30
+        )
+        self.update_open_button.pack(side="left")
+        self.update_dismiss_button = secondary_button(
+            actions, c, "Dismiss", self._dismiss_update_notice_clicked, width=78, height=30
+        )
+        self.update_dismiss_button.pack(side="left", padx=(8, 0))
 
     def _read_clipboard_text(self) -> str | None:
         """Return clipboard text, or None when the clipboard holds no text."""
@@ -2930,6 +2197,8 @@ class App(ctk.CTk):
                 self._accent,
                 clipboard_monitor=self._clipboard_enabled,
                 look=self._look,
+                load_extensions=self._extensions_enabled,
+                check_updates=self._updates_enabled,
             )
         except Exception:
             log.debug("Clipboard monitoring preference could not be saved.", exc_info=True)
@@ -2940,6 +2209,217 @@ class App(ctk.CTk):
                 update()
             except Exception:
                 pass
+
+    def set_extensions_enabled(self, enabled: bool) -> None:
+        """Turn optional provider extension loading on or off and save the choice."""
+        self._extensions_enabled = bool(enabled)
+        self.extension_report = load_extensions(enabled=self._extensions_enabled)
+        if self._extensions_enabled:
+            log.info(
+                "Provider extension loading turned on: %d provider(s) from %d file(s), %d problem(s).",
+                len(self.extension_report.provider_ids),
+                len(self.extension_report.loaded),
+                len(self.extension_report.problems),
+            )
+        else:
+            log.info("Provider extension loading turned off.")
+        try:
+            save_prefs(
+                self._theme,
+                self._accent,
+                clipboard_monitor=self._clipboard_enabled,
+                look=self._look,
+                load_extensions=self._extensions_enabled,
+                check_updates=self._updates_enabled,
+            )
+        except Exception:
+            log.debug("Provider extension preference could not be saved.", exc_info=True)
+        self._refresh_extension_views()
+
+    def reload_extensions(self) -> None:
+        """Load the extensions folder again without a restart."""
+        if not self._extensions_enabled:
+            return
+        self.extension_report = load_extensions(enabled=True)
+        log.info(
+            "Provider extensions reloaded: %d provider(s) from %d file(s), %d problem(s).",
+            len(self.extension_report.provider_ids),
+            len(self.extension_report.loaded),
+            len(self.extension_report.problems),
+        )
+        self._refresh_extension_views()
+
+    def _refresh_extension_views(self) -> None:
+        panel = getattr(self, "settings_panel", None)
+        update = getattr(panel, "_update_extension_status", None)
+        if callable(update):
+            try:
+                update()
+            except Exception:
+                pass
+        overview = getattr(self, "overview_panel", None)
+        refresh = getattr(overview, "_refresh_directories", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:
+                log.debug("Overview host coverage could not be refreshed.", exc_info=True)
+
+    # ------------------------------------------------------------ update check
+    def set_update_check_enabled(self, enabled: bool) -> None:
+        """Turn the automatic GitHub release check on or off and save the choice."""
+        target = bool(enabled)
+        changed = target != self._updates_enabled
+        self._updates_enabled = target
+        if target:
+            if changed:
+                log.info("Automatic update check turned on.")
+                self._update_ignored_tag = ""
+                self.start_update_check()
+        else:
+            if changed:
+                log.info("Automatic update check turned off.")
+            # A check that is still running belongs to an older generation: drop
+            # its result, so a late reply cannot show the notice while off.
+            self._update_generation += 1
+            self._update_checking = False
+            self.update_check = None
+            self._update_ignored_tag = ""
+            self._dismiss_update_notice()
+        try:
+            save_prefs(
+                self._theme,
+                self._accent,
+                clipboard_monitor=self._clipboard_enabled,
+                look=self._look,
+                load_extensions=self._extensions_enabled,
+                check_updates=self._updates_enabled,
+            )
+        except Exception:
+            log.debug("Update check preference could not be saved.", exc_info=True)
+        self._refresh_update_status()
+
+    def check_for_updates_now(self) -> None:
+        """Run one update check now, even when automatic checks are off."""
+        if self._closing or self._update_checking:
+            return
+        self._update_ignored_tag = ""
+        self.start_update_check(manual=True)
+
+    def start_update_check(self, *, manual: bool = False) -> None:
+        """Ask GitHub for the public release list in a worker thread."""
+        if self._closing or self._update_checking:
+            return
+        if not manual and not self._updates_enabled:
+            return
+        self._update_checking = True
+        generation = self._update_generation
+        log.info("Checking GitHub for a newer release.")
+        worker = threading.Thread(
+            target=self._update_check_worker,
+            args=(manual, generation),
+            name="update-check",
+            daemon=True,
+        )
+        worker.start()
+        self._refresh_update_status()
+
+    def _update_check_worker(self, manual: bool, generation: int) -> None:
+        try:
+            result = check_for_update()
+        except Exception:
+            log.exception("Update check failed unexpectedly.")
+            result = UpdateCheck(
+                ok=False, current=__version__, error="Could not check for updates. Try again later."
+            )
+        self._update_queue.put((result, manual, generation))
+
+    def _finish_update_check(self, result: UpdateCheck, manual: bool, generation: int) -> None:
+        if generation != self._update_generation:
+            log.info("Update check result discarded because the check was cancelled.")
+            return
+        self._update_checking = False
+        if self._closing:
+            return
+        if result.ok:
+            if result.update is not None:
+                log.info(
+                    "Newer release found: %s (this app is %s).", result.update.tag, result.current
+                )
+            elif result.latest is not None:
+                log.info(
+                    "Update check finished: no newer release than %s (highest published: %s).",
+                    result.current,
+                    result.latest.tag,
+                )
+            else:
+                log.info("Update check finished: no published release was found.")
+        else:
+            log.warning("Update check failed: %s", result.error)
+        if not self._updates_enabled and not manual:
+            self._refresh_update_status()
+            return
+        self.update_check = result
+        if result.ok and result.update is not None and result.update.tag != self._update_ignored_tag:
+            self._show_update_notice(result.update)
+        self._refresh_update_status()
+
+    def _refresh_update_status(self) -> None:
+        panel = getattr(self, "settings_panel", None)
+        update = getattr(panel, "_update_update_status", None)
+        if callable(update):
+            try:
+                update()
+            except Exception:
+                pass
+
+    def _show_update_notice(self, entry: ReleaseEntry) -> None:
+        notice = getattr(self, "update_notice", None)
+        if notice is None:
+            return
+        try:
+            self.update_notice_title.configure(text=f"Update available: {entry.tag}")
+            self.update_notice_text.configure(
+                text=(
+                    f"This app is version {__version__}. Open the release page to see what changed "
+                    "and download the newer release. Nothing is downloaded or installed automatically."
+                )
+            )
+            notice.grid()
+        except Exception:
+            log.debug("Update notice could not be shown", exc_info=True)
+
+    def _dismiss_update_notice(self) -> None:
+        notice = getattr(self, "update_notice", None)
+        if notice is not None:
+            try:
+                notice.grid_remove()
+            except Exception:
+                pass
+
+    def _dismiss_update_notice_clicked(self) -> None:
+        check = self.update_check
+        if check is not None and check.update is not None:
+            self._update_ignored_tag = check.update.tag
+        self._dismiss_update_notice()
+        self._refresh_update_status()
+
+    def _open_update_release(self) -> None:
+        check = self.update_check
+        entry = check.update if check is not None else None
+        if entry is None:
+            return
+        try:
+            open_in_browser(entry.html_url)
+        except BrowserOpenError as exc:
+            log.warning("Could not open the release page in the browser: %s", exc.message)
+            messagebox.showwarning(
+                "Could not open the release page",
+                f"{exc.message}\n\nCopy this address into your browser instead:\n{entry.html_url}",
+                parent=self,
+            )
+            return
+        log.info("Opened release page in the default browser: %s", entry.html_url)
 
     def _poll_clipboard(self) -> None:
         job = self._clipboard_poll_job
@@ -3285,16 +2765,23 @@ class App(ctk.CTk):
         if result.state is not ResolveState.READY and warnings:
             hint = ((hint + " ") if hint else "") + "Browser session not used: " + warnings[0]
 
-        if result.state is ResolveState.READY:
+        is_folder = result.kind is ContentKind.FOLDER
+        if result.state is ResolveState.READY and is_folder:
+            self._set_banner("success", "Folder listing ready", result.message, None)
+        elif result.state is ResolveState.READY:
             self._set_banner("success", "Download link ready", result.message, None)
         elif result.state is ResolveState.NEEDS_ACTION:
             self._set_banner("warning", "Action needed", result.message, hint)
         else:
             self._set_banner("error", "Link unavailable", result.message, hint)
         can_queue = bool(
-            result.state is ResolveState.READY and result.final_url and result.can_copy
+            not is_folder
+            and result.state is ResolveState.READY
+            and result.final_url
+            and result.can_copy
         )
         self._set_action_buttons(result.can_copy, result.can_open_fdm, can_queue)
+        self._set_folder_actions(result.folder if is_folder else None)
         self.benchmark_panel.on_resolved(result)
         if hasattr(self, "queue_panel"):
             self.queue_panel.on_resolved(result)
