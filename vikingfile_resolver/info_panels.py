@@ -10,11 +10,13 @@ from typing import Any, Callable, Mapping
 
 import customtkinter as ctk
 import tkinter as tk
+from tkinter import messagebox
 
 from . import __app_name__, __version__
 from .benchmark import benchmark_data_dir, format_size_bytes
 from .catalog import manager_directory, provider_directory
 from .download_managers import get_manager, manager_display_name
+from .provider_loader import ensure_extensions_dir, extensions_dir
 from .queue_models import format_size, format_time
 from .queue_store import queue_data_dir
 from .theme import (
@@ -487,7 +489,8 @@ class HostsPanel(_BasePage):
             self._wrap_labels.append((body, lambda w: max(140, (w - 280) // 3)))
         self._footer(
             "Supported hosts are registered providers. The host is detected automatically from the pasted link "
-            "before resolution starts. One file is resolved at a time; folders open in the browser."
+            "before resolution starts. File links resolve one at a time; folder links for Pixeldrain lists, "
+            "Google Drive, Dropbox and OneDrive show a file list that can be added to the queue or the Batch Link Inspector."
         )
 
     def _make_card(self, index: int, row_data: Mapping[str, object]) -> None:
@@ -948,7 +951,7 @@ class SettingsPanel(_BasePage):
         note = ctk.CTkLabel(
             inner,
             text=(
-                f"{lead} Design, theme, accent and clipboard monitoring choices are saved to preferences.json "
+                f"{lead} Design, theme, accent, clipboard monitoring, extension loading and update check choices are saved to preferences.json "
                 "in the local UI data folder. Existing queue and benchmark settings are kept."
             ),
             font=font(10),
@@ -1009,7 +1012,122 @@ class SettingsPanel(_BasePage):
         _header, sub = section_header(
             inner,
             c,
-            "03 / LOCAL DATA",
+            "03 / PROVIDER EXTENSIONS",
+            "Optional and off by default. When on, the app loads every .py file in the extensions folder at "
+            "startup and adds the hosts it provides. Extension files are Python code that runs with the same "
+            "access as this app, so load only files you trust. The provider contract, credential rules and "
+            "host allowlists still apply.",
+            wrap=self._width - 100,
+        )
+        self._track(sub)
+        self.extensions_var = tk.BooleanVar(value=bool(getattr(app, "_extensions_enabled", False)))
+        self.extensions_checkbox = ctk.CTkCheckBox(
+            inner,
+            text="Load provider extensions from the extensions folder",
+            variable=self.extensions_var,
+            onvalue=True,
+            offvalue=False,
+            command=self._on_extensions_toggle,
+            checkbox_width=18,
+            checkbox_height=18,
+            corner_radius=3,
+            border_width=2,
+            border_color=c["border_strong"],
+            fg_color=c["accent"],
+            hover_color=c["accent_hover"],
+            checkmark_color=c["on_accent"],
+            text_color=c["text"],
+            font=font(12, weight="bold"),
+        )
+        self.extensions_checkbox.pack(anchor="w", pady=(2, 0))
+        extensions_path_label = ctk.CTkLabel(
+            inner,
+            text=f"Extensions folder: {extensions_dir()}",
+            font=mono_font(8),
+            text_color=c["text_dim"],
+            anchor="w",
+            justify="left",
+            wraplength=self._width - 100,
+        )
+        extensions_path_label.pack(fill="x", pady=(8, 0))
+        self._wrap_labels.append((extensions_path_label, 100))
+        extensions_actions = ctk.CTkFrame(inner, fg_color="transparent")
+        extensions_actions.pack(fill="x", pady=(8, 0))
+        secondary_button(
+            extensions_actions, c, "Open extensions folder", self._open_extensions_folder, width=176, height=29
+        ).pack(side="left")
+        secondary_button(
+            extensions_actions, c, "Reload extensions", self._on_extensions_reload, width=150, height=29
+        ).pack(side="left", padx=(8, 0))
+        self.extensions_status = ctk.CTkLabel(
+            inner,
+            text="",
+            font=mono_font(9),
+            text_color=c["text_muted"],
+            anchor="w",
+            justify="left",
+            wraplength=self._width - 100,
+        )
+        self.extensions_status.pack(fill="x", pady=(8, 0))
+        self._wrap_labels.append((self.extensions_status, 100))
+        self._update_extension_status()
+
+        _card, inner = self._panel()
+        _header, sub = section_header(
+            inner,
+            c,
+            "04 / SOFTWARE UPDATES",
+            "Optional and off by default. When on, the app asks GitHub for this project's public release list at "
+            "startup and shows a notice when a newer release exists. The request goes to api.github.com and sends "
+            "only the app name and version in the User-Agent header plus standard HTTP headers. It sends no links, "
+            "settings, tokens or identifiers. GitHub can see your IP address, as with any web request. Nothing is "
+            "downloaded or installed automatically.",
+            wrap=self._width - 100,
+        )
+        self._track(sub)
+        self.updates_var = tk.BooleanVar(value=bool(getattr(app, "_updates_enabled", False)))
+        self.updates_checkbox = ctk.CTkCheckBox(
+            inner,
+            text="Check for a newer release when the app starts",
+            variable=self.updates_var,
+            onvalue=True,
+            offvalue=False,
+            command=self._on_updates_toggle,
+            checkbox_width=18,
+            checkbox_height=18,
+            corner_radius=3,
+            border_width=2,
+            border_color=c["border_strong"],
+            fg_color=c["accent"],
+            hover_color=c["accent_hover"],
+            checkmark_color=c["on_accent"],
+            text_color=c["text"],
+            font=font(12, weight="bold"),
+        )
+        self.updates_checkbox.pack(anchor="w", pady=(2, 0))
+        updates_actions = ctk.CTkFrame(inner, fg_color="transparent")
+        updates_actions.pack(fill="x", pady=(8, 0))
+        secondary_button(
+            updates_actions, c, "Check now", self._on_updates_check_now, width=120, height=29
+        ).pack(side="left")
+        self.updates_status = ctk.CTkLabel(
+            inner,
+            text="",
+            font=mono_font(9),
+            text_color=c["text_muted"],
+            anchor="w",
+            justify="left",
+            wraplength=self._width - 100,
+        )
+        self.updates_status.pack(fill="x", pady=(8, 0))
+        self._wrap_labels.append((self.updates_status, 100))
+        self._update_update_status()
+
+        _card, inner = self._panel()
+        _header, sub = section_header(
+            inner,
+            c,
+            "05 / LOCAL DATA",
             "Application data stays on this computer. Open a folder to inspect or back up its files.",
             wrap=self._width - 100,
         )
@@ -1026,7 +1144,7 @@ class SettingsPanel(_BasePage):
             ("Logs", "Resolver and app activity logs. URLs are redacted.", Path(log_dir)),
             ("Queue data", "Queue state, settings, history and notifications.", queue_data_dir()),
             ("Benchmark data", "Benchmark settings, history and optional kept test files.", benchmark_data_dir()),
-            ("UI preferences", "Design look, theme, accent and clipboard monitoring choice for this app.", ui_data_dir()),
+            ("UI preferences", "Design look, theme, accent, clipboard monitoring, extension loading and update check choices for this app.", ui_data_dir()),
         )
         for index, (title, note_text, path) in enumerate(folders):
             if index:
@@ -1065,7 +1183,7 @@ class SettingsPanel(_BasePage):
         _header, sub = section_header(
             inner,
             c,
-            "04 / PRIVACY & SAFETY",
+            "06 / PRIVACY & SAFETY",
             "Fixed rules that the resolver, queue and benchmark keep on every run.",
             wrap=self._width - 100,
         )
@@ -1076,6 +1194,8 @@ class SettingsPanel(_BasePage):
             "Tokens, cookies and signed URL queries are redacted from logs and never passed to download managers.",
             "Benchmarks use a generated test file on 127.0.0.1 and do not contact remote hosts.",
             "No captcha, paywall, login or access control is bypassed. Verification pages open in your browser.",
+            "Provider extensions are off by default. When on, extension files are Python code that runs with the app's access and still passes the provider contract, credential and host checks.",
+            "Update checks are off by default. When on, the app contacts only GitHub's public release list for this project and sends no links, settings, tokens or identifiers.",
         )
         for number, rule in enumerate(rules):
             row = ctk.CTkFrame(inner, fg_color="transparent")
@@ -1369,6 +1489,188 @@ class SettingsPanel(_BasePage):
         else:
             text = "Clipboard monitoring is off. The clipboard is not read."
             color = self.c["text_muted"]
+        try:
+            label.configure(text=text, text_color=color)
+        except Exception:
+            pass
+
+    def _on_extensions_toggle(self) -> None:
+        enabled = bool(self.extensions_var.get())
+        if enabled and not bool(getattr(self.app, "_extensions_enabled", False)):
+            folder = extensions_dir()
+            confirmed = messagebox.askokcancel(
+                "Load provider extensions?",
+                "Provider extension files are Python code that runs inside this app with the same access as "
+                "the app itself. Load only extension files you trust.\n\n"
+                f"Folder: {folder}\n\n"
+                "Turn on provider extension loading?",
+                parent=self.winfo_toplevel(),
+            )
+            if not confirmed:
+                self.extensions_var.set(False)
+                self._update_extension_status()
+                return
+        try:
+            self.app.set_extensions_enabled(enabled)
+        except Exception:
+            log.exception("Provider extension setting could not be changed")
+            self.extensions_var.set(bool(getattr(self.app, "_extensions_enabled", False)))
+        self._update_extension_status()
+
+    def _on_extensions_reload(self) -> None:
+        if not bool(getattr(self.app, "_extensions_enabled", False)):
+            try:
+                self.extensions_status.configure(
+                    text="Provider extensions are off. Turn them on to load the extensions folder.",
+                    text_color=self.c["text_muted"],
+                )
+            except Exception:
+                pass
+            return
+        try:
+            self.app.reload_extensions()
+        except Exception:
+            log.exception("Provider extensions could not be reloaded")
+        self._update_extension_status()
+
+    def _open_extensions_folder(self) -> None:
+        folder = extensions_dir()
+        try:
+            folder = ensure_extensions_dir(folder)
+            if hasattr(os, "startfile"):
+                os.startfile(str(folder))  # type: ignore[attr-defined]
+            else:
+                raise OSError("Opening folders is only supported on Windows.")
+        except OSError as exc:
+            log.warning("Could not open the extensions folder: %s", type(exc).__name__)
+            try:
+                self.extensions_status.configure(
+                    text=f"Could not open or create the extensions folder: {folder}",
+                    text_color=self.c["error"],
+                )
+            except Exception:
+                pass
+
+    def _update_extension_status(self) -> None:
+        enabled = bool(getattr(self.app, "_extensions_enabled", False))
+        variable = getattr(self, "extensions_var", None)
+        if variable is not None:
+            try:
+                if bool(variable.get()) != enabled:
+                    variable.set(enabled)
+            except Exception:
+                pass
+        label = getattr(self, "extensions_status", None)
+        if label is None:
+            return
+        report = getattr(self.app, "extension_report", None)
+        color = self.c["text_muted"]
+        if not enabled:
+            text = "Provider extensions are off. Files in the extensions folder are not read or loaded."
+        else:
+            loaded = list(getattr(report, "loaded", ()) or ())
+            problems = list(getattr(report, "problems", ()) or ())
+            files = int(getattr(report, "files", 0) or 0)
+            directory = str(getattr(report, "directory", "") or "")
+            prefix = "Provider extensions are on. "
+            loaded_text = (
+                f"Loaded {sum(len(item.providers) for item in loaded)} provider(s) from {len(loaded)} file(s): "
+                + "; ".join(f"{item.file} ({', '.join(item.providers)})" for item in loaded)
+                if loaded
+                else ""
+            )
+            problems_text = (
+                f"{len(problems)} file(s) not loaded: "
+                + "; ".join(f"{item.file}: {item.message}" for item in problems)
+                if problems
+                else ""
+            )
+            if not files:
+                if directory and not Path(directory).is_dir():
+                    text = prefix + f"The extensions folder does not exist yet: {directory}"
+                else:
+                    text = prefix + "The extensions folder has no .py files."
+            elif not problems_text:
+                text = prefix + loaded_text + "."
+            else:
+                # Shorten only the loaded-file names when the text is long, so
+                # the problems always stay visible.
+                budget = max(120, 600 - len(prefix) - len(problems_text) - 20)
+                if loaded_text and len(loaded_text) > budget:
+                    loaded_text = loaded_text[: max(40, budget - 3)].rstrip() + "..."
+                text = prefix + (loaded_text + ". " if loaded_text else "") + problems_text
+                color = self.c["warning"]
+        if len(text) > 600:
+            text = text[:597].rstrip() + "..."
+        try:
+            label.configure(text=text, text_color=color)
+        except Exception:
+            pass
+
+    def _on_updates_toggle(self) -> None:
+        enabled = bool(self.updates_var.get())
+        try:
+            self.app.set_update_check_enabled(enabled)
+        except Exception:
+            log.exception("Update check setting could not be changed")
+            self.updates_var.set(bool(getattr(self.app, "_updates_enabled", False)))
+        self._update_update_status()
+
+    def _on_updates_check_now(self) -> None:
+        try:
+            self.app.check_for_updates_now()
+        except Exception:
+            log.exception("Update check could not be started")
+        self._update_update_status()
+
+    def _update_update_status(self) -> None:
+        enabled = bool(getattr(self.app, "_updates_enabled", False))
+        checking = bool(getattr(self.app, "_update_checking", False))
+        variable = getattr(self, "updates_var", None)
+        if variable is not None:
+            try:
+                if bool(variable.get()) != enabled:
+                    variable.set(enabled)
+            except Exception:
+                pass
+        label = getattr(self, "updates_status", None)
+        if label is None:
+            return
+        check = getattr(self.app, "update_check", None)
+        color = self.c["text_muted"]
+        if checking:
+            text = "Checking GitHub for a newer release..."
+            color = self.c["accent_text"]
+        elif check is None:
+            if enabled:
+                text = "Update checks are on. The app checks GitHub when it starts and when you select Check now."
+            else:
+                text = "Update checks are off. The app does not contact GitHub for releases."
+        elif not check.ok:
+            text = f"Could not check for updates. {check.error}"
+            color = self.c["warning"]
+        elif check.update is not None:
+            if check.update.tag == getattr(self.app, "_update_ignored_tag", ""):
+                text = (
+                    f"A newer release is available: {check.update.tag}. This app is version {check.current}. "
+                    "The notice is dismissed. Select Check now to show it again."
+                )
+            else:
+                text = (
+                    f"A newer release is available: {check.update.tag}. This app is version {check.current}. "
+                    "Use Open release page on the notice under the top bar."
+                )
+            color = self.c["accent_text"]
+        elif check.latest is not None:
+            text = (
+                f"No newer release was found. This app is version {check.current}; "
+                f"the highest published release is {check.latest.tag}."
+            )
+        else:
+            text = (
+                f"No newer release was found. This app is version {check.current}; "
+                "no release is published yet."
+            )
         try:
             label.configure(text=text, text_color=color)
         except Exception:

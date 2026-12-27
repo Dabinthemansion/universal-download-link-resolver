@@ -269,6 +269,51 @@ def _run_self_test(output_path: str) -> int:
                 return False
         return True
 
+    def updates_check() -> bool:
+        from vikingfile_resolver import updates
+
+        expected_url = (
+            "https://api.github.com/repos/Dabinthemansion/"
+            "universal-download-link-resolver/releases?per_page=20"
+        )
+        if updates.RELEASES_API_URL != expected_url:
+            return False
+        older = updates.parse_version("v2.2.0-pre.3")
+        base = updates.parse_version("2.2.0")
+        newer = updates.parse_version("v2.3.0-pre.1")
+        if older is None or base is None or newer is None:
+            return False
+        if not (older < base < newer):
+            return False
+        if updates.parse_version("v2.2.0-rc.1+build.5") is None:
+            return False
+        if updates.parse_version("not-a-version") is not None:
+            return False
+        # The release picker and URL check run on a sample reply, with no network call.
+        result = updates.evaluate_payload(
+            [
+                {
+                    "tag_name": "v2.3.0-pre.1",
+                    "name": "Universal Download Link Resolver v2.3.0-pre.1",
+                    "html_url": "",
+                    "prerelease": True,
+                },
+                {"tag_name": "v2.2.0-pre.3", "name": "", "prerelease": True},
+                {"tag_name": "not-a-version"},
+                {"tag_name": "v9.9.9", "draft": True, "html_url": "https://evil.test/x"},
+            ],
+            base,
+        )
+        if not result.ok or result.update is None or result.update.tag != "v2.3.0-pre.1":
+            return False
+        if (result.latest is None or result.latest.version != newer):
+            return False
+        expected_page = (
+            "https://github.com/Dabinthemansion/universal-download-link-resolver/"
+            "releases/tag/v2.3.0-pre.1"
+        )
+        return result.update.html_url == expected_page
+
     record("cryptography_aesgcm", cryptography_check)
     record("sqlite3", sqlite_check)
     record("customtkinter", ui_library_check)
@@ -277,6 +322,7 @@ def _run_self_test(output_path: str) -> int:
     record("browser_launch", browser_launch_check)
     record("benchmark", benchmark_check)
     record("queue", queue_check)
+    record("updates", updates_check)
     report["checks"] = checks
     ok = all(bool(item.get("ok")) for item in checks.values())
     report["ok"] = ok
