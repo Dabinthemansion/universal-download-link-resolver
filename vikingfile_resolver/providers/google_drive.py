@@ -5,9 +5,25 @@ from __future__ import annotations
 import re
 import urllib.parse
 
-from ..models import ContentKind, ResolveResult, ResolveState, ResolverError
+from ..folders import (
+    FolderApi,
+    FolderWalk,
+    clean_relative_path,
+    folder_api_failure,
+    folder_json,
+    walk_folder_pages,
+)
+from ..models import (
+    ContentKind,
+    FolderEntry,
+    FolderListing,
+    ResolveResult,
+    ResolveState,
+    ResolverError,
+)
 from ..url_safety import host_in_domains
 from .base import (
+    ApiResponse,
     CredentialSpec,
     HostMatcher,
     LinkInfo,
@@ -24,6 +40,15 @@ from .base import (
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _FOLDER_MIME = "application/vnd.google-apps.folder"
 _EDITOR_MIME_PREFIX = "application/vnd.google-apps."
+_FOLDER_API = FolderApi(
+    service="Google Drive",
+    api_name="Google Drive API",
+    noun="folder",
+    not_found_hint=(
+        "Check that the link is correct and the folder is shared, or ask "
+        "the owner for access."
+    ),
+)
 
 
 def _parse_drive_url(url: str) -> tuple[str, str | None, str | None]:
@@ -150,16 +175,227 @@ class GoogleDriveProvider(Provider):
             notes=notes,
         )
 
+    def _folder_get(
+        self,
+        ctx: ProviderContext,
+        path: str,
+        params: dict[str, str],
+        *,
+        token: str | None,
+        api_key: str | None,
+    ) -> ApiResponse:
+        """Call one Drive API endpoint for a folder listing with the same auth rules as files."""
+        query = dict(params)
+        headers = {"Accept": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        else:
+            query["key"] = api_key or ""
+        url = f"{self.api_base}{path}?{urllib.parse.urlencode(query)}"
+        return ctx.api_request("GET", url, headers=headers)
+
+    def _folder_auth(self, ctx: ProviderContext, status: int) -> ResolveResult | None:
+        """Turn a refused Drive folder credential into an action result."""
+        if status == 401:
+            return self._needs_action(
+                ctx,
+                "Google Drive did not accept the access credential (HTTP 401).",
+                (
+                    f"Set a current {self.access_token_env} or {self.api_key_env}, then "
+                    "restart the app and try again. You can also select Open in browser."
+                ),
+            )
+        if status == 403:
+            return self._needs_action(
+                ctx,
+                "Google Drive refused access to this folder (HTTP 403).",
+                (
+                    "Check that the folder is shared with you and that your Google API "
+                    "credential is valid. You can also select Open in browser."
+                ),
+            )
+        return None
+
+    def _resolve_folder(self, ctx: ProviderContext, folder_id: str) -> ResolveResult:
+        """List the files of a Drive folder with the Drive API v3 files.list call."""
+        token = ctx.credential(self.access_token_env)
+        api_key = ctx.credential(self.api_key_env)
+        if not (token or api_key):
+            return self._needs_action(
+                ctx,
+                "Google Drive needs a Google API key or OAuth access token to list this folder.",
+                (
+                    f"Set {self.api_key_env} for public folders or "
+                    f"{self.access_token_env} for private folders, then restart the app "
+                    "and try again. You can also select Open in browser."
+                ),
+                notes=(
+                    "Google Drive has no documented sign-in-free metadata API. Browser cookies are not used for Google Drive.",
+                ),
+            )
+
+        api = _FOLDER_API
+
+        def auth(status: int) -> ResolveResult | None:
+            return self._folder_auth(ctx, status)
+
+        quoted_folder = urllib.parse.quote(folder_id, safe="")
+        response = self._folder_get(
+            ctx,
+            f"/drive/v3/files/{quoted_folder}",
+            {"fields": "id,name,mimeType", "supportsAllDrives": "true"},
+            token=token,
+            api_key=api_key,
+        )
+        payload = folder_json(response)
+        failure = folder_api_failure(response, payload, api, auth=auth)
+        if failure is not None:
+            return failure
+        assert isinstance(payload, dict)
+        if payload.get("mimeType") != _FOLDER_MIME:
+            return self._needs_action(
+                ctx,
+                "This Google Drive link is not a folder.",
+                (
+                    "Paste a Google Drive folder link such as "
+                    "https://drive.google.com/drive/folders/FOLDER_ID, or select Open in browser."
+                ),
+            )
+        folder_name = clean_filename(payload.get("name")) or "Google Drive folder"
+
+        def fetch_page(node: object, cursor: str | None) -> ApiResponse:
+            params = {
+                "q": f"'{node}' in parents and trashed = false",
+                "fields": "nextPageToken,files(id,name,mimeType,size)",
+                "pageSize": "1000",
+                "supportsAllDrives": "true",
+                "includeItemsFromAllDrives": "true",
+            }
+            if cursor:
+                params["pageToken"] = cursor
+            return self._folder_get(
+                ctx, "/drive/v3/files", params, token=token, api_key=api_key
+            )
+
+        def next_cursor(page: dict) -> str | None:
+            next_token = page.get("nextPageToken")
+            return next_token if isinstance(next_token, str) and next_token else None
+
+        def read_item(item: object, node: object, walk: FolderWalk) -> bool:
+            if not isinstance(item, dict):
+                walk.skip()
+                return False
+            item_id = item.get("id")
+            if not isinstance(item_id, str) or not _ID_RE.fullmatch(item_id):
+                walk.skip()
+                return False
+            mime = item.get("mimeType") if isinstance(item.get("mimeType"), str) else None
+            if mime == _FOLDER_MIME:
+                child_name = clean_filename(item.get("name")) or ""
+                walk.add_folder(
+                    item_id, clean_relative_path(f"{walk.path}/{child_name}")
+                )
+                return False
+            if mime and mime.startswith(_EDITOR_MIME_PREFIX):
+                walk.skip()
+                return False
+            name = clean_filename(item.get("name")) or item_id
+            entry = FolderEntry(
+                name=name,
+                url=(
+                    "https://drive.google.com/file/d/"
+                    f"{urllib.parse.quote(item_id, safe='')}/view"
+                ),
+                size_bytes=parse_size(item.get("size")),
+                content_type=mime,
+                path=walk.path,
+            )
+            if not walk.add_file(entry):
+                return True
+            return False
+
+        walk = FolderWalk()
+        failure = walk_folder_pages(
+            walk,
+            api=api,
+            items_key="files",
+            root=folder_id,
+            fetch_page=fetch_page,
+            node_key=lambda node_id: node_id,
+            read_item=read_item,
+            next_cursor=next_cursor,
+            auth=auth,
+        )
+        if failure is not None:
+            return failure
+        entries = walk.entries
+        skipped = walk.skipped
+        truncated = walk.truncated
+        last_status = walk.last_status
+
+        notes = ["Folder contents came from Google Drive's official API."]
+        if token:
+            notes.append(
+                f"Your {self.access_token_env} was sent only to the Google API host "
+                "and is not part of the file links."
+            )
+        else:
+            notes.append(
+                f"Your {self.api_key_env} was sent only to the Google API host and is "
+                "not part of the file links."
+            )
+        if skipped:
+            notes.append(
+                f"{skipped} Google Docs, Sheets, Slides, Forms or shortcut item(s) were "
+                "skipped; open the folder in the browser to use them."
+            )
+        if truncated:
+            notes.append(
+                f"The folder is larger than the listing limit; only {len(entries)} "
+                "file(s) are listed."
+            )
+        listing = FolderListing(
+            name=folder_name,
+            entries=tuple(entries),
+            notes=tuple(notes),
+            skipped=skipped,
+            truncated=truncated,
+        )
+        if not entries:
+            if skipped:
+                message = f"Google Drive folder “{folder_name}” has no downloadable files."
+            else:
+                message = f"Google Drive folder “{folder_name}” is empty."
+        elif truncated:
+            message = (
+                f"Google Drive folder “{folder_name}” is large; only the first "
+                f"{len(entries)} file(s) are listed."
+            )
+        else:
+            message = f"Google Drive folder “{folder_name}” has {len(entries)} file(s)."
+        return ctx.make_result(
+            state=ResolveState.READY,
+            kind=ContentKind.FOLDER,
+            status=last_status,
+            reason="API check",
+            filename=folder_name,
+            size_bytes=listing.total_bytes,
+            message=message,
+            notes=tuple(notes),
+            folder=listing,
+        )
+
     def resolve(self, ctx: ProviderContext) -> ResolveResult:
         kind = ctx.detection.kind
         file_id = ctx.detection.identifier
         direct_url = ctx.detection.detail("direct_url")
         if kind == "folder":
+            if file_id and _ID_RE.fullmatch(file_id):
+                return self._resolve_folder(ctx, file_id)
             return self._needs_action(
                 ctx,
-                "Google Drive folder links are not supported for single-file resolving.",
-                "Select Open in browser to open the folder and download its files there.",
-                notes=("This app resolves one file at a time.",),
+                "This Google Drive folder link has no valid folder ID.",
+                "Paste a link such as https://drive.google.com/drive/folders/FOLDER_ID, or select Open in browser.",
             )
         if kind == "editor":
             return self._needs_action(
@@ -287,8 +523,11 @@ class GoogleDriveProvider(Provider):
         if mime == _FOLDER_MIME:
             return self._needs_action(
                 ctx,
-                "Google Drive folder links are not supported for single-file resolving.",
-                "Select Open in browser to open the folder and download its files there.",
+                "This Google Drive file link points to a folder.",
+                (
+                    "Paste the folder link such as https://drive.google.com/drive/folders/FOLDER_ID "
+                    "to list its files, or select Open in browser."
+                ),
                 filename=name,
                 notes=tuple(api_notes),
             )

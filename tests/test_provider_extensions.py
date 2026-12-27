@@ -265,7 +265,9 @@ class ProviderCompatibilityTests(unittest.TestCase):
         samples = {
             "https://vikingfile.com/f/AbCdEfGhIj": ("vikingfile", "file", "AbCdEfGhIj"),
             "https://pixeldrain.com/u/AbCdEf12": ("pixeldrain", "file", "AbCdEf12"),
-            "https://pixeldrain.com/l/AbCdEf12": ("pixeldrain", "unsupported", None),
+            "https://pixeldrain.com/l/AbCdEf12": ("pixeldrain", "folder", "AbCdEf12"),
+            "https://pixeldrain.com/d/AbCdEf12": ("pixeldrain", "unsupported", None),
+            "https://drive.google.com/drive/folders/AbCdEf123": ("google_drive", "folder", "AbCdEf123"),
             "https://gofile.io/d/AbCdEf12": ("gofile", "file", "AbCdEf12"),
             "https://www.mediafire.com/file/abc123/demo.zip/file": ("mediafire", "file", "abc123"),
             "https://drive.google.com/file/d/AbCdEf123/view": ("google_drive", "file", "AbCdEf123"),

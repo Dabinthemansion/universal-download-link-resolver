@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from vikingfile_resolver import providers as registry
 from vikingfile_resolver.catalog import provider_directory
+from vikingfile_resolver.folders import MAX_FOLDER_FILES
 from vikingfile_resolver.models import ContentKind, ResolveState, ResolverError
 from vikingfile_resolver.providers import detect_provider, provider_ids, provider_names, providers
 from vikingfile_resolver.providers.base import Provider, api_request
@@ -136,6 +137,33 @@ class ProviderFixtureHandler(BaseHTTPRequestHandler):
         base = self.server.base  # type: ignore[attr-defined]
 
         # Pixeldrain
+        if path == "/pixeldrain/api/list/AbCdEf12":
+            self._json(200, {
+                "success": True, "id": "AbCdEf12", "title": "Rust in Peace", "file_count": 4,
+                "can_edit": False,
+                "files": [
+                    {"id": "pd123456", "name": "pixel-demo.zip", "size": len(FILE_BODY), "mime_type": "application/zip"},
+                    {"id": "pd2", "name": "../evil/announce.txt", "size": "2048", "mime_type": "text/plain"},
+                    {"id": "bad id!", "name": "skipme.bin", "size": 1},
+                    {"id": "pd3", "name": "third.bin", "size": 10},
+                ],
+            })
+            return
+        if path == "/pixeldrain/api/list/privlist":
+            expected_basic = "Basic " + base64.b64encode(b":pixel-secret-key").decode("ascii")
+            if self.headers.get("Authorization") != expected_basic:
+                self._json(401, {"success": False, "value": "authentication_required"})
+                return
+            self._json(200, {
+                "success": True, "id": "privlist", "title": "Private List",
+                "files": [
+                    {"id": "pdp1", "name": "private-one.bin", "size": 5, "mime_type": "application/octet-stream"},
+                ],
+            })
+            return
+        if path == "/pixeldrain/api/list/missinglist":
+            self._json(404, {"success": False, "value": "not_found"})
+            return
         if path == "/pixeldrain/api/file/pd123456/info":
             self._json(200, {
                 "success": True, "id": "pd123456", "name": "pixel-demo.zip",
@@ -543,6 +571,53 @@ class ProviderFixtureHandler(BaseHTTPRequestHandler):
             return
 
         # Google Drive
+        if path == "/googleapi/drive/v3/files":
+            auth = self.headers.get("Authorization", "")
+            key = (query.get("key") or [""])[0]
+            if auth:
+                if auth != "Bearer google-access-token":
+                    self._json(401, {"error": {"code": 401, "message": "Invalid credentials"}})
+                    return
+            elif key != "google-api-key":
+                self._json(403, {"error": {"code": 403, "message": "Forbidden"}})
+                return
+            q = (query.get("q") or [""])[0]
+            page = (query.get("pageToken") or [""])[0]
+            if "'gdfolder' in parents" in q:
+                if not page:
+                    self._json(200, {
+                        "files": [
+                            {"id": "gd123456", "name": "drive-demo.pdf", "mimeType": "application/pdf", "size": str(len(FILE_BODY))},
+                            {"id": "gddocs", "name": "Drive Notes", "mimeType": "application/vnd.google-apps.document"},
+                            {"id": "gdshortcut", "name": "Shortcut", "mimeType": "application/vnd.google-apps.shortcut"},
+                            {"id": "gdsub", "name": "Sub Folder", "mimeType": "application/vnd.google-apps.folder"},
+                        ],
+                        "nextPageToken": "page2",
+                    })
+                else:
+                    self._json(200, {
+                        "files": [
+                            {"id": "gdlast1", "name": "last.bin", "mimeType": "application/octet-stream", "size": "3"},
+                        ]
+                    })
+                return
+            if "'gdsub' in parents" in q:
+                self._json(200, {
+                    "files": [
+                        {"id": "gdsub1", "name": "nested.txt", "mimeType": "text/plain", "size": "7"},
+                    ]
+                })
+                return
+            if "'gdbig' in parents" in q:
+                self._json(200, {
+                    "files": [
+                        {"id": f"big{i:04d}", "name": f"big-{i:04d}.bin", "mimeType": "application/octet-stream", "size": "1"}
+                        for i in range(505)
+                    ]
+                })
+                return
+            self._json(200, {"files": []})
+            return
         if path.startswith("/googleapi/drive/v3/files/"):
             file_id = path.rsplit("/", 1)[-1]
             if file_id == "gdmissing":
@@ -590,6 +665,10 @@ class ProviderFixtureHandler(BaseHTTPRequestHandler):
                 meta.update({"name": "Drive Folder", "mimeType": "application/vnd.google-apps.folder"})
                 meta.pop("webContentLink")
                 meta.pop("size")
+            elif file_id == "gdbig":
+                meta.update({"name": "Big Folder", "mimeType": "application/vnd.google-apps.folder"})
+                meta.pop("webContentLink")
+                meta.pop("size")
             elif file_id == "gdlocked":
                 meta["capabilities"] = {"canDownload": False}
             elif file_id == "gddocs":
@@ -631,6 +710,20 @@ class ProviderFixtureHandler(BaseHTTPRequestHandler):
             return
 
         # OneDrive / Microsoft Graph
+        if path.startswith("/graph/v1.0/drives/"):
+            if self.headers.get("Authorization") != "Bearer onedrive-secret-token":
+                self._json(401, {"error": {"code": "InvalidAuthenticationToken", "message": "Invalid token"}})
+                return
+            if path == "/graph/v1.0/drives/driveA/items/sub1/children":
+                self._json(200, {
+                    "value": [
+                        {"id": "subfile", "name": "nested.txt", "size": 3, "file": {"mimeType": "text/plain"},
+                         "@microsoft.graph.downloadUrl": base + "/onedrive-download/subfile?tempauth=1"},
+                    ]
+                })
+                return
+            self._send(404, "not found", content_type="text/plain")
+            return
         if path.startswith("/graph/v1.0/shares/"):
             if self.headers.get("Authorization") != "Bearer onedrive-secret-token":
                 self._json(401, {"error": {"code": "InvalidAuthenticationToken", "message": "Invalid token"}})
@@ -645,6 +738,25 @@ class ProviderFixtureHandler(BaseHTTPRequestHandler):
                 sharing_url = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)).decode("utf-8")
             except Exception:
                 self._json(400, {"error": {"code": "invalidRequest", "message": "Bad share id"}})
+                return
+            tail = remainder.split("/", 1)[1] if "/" in remainder else ""
+            if tail == "driveItem/children":
+                if (query.get("$skiptoken") or [""])[0] == "page2":
+                    self._json(200, {"value": [
+                        {"id": "item2", "name": "second.txt", "size": 4, "file": {"mimeType": "text/plain"},
+                         "@microsoft.graph.downloadUrl": base + "/onedrive-download/item2?tempauth=1"},
+                    ]})
+                    return
+                self._json(200, {
+                    "value": [
+                        {"id": "item1", "name": "onedrive-demo.docx", "size": len(FILE_BODY),
+                         "file": {"mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
+                         "@microsoft.graph.downloadUrl": base + "/onedrive-download/item1?tempauth=1"},
+                        {"id": "nodl", "name": "no-link.bin", "size": 5, "file": {"mimeType": "application/octet-stream"}},
+                        {"id": "sub1", "name": "Sub", "folder": {"childCount": 1}, "parentReference": {"driveId": "driveA"}},
+                    ],
+                    "@odata.nextLink": base + path + "?$skiptoken=page2",
+                })
                 return
             if "1drv.ms" in sharing_url:
                 self._json(400, {"error": {"code": "invalidRequest", "message": "Resolve short link first"}})
@@ -717,6 +829,64 @@ class ProviderFixtureHandler(BaseHTTPRequestHandler):
                 "action": "file/get_links", "result": "Success",
                 "links": [{"quickkey": "mf123456", "direct_download": base + "/mediafire/direct/mf123456"}],
             }})
+            return
+        if path in (
+            "/dropboxapi/2/files/list_folder",
+            "/dropboxapi/2/files/list_folder/continue",
+        ):
+            if self.headers.get("Authorization") != "Bearer dropbox-token":
+                self._json(401, {"error_summary": "invalid_access_token/"})
+                return
+            try:
+                body = json.loads(raw_body.decode("utf-8"))
+            except Exception:
+                self._json(400, {"error_summary": "bad_request/"})
+                return
+            if path.endswith("/continue"):
+                if body.get("cursor") == "cursor-2":
+                    self._json(200, {
+                        "entries": [
+                            {".tag": "file", "name": "second.txt", "size": 7, "path_lower": "/sub/second.txt", "path_display": "/Sub/second.txt"},
+                        ],
+                        "cursor": "cursor-3",
+                        "has_more": False,
+                    })
+                    return
+                self._json(409, {"error_summary": "reset/"})
+                return
+            shared_url = ""
+            if isinstance(body.get("shared_link"), dict):
+                shared_url = str(body["shared_link"].get("url") or "")
+            if "missingfolder" in shared_url:
+                self._json(404, {"error_summary": "shared_link_not_found/"})
+                return
+            if "restrictedfolder" in shared_url:
+                self._json(409, {"error_summary": "shared_link_access_denied/"})
+                return
+            if "/scl/fo/folderkey" not in shared_url:
+                self._json(409, {"error_summary": "shared_link_not_found/"})
+                return
+            rel = str(body.get("path") or "")
+            if rel == "":
+                self._json(200, {
+                    "entries": [
+                        {".tag": "file", "name": "dropbox-demo.zip", "size": 11, "path_lower": "/dropbox-demo.zip", "path_display": "/dropbox-demo.zip"},
+                        {".tag": "folder", "name": "Sub", "path_lower": "/sub", "path_display": "/Sub"},
+                    ],
+                    "cursor": "cursor-1",
+                    "has_more": False,
+                })
+                return
+            if rel == "/sub":
+                self._json(200, {
+                    "entries": [
+                        {".tag": "file", "name": "nested.txt", "size": 5, "path_lower": "/sub/nested.txt", "path_display": "/Sub/nested.txt"},
+                    ],
+                    "cursor": "cursor-2",
+                    "has_more": True,
+                })
+                return
+            self._json(409, {"error_summary": "path/not_found/"})
             return
         if path == "/dropboxapi/2/sharing/get_shared_link_metadata":
             if self.headers.get("Authorization") != "Bearer dropbox-token":
@@ -992,10 +1162,90 @@ class PixeldrainProviderTests(ProviderTestBase):
         self.assertFalse(result.can_open_fdm)
         self.assertEqual(self.requests("/pixeldrain/api/file/limited"), [])
 
-    def test_pixeldrain_list_link_is_handled_gracefully(self) -> None:
+    def test_pixeldrain_list_link_lists_files(self) -> None:
         result = self.resolve_with(self.provider(), "https://pixeldrain.com/l/AbCdEf12")
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.kind, ContentKind.FOLDER)
+        self.assertEqual(result.download_status, "Folder - 3 files")
+        self.assertEqual(result.filename, "Rust in Peace")
+        self.assertEqual(result.provider_name, "Pixeldrain")
+        self.assertEqual(result.host, "pixeldrain.com")
+        self.assertEqual(result.final_url, "https://pixeldrain.com/l/AbCdEf12")
+        self.assertTrue(result.can_copy)
+        self.assertFalse(result.can_open_fdm)
+        listing = result.folder
+        assert listing is not None
+        self.assertEqual(listing.name, "Rust in Peace")
+        self.assertEqual(
+            [entry.name for entry in listing.entries],
+            ["pixel-demo.zip", "announce.txt", "third.bin"],
+        )
+        self.assertEqual(
+            [entry.size_bytes for entry in listing.entries],
+            [len(FILE_BODY), 2048, 10],
+        )
+        self.assertEqual(listing.entries[0].url, self.base + "/pixeldrain/u/pd123456")
+        self.assertEqual(listing.entries[0].content_type, "application/zip")
+        self.assertTrue(all(not entry.direct for entry in listing.entries))
+        self.assertEqual(listing.skipped, 1)
+        self.assertFalse(listing.truncated)
+        self.assertEqual(result.size_bytes, len(FILE_BODY) + 2048 + 10)
+        self.assertTrue(any("official API" in note for note in result.notes))
+        self.assertTrue(any("1 item(s)" in note for note in result.notes))
+        calls = self.requests("/pixeldrain/api/list/AbCdEf12")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("authorization", calls[0]["headers"])
+        self.assert_no_cookies()
+
+    def test_pixeldrain_list_private_and_missing(self) -> None:
+        result = self.resolve_with(self.provider(), "https://pixeldrain.com/l/privlist")
         self.assertEqual(result.state, ResolveState.NEEDS_ACTION)
-        self.assertIn("not supported", result.message)
+        self.assertIn("private", result.message.lower())
+        self.assertIn("PIXELDRAIN_API_KEY", result.hint or "")
+        self.assertFalse(result.can_open_fdm)
+
+        listed = self.resolve_with(
+            self.provider(),
+            "https://pixeldrain.com/l/privlist",
+            env={"PIXELDRAIN_API_KEY": "pixel-secret-key"},
+        )
+        self.assertEqual(listed.state, ResolveState.READY)
+        self.assertEqual(listed.kind, ContentKind.FOLDER)
+        self.assertEqual(listed.filename, "Private List")
+        listing = listed.folder
+        assert listing is not None
+        self.assertEqual([entry.name for entry in listing.entries], ["private-one.bin"])
+        self.assertEqual(listed.download_status, "Folder - 1 file")
+        expected_basic = "Basic " + base64.b64encode(b":pixel-secret-key").decode("ascii")
+        call = self.requests("/pixeldrain/api/list/privlist")[-1]
+        self.assertEqual(call["headers"].get("authorization"), expected_basic)
+        self.assertNotIn("key", call["query"])
+        self.assertTrue(any("PIXELDRAIN_API_KEY" in note for note in listed.notes))
+        for entry in listing.entries:
+            self.assertNotIn("pixel-secret-key", entry.url)
+        self.assertNotIn("pixel-secret-key", listed.final_url)
+
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(
+                self.provider(),
+                "https://pixeldrain.com/l/privlist",
+                env={"PIXELDRAIN_API_KEY": "pixel-wrong-key"},
+            )
+        self.assertEqual(caught.exception.code, "provider_auth")
+
+        with self.assertRaises(ResolverError) as missing:
+            self.resolve_with(self.provider(), "https://pixeldrain.com/l/missinglist")
+        self.assertEqual(missing.exception.code, "provider_not_found")
+        self.assertIn("list", missing.exception.message)
+
+    def test_pixeldrain_shared_directory_stays_action_needed(self) -> None:
+        shared = self.resolve_with(
+            self.provider(), "https://pixeldrain.com/d/AbCdEf12gh"
+        )
+        self.assertEqual(shared.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("not supported", shared.message)
+        self.assertIn("Open in browser", shared.hint or "")
+        self.assertFalse(shared.can_open_fdm)
         self.assertEqual(self.server.requests, [])  # type: ignore[attr-defined]
 
     def test_pixeldrain_basic_auth_key_and_private_file_action(self) -> None:
@@ -1348,6 +1598,106 @@ class GoogleDriveProviderTests(ProviderTestBase):
             )
         self.assertEqual(caught.exception.code, "provider_not_found")
 
+    def test_google_drive_folder_lists_files_with_credentials(self) -> None:
+        result = self.resolve_with(
+            self.provider(),
+            "https://drive.google.com/drive/folders/gdfolder",
+            env={"GOOGLE_DRIVE_API_KEY": "google-api-key"},
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.kind, ContentKind.FOLDER)
+        self.assertEqual(result.filename, "Drive Folder")
+        self.assertEqual(result.download_status, "Folder - 3 files")
+        self.assertEqual(result.final_url, "https://drive.google.com/drive/folders/gdfolder")
+        self.assertFalse(result.can_open_fdm)
+        self.assertTrue(result.can_copy)
+        listing = result.folder
+        assert listing is not None
+        self.assertEqual(
+            [(entry.path, entry.name, entry.size_bytes) for entry in listing.entries],
+            [
+                ("", "drive-demo.pdf", len(FILE_BODY)),
+                ("", "last.bin", 3),
+                ("Sub Folder", "nested.txt", 7),
+            ],
+        )
+        self.assertEqual(listing.entries[0].url, "https://drive.google.com/file/d/gd123456/view")
+        self.assertEqual(listing.entries[0].content_type, "application/pdf")
+        self.assertTrue(all(not entry.direct for entry in listing.entries))
+        self.assertEqual(listing.skipped, 2)
+        self.assertFalse(listing.truncated)
+        self.assertEqual(result.size_bytes, len(FILE_BODY) + 10)
+        self.assertTrue(any("official API" in note for note in result.notes))
+        self.assertTrue(any("2 Google Docs" in note for note in result.notes))
+        self.assertTrue(any("GOOGLE_DRIVE_API_KEY" in note for note in result.notes))
+        meta_calls = self.requests("/googleapi/drive/v3/files/gdfolder")
+        self.assertEqual(meta_calls[0]["query"].get("fields"), ["id,name,mimeType"])
+        list_calls = self.requests("/googleapi/drive/v3/files")
+        self.assertEqual(len(list_calls), 3)
+        self.assertEqual(list_calls[0]["query"].get("key"), ["google-api-key"])
+        self.assertIn("'gdfolder' in parents", list_calls[0]["query"].get("q", [""])[0])
+        self.assertEqual(list_calls[0]["query"].get("supportsAllDrives"), ["true"])
+        self.assertEqual(list_calls[0]["query"].get("includeItemsFromAllDrives"), ["true"])
+        self.assertEqual(list_calls[1]["query"].get("pageToken"), ["page2"])
+        self.assertIn("'gdsub' in parents", list_calls[2]["query"].get("q", [""])[0])
+        self.assert_no_cookies()
+
+        with_token = self.resolve_with(
+            self.provider(),
+            "https://drive.google.com/drive/folders/gdfolder",
+            env={"GOOGLE_DRIVE_ACCESS_TOKEN": "google-access-token"},
+        )
+        self.assertEqual(with_token.state, ResolveState.READY)
+        self.assertEqual(with_token.kind, ContentKind.FOLDER)
+        self.assertTrue(any("GOOGLE_DRIVE_ACCESS_TOKEN" in note for note in with_token.notes))
+        token_calls = self.requests("/googleapi/drive/v3/files")[-3:]
+        for call in token_calls:
+            self.assertEqual(call["headers"].get("authorization"), "Bearer google-access-token")
+            self.assertNotIn("key", call["query"])
+
+    def test_google_drive_folder_large_listing_is_truncated(self) -> None:
+        result = self.resolve_with(
+            self.provider(),
+            "https://drive.google.com/drive/folders/gdbig",
+            env={"GOOGLE_DRIVE_API_KEY": "google-api-key"},
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.kind, ContentKind.FOLDER)
+        listing = result.folder
+        assert listing is not None
+        self.assertEqual(listing.file_count, MAX_FOLDER_FILES)
+        self.assertTrue(listing.truncated)
+        self.assertIn("only the first", result.message.lower())
+        self.assertTrue(any("larger than the listing limit" in note for note in result.notes))
+
+    def test_google_drive_folder_errors(self) -> None:
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(
+                self.provider(),
+                "https://drive.google.com/drive/folders/gdmissing",
+                env={"GOOGLE_DRIVE_API_KEY": "google-api-key"},
+            )
+        self.assertEqual(caught.exception.code, "provider_not_found")
+        self.assertIn("folder", caught.exception.message.lower())
+
+        refused = self.resolve_with(
+            self.provider(),
+            "https://drive.google.com/drive/folders/gdfolder",
+            env={"GOOGLE_DRIVE_API_KEY": "wrong-key"},
+        )
+        self.assertEqual(refused.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("403", refused.message)
+        self.assertIn("folder", refused.message.lower())
+        self.assertFalse(refused.can_open_fdm)
+
+        bad_token = self.resolve_with(
+            self.provider(),
+            "https://drive.google.com/drive/folders/gdfolder",
+            env={"GOOGLE_DRIVE_ACCESS_TOKEN": "wrong-token"},
+        )
+        self.assertEqual(bad_token.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("401", bad_token.message)
+
 
 class DropboxProviderTests(ProviderTestBase):
     def provider(self) -> DropboxProvider:
@@ -1410,7 +1760,10 @@ class DropboxProviderTests(ProviderTestBase):
             self.provider(), "https://www.dropbox.com/scl/fo/folderkey/abc?rlkey=xyz&dl=0"
         )
         self.assertEqual(folder.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("access token", folder.message.lower())
         self.assertIn("folder", folder.message.lower())
+        self.assertIn("DROPBOX_ACCESS_TOKEN", folder.hint or "")
+        self.assertFalse(folder.can_open_fdm)
 
         fallback = self.resolve_with(
             self.provider(),
@@ -1419,6 +1772,86 @@ class DropboxProviderTests(ProviderTestBase):
         )
         self.assertEqual(fallback.state, ResolveState.READY)
         self.assertTrue(any("not accepted" in note for note in fallback.notes))
+
+    def test_dropbox_folder_listing_with_token(self) -> None:
+        url = "https://www.dropbox.com/scl/fo/folderkey/abc?rlkey=xyz&dl=0"
+        result = self.resolve_with(
+            self.provider(), url, env={"DROPBOX_ACCESS_TOKEN": "dropbox-token"}
+        )
+        self.assertEqual(result.state, ResolveState.READY)
+        self.assertEqual(result.kind, ContentKind.FOLDER)
+        self.assertEqual(result.filename, "Dropbox Folder")
+        self.assertEqual(result.download_status, "Folder - 3 files")
+        self.assertEqual(result.final_url, url)
+        self.assertTrue(result.can_copy)
+        self.assertFalse(result.can_open_fdm)
+        listing = result.folder
+        assert listing is not None
+        self.assertEqual(
+            [(entry.path, entry.name, entry.size_bytes) for entry in listing.entries],
+            [
+                ("", "dropbox-demo.zip", 11),
+                ("Sub", "nested.txt", 5),
+                ("Sub", "second.txt", 7),
+            ],
+        )
+        self.assertTrue(all(entry.url == "" for entry in listing.entries))
+        self.assertTrue(all(not entry.direct for entry in listing.entries))
+        self.assertEqual(result.size_bytes, 23)
+        self.assertFalse(listing.truncated)
+        self.assertTrue(any("reference only" in note for note in result.notes))
+        self.assertTrue(any("api.dropboxapi.com" in note for note in result.notes))
+        list_calls = self.requests("/dropboxapi/2/files/list_folder")
+        self.assertEqual(len(list_calls), 2)
+        self.assertEqual(list_calls[0]["headers"].get("authorization"), "Bearer dropbox-token")
+        first_body = json.loads(list_calls[0]["body"].decode("utf-8"))
+        self.assertEqual(first_body["path"], "")
+        self.assertEqual(
+            first_body["shared_link"],
+            {"url": "https://www.dropbox.com/scl/fo/folderkey/abc?rlkey=xyz"},
+        )
+        self.assertFalse(first_body["recursive"])
+        second_body = json.loads(list_calls[1]["body"].decode("utf-8"))
+        self.assertEqual(second_body["shared_link"], first_body["shared_link"])
+        self.assertEqual(second_body["path"], "/sub")
+        continue_calls = self.requests("/dropboxapi/2/files/list_folder/continue")
+        self.assertEqual(len(continue_calls), 1)
+        self.assertEqual(
+            json.loads(continue_calls[0]["body"].decode("utf-8")), {"cursor": "cursor-2"}
+        )
+        self.assertEqual(
+            self.requests("/dropboxapi/2/sharing/get_shared_link_metadata")[0]["headers"].get("authorization"),
+            "Bearer dropbox-token",
+        )
+        self.assert_no_cookies()
+
+    def test_dropbox_folder_errors(self) -> None:
+        env = {"DROPBOX_ACCESS_TOKEN": "dropbox-token"}
+        with self.assertRaises(ResolverError) as caught:
+            self.resolve_with(
+                self.provider(),
+                "https://www.dropbox.com/scl/fo/missingfolder/abc?rlkey=xyz",
+                env=env,
+            )
+        self.assertEqual(caught.exception.code, "provider_not_found")
+        self.assertIn("folder", caught.exception.message.lower())
+
+        restricted = self.resolve_with(
+            self.provider(),
+            "https://www.dropbox.com/scl/fo/restrictedfolder/abc?rlkey=xyz",
+            env=env,
+        )
+        self.assertEqual(restricted.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("409", restricted.message)
+        self.assertFalse(restricted.can_open_fdm)
+
+        bad_token = self.resolve_with(
+            self.provider(),
+            "https://www.dropbox.com/scl/fo/folderkey/abc?rlkey=xyz",
+            env={"DROPBOX_ACCESS_TOKEN": "wrong-token"},
+        )
+        self.assertEqual(bad_token.state, ResolveState.NEEDS_ACTION)
+        self.assertIn("401", bad_token.message)
 
 
 class OneDriveProviderTests(ProviderTestBase):
@@ -1485,8 +1918,44 @@ class OneDriveProviderTests(ProviderTestBase):
             "https://onedrive.live.com/redir?resid=folder&authKey=KEY",
             env=token_env,
         )
-        self.assertEqual(folder.state, ResolveState.NEEDS_ACTION)
-        self.assertIn("folder", folder.message.lower())
+        self.assertEqual(folder.state, ResolveState.READY)
+        self.assertEqual(folder.kind, ContentKind.FOLDER)
+        self.assertEqual(folder.filename, "OneDrive Folder")
+        self.assertEqual(folder.download_status, "Folder - 3 files")
+        self.assertEqual(
+            folder.final_url, "https://onedrive.live.com/redir?resid=folder&authKey=KEY"
+        )
+        self.assertTrue(folder.can_copy)
+        self.assertFalse(folder.can_open_fdm)
+        listing = folder.folder
+        assert listing is not None
+        self.assertEqual(
+            [(entry.path, entry.name) for entry in listing.entries],
+            [
+                ("", "onedrive-demo.docx"),
+                ("", "second.txt"),
+                ("Sub", "nested.txt"),
+            ],
+        )
+        self.assertTrue(all(entry.direct for entry in listing.entries))
+        self.assertEqual(
+            listing.entries[0].url, self.base + "/onedrive-download/item1?tempauth=1"
+        )
+        self.assertEqual(
+            listing.entries[2].url, self.base + "/onedrive-download/subfile?tempauth=1"
+        )
+        self.assertEqual(listing.entries[0].size_bytes, len(FILE_BODY))
+        self.assertEqual(listing.skipped, 1)
+        self.assertFalse(listing.truncated)
+        self.assertIn("Folder contents came from Microsoft Graph.", folder.notes)
+        self.assertTrue(any("expire" in note.lower() for note in folder.notes))
+        self.assertTrue(any("1 item(s)" in note for note in folder.notes))
+        share_requests = [
+            item for item in self.server.requests if item["path"].startswith("/graph/v1.0/shares/")  # type: ignore[attr-defined]
+        ]
+        self.assertTrue(any(item["path"].endswith("/driveItem/children") for item in share_requests))
+        self.assertEqual(len(self.requests("/graph/v1.0/drives/driveA/items/sub1/children")), 1)
+        self.assert_no_cookies()
 
         denied = self.resolve_with(
             self.provider(),

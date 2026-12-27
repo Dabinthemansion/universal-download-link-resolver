@@ -15,7 +15,7 @@ import urllib.request
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, ClassVar, Mapping
 
-from ..models import ContentKind, ResolveResult, ResolveState, ResolverError
+from ..models import ContentKind, FolderListing, ResolveResult, ResolveState, ResolverError
 from .contract import (
     EXTENSION_API_VERSION,
     CredentialSpec,
@@ -557,6 +557,7 @@ class ProviderContext:
         size_display: str | None = None,
         content_type: str | None = None,
         notes: tuple[str, ...] = (),
+        folder: FolderListing | None = None,
     ) -> ResolveResult:
         if size_display is None and size_bytes is not None:
             from ..resolver import format_bytes
@@ -578,6 +579,7 @@ class ProviderContext:
             provider_name=self.provider.name,
             host=self.input_host,
             notes=list(notes),
+            folder=folder,
         )
 
     def _resolve_legacy(self) -> ResolveResult:
