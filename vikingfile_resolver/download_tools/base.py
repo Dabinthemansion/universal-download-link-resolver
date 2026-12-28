@@ -11,6 +11,7 @@ import customtkinter as ctk
 
 from ..info_panels import BasePage
 from ..theme import font, mono_font
+from ..ui_kit import ChangeGuard
 
 if TYPE_CHECKING:
     from ..collections import CollectionStore
@@ -64,7 +65,7 @@ class _DownloadToolsBase(BasePage):
         self._global_limit_var: tk.StringVar | None = None
         self._collection_name_var: tk.StringVar | None = None
         self._health_sig: object = None
-        self._history_sig: object = None
+        self._history_guard = ChangeGuard()
         self._collections_sig: object = None
         self._last_poll = 0.0
         self._started = False

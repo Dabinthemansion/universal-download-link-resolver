@@ -50,7 +50,7 @@ class DownloadToolsPanel(
 
     def _after_palette_rebuild(self) -> None:
         self._health_sig = None
-        self._history_sig = None
+        self._history_guard.reset()
         self._collections_sig = None
         if self._started or getattr(self.app, "_active_tab", None) == "tools":
             self._started = True

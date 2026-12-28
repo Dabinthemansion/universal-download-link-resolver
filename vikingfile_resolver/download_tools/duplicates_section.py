@@ -223,9 +223,8 @@ class DuplicatesMixin:
             (entry.id, entry.filename, entry.sha256, entry.size_bytes, entry.finished_at)
             for entry in completed[:MAX_HISTORY_ROWS * 2]
         )
-        if not force and signature == self._history_sig:
+        if not self._history_guard.changed(signature, force=force):
             return
-        self._history_sig = signature
         self._clear_dynamic(frame)
         counts = duplicate_hash_counts(history)
         summary = getattr(self, "history_summary", None)

@@ -43,6 +43,7 @@ from .theme import (
     ui_data_dir,
 )
 from .ui_kit import (
+    ChangeGuard,
     collect_tk_garbage,
     empty_art,
     panel,
@@ -174,6 +175,10 @@ BasePage = _BasePage
 
 
 class ManagersPanel(_BasePage):
+    def __init__(self, master: object, *, app: Any) -> None:
+        self._manager_guard = ChangeGuard()
+        super().__init__(master, app=app)
+
     def _build_ui(self) -> None:
         c = self.c
         _card, inner = self._panel(top_pad=0)
@@ -295,7 +300,7 @@ class ManagersPanel(_BasePage):
         except Exception:
             return
         signature = self._rows_signature(rows)
-        if signature != getattr(self, "_manager_sig", None):
+        if self._manager_guard.changed(signature):
             self.refresh(rows)
 
     def refresh(self, rows: list[dict[str, object]] | None = None) -> None:
@@ -306,7 +311,7 @@ class ManagersPanel(_BasePage):
             except Exception:
                 log.exception("Manager page detection failed")
                 rows = []
-        self._manager_sig = self._rows_signature(rows)
+        self._manager_guard.changed(self._rows_signature(rows), force=True)
         for child in list(self.list_frame.winfo_children()):
             child.destroy()
         ready = sum(1 for row in rows if bool(row.get("ready")))
@@ -585,6 +590,10 @@ class HostsPanel(_BasePage):
 # History
 # --------------------------------------------------------------------------
 class HistoryPanel(_BasePage):
+    def __init__(self, master: object, *, app: Any) -> None:
+        self._history_guard = ChangeGuard()
+        super().__init__(master, app=app)
+
     def _build_ui(self) -> None:
         c = self.c
         _card, inner = self._panel(top_pad=0)
@@ -707,8 +716,7 @@ class HistoryPanel(_BasePage):
         self._last_poll = now
         entries, sessions = self._collect_history()
         signature = self._history_signature(entries, sessions)
-        if signature != getattr(self, "_history_sig", None):
-            self._history_sig = signature
+        if self._history_guard.changed(signature):
             self._refresh_queue_history(entries)
             self._refresh_benchmark_history(sessions)
 
@@ -828,7 +836,7 @@ class HistoryPanel(_BasePage):
 
     def on_show(self) -> None:
         entries, sessions = self._collect_history()
-        self._history_sig = self._history_signature(entries, sessions)
+        self._history_guard.changed(self._history_signature(entries, sessions), force=True)
         self._refresh_queue_history(entries)
         self._refresh_benchmark_history(sessions)
 
