@@ -27,7 +27,6 @@ from .queue_display import (
     filter_items,
     percent_text,
     rail_color_key,
-    row_signature,
     speed_text,
 )
 from .queue_models import MANAGER_ORDER, PRIORITY_ORDER, QueueItem, QueueView, format_size
@@ -78,7 +77,28 @@ class QueuePanelRowsMixin:
 
     @staticmethod
     def _row_signature_for(item: QueueItem) -> tuple[object, ...]:
-        return row_signature(item)
+        """Fields that need a new row widget when they change.
+
+        ``status_detail`` is left out: while a download runs it carries the
+        live percent ("Downloading · 42%") and changes many times a second.
+        The detail line and the other live values are updated in place by
+        ``_update_row_dynamic``, so a rebuild is only needed for layout or
+        action changes.
+        """
+        return (
+            item.id,
+            item.name,
+            item.status,
+            item.manager_id,
+            item.priority,
+            item.tracking,
+            item.error,
+            item.filename,
+            item.source_filename,
+            item.size_bytes,
+            item.provider,
+            item.notes[-1] if item.notes else "",
+        )
 
     def _rebuild_rows(self, view: QueueView) -> None:
         for child in list(self.rows_frame.winfo_children()):
@@ -302,21 +322,41 @@ class QueuePanelRowsMixin:
         status = str(item.status or "")
         percent = item.progress_percent
         failed = status == "Failed"
+        # Only touch widgets whose value changed. A CustomTkinter progress bar
+        # redraws its canvas on every set() and colour configure, and label
+        # configures cost a Tk call each, even for an unchanged value.
+        cache = widgets.get("_cache")
+        if not isinstance(cache, dict):
+            cache = {}
+            widgets["_cache"] = cache
         bar = widgets["bar"]
-        bar.set(bar_fraction(status, percent))
+        fraction = bar_fraction(status, percent)
+        if cache.get("bar") != fraction:
+            cache["bar"] = fraction
+            bar.set(fraction)
         if hasattr(bar, "configure"):
-            bar.configure(progress_color=c[bar_color_key(status)])
+            bar_color = c[bar_color_key(status)]
+            if cache.get("bar_color") != bar_color:
+                cache["bar_color"] = bar_color
+                bar.configure(progress_color=bar_color)
         pct = widgets["percent"]
         if failed:
             # A failed item is not finished: never show a full bar or 100%.
-            pct.configure(text=percent_text(status, percent), text_color=c["error_fg"])
+            pct_state = (percent_text(status, percent), c["error_fg"])
         else:
             # Round down so an item that is not completed never shows 100%.
-            pct.configure(text=percent_text(status, percent), text_color=c["ink"])
-        widgets["speed"].configure(text=speed_text(item))
+            pct_state = (percent_text(status, percent), c["ink"])
+        if cache.get("pct") != pct_state:
+            cache["pct"] = pct_state
+            pct.configure(text=pct_state[0], text_color=pct_state[1])
+        speed_value = speed_text(item)
+        if cache.get("speed") != speed_value:
+            cache["speed"] = speed_value
+            widgets["speed"].configure(text=speed_value)
         detail_text, detail_tone = detail_for(item)
         detail = widgets["detail"]
-        if detail.cget("text") != detail_text:
+        if cache.get("detail") != detail_text:
+            cache["detail"] = detail_text
             detail.configure(text=detail_text, text_color=c[detail_tone])
 
     # ------------------------------------------------------------ row events

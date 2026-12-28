@@ -80,6 +80,10 @@ class QueuePanel(
         self._notif_signature: tuple[object, ...] | None = None
         self._history_signature: tuple[object, ...] | None = None
         self._row_signature: tuple[object, ...] | None = None
+        self._overall_state: tuple[object, ...] | None = None
+        self._overall_bar_state: tuple[object, ...] | None = None
+        self._button_state: tuple[bool, bool, bool] | None = None
+        self._status_strip_sig: tuple[object, ...] | None = None
         self._row_widgets: dict[str, dict[str, object]] = {}
         self._row_order: list[tuple[str, object]] = []
         self._search_text = ""

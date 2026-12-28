@@ -119,6 +119,9 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._copy_feedback_job: str | None = None
         self._log_poll_job: str | None = None
         self._last_wrap_width = 0
+        self._resize_job: str | None = None
+        self._pending_window_width = 0
+        self._page_resize_widths: dict[str, int] = {}
         self._log_has_content = False
         self._log_queue: "queue.Queue[str]" = queue.Queue()
         self._completion_queue: "queue.Queue[tuple[ResolveResult | None, ResolverError | None, tuple[str, ...]]]" = queue.Queue()
@@ -132,6 +135,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._nav_focus: str | None = None
         self._nav_progress: dict[str, float] = {}
         self._nav_anim_jobs: dict[str, str] = {}
+        self._nav_draw_sig: dict[str, tuple[object, ...]] = {}
         self._queue_unread = 0
         self._last_topbar_update = 0.0
         self._banner_state: tuple[str, str, str, str | None] = ("info", "", "", None)
@@ -177,7 +181,13 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             )
 
         self._build_ui()
-        self.bind("<Configure>", self._on_window_configure)
+        # Bind the window resize handler to a private tag of this window only.
+        # A plain bind on the toplevel also receives the <Configure> events of
+        # every child widget, because the toplevel path is in each child's
+        # bindtags. The tag keeps Python out of that event flood.
+        resize_tag = f"ULRMainWindow{id(self)}"
+        self.bind_class(resize_tag, "<Configure>", self._on_window_configure)
+        self.bindtags((resize_tag,) + tuple(self.bindtags()))
         self.bind("<FocusIn>", self._on_app_focus_in, add="+")
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._position_window()
@@ -204,6 +214,41 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
                 self.iconbitmap(str(icon))
             except tk.TclError:
                 pass
+
+    def _windows_set_titlebar_color(self, color_mode: str) -> None:
+        """Apply the Windows title-bar colour without withdrawing the window.
+
+        CustomTkinter's default hides the window, sets the DWM attribute and
+        shows the window again. That hide and show is a visible flash on every
+        light/dark or look switch. The DWM call alone updates the title bar in
+        place, and the window state never changes.
+        """
+        if (
+            not sys.platform.startswith("win")
+            or getattr(self, "_deactivate_windows_window_header_manipulation", False)
+            or not getattr(self, "_window_exists", False)
+        ):
+            # Before the first display, keep the CustomTkinter path that
+            # prepares the hidden window for mainloop().
+            super()._windows_set_titlebar_color(color_mode)
+            return
+        mode = str(color_mode).lower()
+        if mode == "dark":
+            value = 1
+        elif mode == "light":
+            value = 0
+        else:
+            return
+        try:
+            hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                hwnd, 20, ctypes.byref(ctypes.c_int(value)), ctypes.sizeof(ctypes.c_int(value))
+            ) != 0:
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, 19, ctypes.byref(ctypes.c_int(value)), ctypes.sizeof(ctypes.c_int(value))
+                )
+        except Exception:
+            log.debug("Title bar colour could not be updated", exc_info=True)
 
     def _position_window(self) -> None:
         self.update_idletasks()
@@ -333,26 +378,36 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
                     self.overview_panel.on_hide()
                 except Exception:
                     pass
+        target_page = self._pages.get(key)
+        # Remove the old pages before mapping the new one, so two pages are
+        # never mapped in the same layout pass.
         for page_key, page in self._pages.items():
+            if page_key == key:
+                continue
             try:
-                if page_key == key:
-                    page.grid()
-                else:
-                    page.grid_remove()
+                page.grid_remove()
             except Exception:
                 pass
+        try:
+            target_page.grid()
+        except Exception:
+            pass
         old_active = self._active_tab
         self._active_tab = key
         self._previous_tab = key
         if old_active != key:
             self._nav_progress[old_active] = 0.0
-        for nav_key in self._nav_canvases:
-            self._draw_nav_item(nav_key)
+        # Only the two items whose selected state changed need a redraw.
+        for nav_key in {key, old_active}:
+            if nav_key in self._nav_canvases:
+                self._draw_nav_item(nav_key)
         self._animate_nav(key)
         self._update_topbar()
 
-        target_page = self._pages.get(key)
-        if getattr(target_page, "_palette_dirty", False):
+        content_w = self._content_width()
+        resized_now = False
+        palette_dirty = bool(getattr(target_page, "_palette_dirty", False))
+        if palette_dirty:
             try:
                 if target_page is getattr(self, "overview_panel", None):
                     # Overview rebuilds from the palette so card and shell
@@ -363,9 +418,21 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
                 target_page._palette_dirty = False
                 on_resize = getattr(target_page, "on_resize", None)
                 if callable(on_resize):
-                    on_resize(self._content_width())
+                    on_resize(content_w)
+                    self._page_resize_widths[key] = content_w
+                    resized_now = True
             except Exception:
                 log.exception("Page theme update failed")
+        if not palette_dirty and not resized_now:
+            # Hidden pages skipped resize work while they were off screen;
+            # catch up once, before this page is painted.
+            on_resize = getattr(target_page, "on_resize", None)
+            if callable(on_resize) and self._page_resize_widths.get(key) != content_w:
+                try:
+                    on_resize(content_w)
+                    self._page_resize_widths[key] = content_w
+                except Exception:
+                    log.debug("Page resize failed for %s", key, exc_info=True)
         if key == "resolver" and getattr(self, "_resolver_needs_rebuild", False):
             self._resolver_needs_rebuild = False
             try:
@@ -409,23 +476,12 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
 
     def _refresh_page_wraps(self) -> None:
         content_w = self._content_width()
-        for page_name in (
-            "benchmark_panel",
-            "queue_panel",
-            "overview_panel",
-            "managers_panel",
-            "hosts_panel",
-            "history_panel",
-            "analytics_panel",
-            "batch_inspector_panel",
-            "download_tools_panel",
-            "settings_panel",
-        ):
-            page = getattr(self, page_name, None)
-            if page is None:
+        for key, page in getattr(self, "_pages", {}).items():
+            if key == "resolver" or page is None:
                 continue
             try:
                 page.on_resize(content_w)
+                self._page_resize_widths[key] = content_w
             except Exception:
                 pass
 
@@ -1840,12 +1896,51 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         if event.widget is not self:
             return
         width = int(event.width)
-        if abs(width - self._last_wrap_width) < 6:
+        if width == self._pending_window_width:
+            return
+        if abs(width - self._last_wrap_width) < 6 and self._resize_job is None:
+            return
+        self._pending_window_width = width
+        if self._resize_job is not None:
+            return
+        # Coalesce resize events into one layout pass that uses the newest
+        # width. A window drag sends many <Configure> events per frame.
+        try:
+            self._resize_job = self.after_idle(self._apply_window_resize)
+        except (RuntimeError, tk.TclError):
+            self._resize_job = None
+
+    def _apply_window_resize(self) -> None:
+        self._resize_job = None
+        if self._closing:
+            return
+        width = int(self._pending_window_width or 0)
+        if width <= 0:
+            try:
+                width = int(self.winfo_width())
+            except Exception:
+                return
+        if width == self._last_wrap_width:
             return
         self._last_wrap_width = width
         shell = str(getattr(self, "_style", {}).get("shell", "sidebar"))
         nav_w = int(self._style["nav_width"]) if shell != "dock" else 0
         content_w = max(640, width - nav_w)
+        self._apply_resolver_window_wraps(content_w)
+        self._page_resize_widths["resolver"] = content_w
+        # Only the visible page lays out now. Hidden pages keep their old
+        # layout and take the new width in _show_tab() when they appear.
+        active_page = self._pages.get(self._active_tab)
+        if active_page is not None:
+            on_resize = getattr(active_page, "on_resize", None)
+            if callable(on_resize):
+                try:
+                    on_resize(content_w)
+                    self._page_resize_widths[self._active_tab] = content_w
+                except Exception:
+                    log.debug("Page resize failed for %s", self._active_tab, exc_info=True)
+
+    def _apply_resolver_window_wraps(self, content_w: int) -> None:
         content_wrap = max(280, content_w - 130)
         for label in (
             getattr(self, "banner_title", None),
@@ -1891,28 +1986,6 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             if label is not None:
                 try:
                     label.configure(wraplength=value_wrap)
-                except Exception:
-                    pass
-        for panel_name in ("benchmark_panel", "queue_panel", "overview_panel"):
-            panel = getattr(self, panel_name, None)
-            if panel is not None:
-                try:
-                    panel.on_resize(content_w)
-                except Exception:
-                    pass
-        for page_name in (
-            "managers_panel",
-            "hosts_panel",
-            "history_panel",
-            "analytics_panel",
-            "batch_inspector_panel",
-            "download_tools_panel",
-            "settings_panel",
-        ):
-            page = getattr(self, page_name, None)
-            if page is not None:
-                try:
-                    page.on_resize(content_w)
                 except Exception:
                     pass
 
@@ -2027,6 +2100,13 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             except Exception:
                 pass
         self._nav_anim_jobs.clear()
+        resize_job = getattr(self, "_resize_job", None)
+        self._resize_job = None
+        if resize_job is not None:
+            try:
+                self.after_cancel(resize_job)
+            except Exception:
+                pass
         if hasattr(self, "queue_panel"):
             try:
                 self.queue_panel.shutdown()

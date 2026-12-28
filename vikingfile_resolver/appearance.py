@@ -59,11 +59,13 @@ class AppearanceMixin:
         mapping = build_retint_map(old_palette, c)
         self.palette = c
         self._shell_dark = self._theme == "dark"
-        # CustomTkinter's Windows title-bar update withdraws the window and
-        # schedules a focus restore for the widget that was focused at that
-        # moment. Move focus to the window first so that callback can never
-        # target a tile or row that this appearance change replaces. Accent
-        # changes keep the same appearance mode and skip that window redraw.
+        # CustomTkinter's Windows title-bar update used to withdraw the window
+        # and schedule a focus restore for the widget that was focused at that
+        # moment. App overrides that update so the title bar changes in place
+        # without hiding the window. Move focus to the window first anyway so
+        # no pending callback can target a tile or row that this appearance
+        # change replaces. Accent changes keep the same appearance mode and
+        # skip the mode update.
         if getattr(self, "_ctk_mode", self._theme) != self._theme:
             try:
                 if self.focus_get() is not None:

@@ -78,10 +78,18 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         self._manager_rows: list[dict[str, object]] = []
         self._width = 1000
         self._wrap_labels: list[ctk.CTkLabel] = []
+        self._chart_sig: object = None
+        self._chart_job: str | None = None
+        self._telemetry_sig: object = None
+        self._overall_bar_state: object = None
+        self._sample_note_text: object = None
         self._build_ui()
 
     # ------------------------------------------------------------------ layout
     def _build_ui(self) -> None:
+        # A rebuild creates a new, empty chart canvas and fresh labels.
+        self._chart_sig = None
+        self._sample_note_text = None
         self._build_telemetry()
         cols = ctk.CTkFrame(self, fg_color="transparent")
         cols.pack(fill="x", padx=28, pady=(10, 0))
@@ -389,9 +397,7 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         bar_fraction, progress_text = overall_progress_display(
             progress, total=total, completed=completed
         )
-        self.speed_value.configure(text=format_speed(speed))
-        self.progress_pct.configure(text=progress_text)
-        self.overall_bar.set(bar_fraction)
+        speed_text = format_speed(speed)
         if total and completed == total:
             bar_color = c["success"]
             state_text, state_tone = "COMPLETE", "success"
@@ -416,23 +422,39 @@ class OverviewPanel(ctk.CTkScrollableFrame):
             bar_color = c["accent"]
             state_text, state_tone = "IDLE", "neutral"
             title = "Queue is idle"
-        self.overall_bar.configure(progress_color=bar_color)
-        self.queue_title.configure(text=title)
-        style_tag(self.state_badge, c, state_text, state_tone)
-        self.eta_label.configure(
-            text=f"ETA {format_eta(eta)}" if eta is not None and (active or resolving) else "ETA —"
-        )
-        for key, value in (
+        eta_text = f"ETA {format_eta(eta)}" if eta is not None and (active or resolving) else "ETA —"
+        counts = (
             ("active", active + resolving),
             ("waiting", waiting),
             ("paused", paused),
             ("completed", completed),
             ("failed", failed),
-        ):
-            label = self._kpi_labels.get(key)
-            if label is not None:
-                label.configure(text=str(value))
-        self.sample_note.configure(text=f"{len(self._samples)} LIVE SAMPLES")
+        )
+        # Re-render only when a displayed value changed; an idle queue then
+        # costs no widget configure calls on each poll. The sample count is
+        # guarded on its own because it grows on every tick while the page is
+        # visible, also when every telemetry value stays the same.
+        state = (speed_text, progress_text, title, state_text, state_tone, eta_text, counts)
+        if state != self._telemetry_sig:
+            self._telemetry_sig = state
+            self.speed_value.configure(text=speed_text)
+            self.progress_pct.configure(text=progress_text)
+            self.queue_title.configure(text=title)
+            style_tag(self.state_badge, c, state_text, state_tone)
+            self.eta_label.configure(text=eta_text)
+            for key, value in counts:
+                label = self._kpi_labels.get(key)
+                if label is not None:
+                    label.configure(text=str(value))
+        note_text = f"{len(self._samples)} LIVE SAMPLES"
+        if note_text != self._sample_note_text:
+            self._sample_note_text = note_text
+            self.sample_note.configure(text=note_text)
+        bar_state = (bar_fraction, bar_color)
+        if bar_state != self._overall_bar_state:
+            self._overall_bar_state = bar_state
+            self.overall_bar.set(bar_fraction)
+            self.overall_bar.configure(progress_color=bar_color)
 
     # ------------------------------------------------------------- active queue
     def _clear(self, frame: ctk.CTkFrame) -> None:
@@ -537,6 +559,7 @@ class OverviewPanel(ctk.CTkScrollableFrame):
                 "bar": bar,
                 "pct": pct,
                 "speed": speed,
+                "cache": {},
             }
             self._active_order.append(item.id)
         self._update_active_rows(items)
@@ -595,24 +618,34 @@ class OverviewPanel(ctk.CTkScrollableFrame):
                 bar_value = 1.0
             else:
                 bar_value = (percent or 0.0) / 100.0
-            try:
-                widgets["bar"].set(max(0.0, min(1.0, bar_value)))
-            except Exception:
-                pass
+            cache = widgets.get("cache")
+            if not isinstance(cache, dict):
+                cache = {}
+                widgets["cache"] = cache
+            bar_value = max(0.0, min(1.0, bar_value))
+            if cache.get("bar") != bar_value:
+                cache["bar"] = bar_value
+                try:
+                    widgets["bar"].set(bar_value)
+                except Exception:
+                    pass
             if status == "Failed":
-                widgets["pct"].configure(text="FAILED", text_color=c["error"])
-                widgets["speed"].configure(
-                    text=self._failed_reason(item), text_color=c["error"]
-                )
+                pct_state = ("FAILED", c["error"])
+                speed_state = (self._failed_reason(item), c["error"])
             else:
                 # Round down so an item that is not completed never shows 100%.
-                pct_text = "—" if percent is None else f"{int(max(0.0, percent))}%"
-                widgets["pct"].configure(text=pct_text, text_color=c["text"])
+                pct_state = ("—" if percent is None else f"{int(max(0.0, percent))}%", c["text"])
                 if status in {"Downloading", "Paused", "Waiting", "Resolving"} and getattr(item, "tracking", False):
                     text = f"{format_speed(item.speed_mib_s)} · {format_eta(item.eta_seconds)}"
                 else:
                     text = "—"
-                widgets["speed"].configure(text=text, text_color=c["text"])
+                speed_state = (text, c["text"])
+            if cache.get("pct") != pct_state:
+                cache["pct"] = pct_state
+                widgets["pct"].configure(text=pct_state[0], text_color=pct_state[1])
+            if cache.get("speed") != speed_state:
+                cache["speed"] = speed_state
+                widgets["speed"].configure(text=speed_state[0], text_color=speed_state[1])
             # Keep the status tag text current without rebuilding the row.
             if widgets["tag"].cget("text") != status.upper():
                 tone, _rail = _STATUS_TONES.get(status, ("neutral", "text_dim"))
@@ -783,6 +816,21 @@ class OverviewPanel(ctk.CTkScrollableFrame):
 
     # ------------------------------------------------------------------- chart
     def _on_chart_resize(self, _event: object = None) -> None:
+        self._request_chart_draw()
+
+    def _request_chart_draw(self) -> None:
+        """Draw the chart once on the next idle turn, however many requests arrive."""
+        job = getattr(self, "_chart_job", None)
+        if job is not None:
+            return
+        try:
+            self._chart_job = self.after_idle(self._flush_chart_draw)
+        except Exception:
+            self._chart_job = None
+            self._draw_chart()
+
+    def _flush_chart_draw(self) -> None:
+        self._chart_job = None
         self._draw_chart()
 
     def _draw_chart(self) -> None:
@@ -790,24 +838,38 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         try:
             if not canvas.winfo_exists():
                 return
-            canvas.delete("all")
+            width = int(canvas.winfo_width())
+            height = int(canvas.winfo_height())
         except Exception:
             return
-        c = self.c
-        try:
-            canvas.configure(bg=surface_color(c), highlightthickness=0)
-        except Exception:
-            pass
-        width = int(canvas.winfo_width())
-        height = int(canvas.winfo_height())
         if width < 60:
             width = 520
         if height < 60:
             height = 160
+        c = self.c
+        surface = surface_color(c)
+        samples = list(self._samples)
+        # Clear-and-redraw only when the size, palette or samples changed.
+        # Resize notifications and repeated refresh calls then cost nothing.
+        signature = (
+            width, height, surface, c["accent"], c["text"], c["text_dim"],
+            c["text_muted"], c["chart_grid"], c["chart_axis"], c["bg"], c["rule"],
+            tuple(samples),
+        )
+        if signature == getattr(self, "_chart_sig", None):
+            return
+        self._chart_sig = signature
+        try:
+            canvas.delete("all")
+        except Exception:
+            return
+        try:
+            canvas.configure(bg=surface, highlightthickness=0)
+        except Exception:
+            pass
         left, right, top, bottom = 44, 14, 18, 22
         plot_w = max(10, width - left - right)
         plot_h = max(10, height - top - bottom)
-        samples = list(self._samples)
         peak = max((speed for _stamp, speed in samples), default=0.0)
         target = max(0.5, peak * 1.25)
         steps = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0)
@@ -959,6 +1021,8 @@ class OverviewPanel(ctk.CTkScrollableFrame):
             self._active_order = []
             self._active_sig = None
             self._recent_sig = None
+            self._telemetry_sig = None
+            self._overall_bar_state = None
             self._build_ui()
             self._render_managers()
             self._render_hosts()
@@ -985,6 +1049,8 @@ class OverviewPanel(ctk.CTkScrollableFrame):
             pass
         self._active_sig = None
         self._recent_sig = None
+        self._telemetry_sig = None
+        self._overall_bar_state = None
         self._render_managers()
         self._render_hosts()
         self._refresh(force=True)
@@ -1008,4 +1074,4 @@ class OverviewPanel(ctk.CTkScrollableFrame):
                 label.configure(wraplength=target)
             except Exception:
                 pass
-        self._draw_chart()
+        self._request_chart_draw()

@@ -33,8 +33,9 @@ class QueuePanelLifecycleMixin:
     ``_theme_dirty``, ``_closed``, ``_visible``, ``_width``, ``_last_poll``,
     ``_last_view``, ``_unread``, ``_seen_notifications``,
     ``_latest_notification_id``, ``_notif_signature``, ``_history_signature``,
-    ``_row_signature``, ``_row_widgets``, ``_row_order``, ``_wrap_labels``,
-    ``_drag_item_id``, ``_drag_target``, ``_drag_highlight_id``,
+    ``_row_signature``, ``_overall_state``, ``_overall_bar_state``,
+    ``_button_state``, ``_status_strip_sig``, ``_row_widgets``, ``_row_order``,
+    ``_wrap_labels``, ``_drag_item_id``, ``_drag_target``, ``_drag_highlight_id``,
     ``_search_text``, ``_filter_value``, ``_add_text``, ``_loading_settings``,
     ``_get_result`` and ``_on_theme_change``) come from ``queue_panel.QueuePanel``;
     helpers come from ``queue_panel_layout.py`` (``_build_ui()``,
@@ -54,19 +55,26 @@ class QueuePanelLifecycleMixin:
         try:
             if not canvas.winfo_exists():
                 return
-            canvas.delete("all")
             width = int(canvas.winfo_width())
             height = int(canvas.winfo_height())
             if width < 10:
                 return
             height = max(4, height)
             c = self.c
-            canvas.configure(bg=c["bg"])
             view = self._last_view
+            parts: list[tuple[int, str]] = []
+            if view is not None:
+                parts = [(count, c[role]) for count, role in status_strip_parts(view)]
+            # Redraw only when the strip geometry, palette or counts changed.
+            signature = (width, height, c["bg"], c["track"], tuple(parts))
+            if signature == getattr(self, "_status_strip_sig", None):
+                return
+            self._status_strip_sig = signature
+            canvas.delete("all")
+            canvas.configure(bg=c["bg"])
             if view is None:
                 canvas.create_rectangle(0, 1, width, height - 1, fill=c["track"], outline="")
                 return
-            parts = [(count, c[role]) for count, role in status_strip_parts(view)]
             total = sum(count for count, _color in parts)
             if not total:
                 canvas.create_rectangle(0, 1, width, height - 1, fill=c["track"], outline="")
@@ -98,17 +106,38 @@ class QueuePanelLifecycleMixin:
         if self._closed or not self.winfo_exists():
             return
         self._last_view = view
+
+        # Notifications, unread badge and latest id stay current in every state.
+        notifications = view.notifications
+        if notifications:
+            latest_id = notifications[0].id
+            if latest_id != self._latest_notification_id:
+                self._latest_notification_id = latest_id
+        visible = bool(getattr(self, "_visible", True))
+        if visible:
+            for notification in notifications:
+                self._seen_notifications.add(notification.id)
+            unread = 0
+        else:
+            unread = sum(1 for notification in notifications if notification.id not in self._seen_notifications)
+        if unread != self._unread:
+            self._unread = unread
+            self._notify_unread()
+        if not visible and not force:
+            # A hidden tab keeps its widgets as they are; on_show() refreshes
+            # them with poll(force=True). This avoids configuring, redrawing and
+            # rebuilding hidden widgets while the user looks at another page.
+            return
+
         c = self.c
         total = len(view.items)
         active = view.active_count + view.resolving_count
         if hasattr(self, "overall_title") and self.overall_title.winfo_exists():
-            self.overall_title.configure(text=overall_title(view))
             overall_fraction, overall_text = overall_progress_display(
                 view.overall_progress, total=total, completed=view.completed_count
             )
-            self.overall_bar.set(overall_fraction)
-            self.overall_bar.configure(
-                progress_color=c["success_fg"]
+            bar_color = (
+                c["success_fg"]
                 if total and view.completed_count == total
                 else c["error_fg"]
                 if total and view.failed_count and not active and not view.waiting_count and not view.paused_count and view.completed_count == 0
@@ -123,52 +152,52 @@ class QueuePanelLifecycleMixin:
             ]
             if view.cancelled_count:
                 segments.append(f"{view.cancelled_count} cancelled")
-            self.overall_counts.configure(text=" · ".join(segments))
-            self.overall_stats.configure(
-                text=(
-                    f"Overall progress {overall_text} · "
-                    f"Speed {format_speed(view.overall_speed_mib_s)} · ETA {format_eta(view.overall_eta_seconds)}"
-                )
-            )
-            self._draw_status_strip()
             badge_text = overview_badge(view)
             badge_fg = c["success_fg"] if badge_text == "COMPLETE" else c["info_fg"] if badge_text in {"ACTIVE", "QUEUED"} else c["paused_fg"] if badge_text == "PAUSED" else c["muted"]
-            self.overview_badge.configure(text=badge_text, fg_color="transparent", text_color=badge_fg)
+            can_pause = bool(view.active_count or view.waiting_count or view.resolving_count)
+            overall_state = (
+                overall_title(view),
+                " · ".join(segments),
+                f"Overall progress {overall_text} · Speed {format_speed(view.overall_speed_mib_s)} · ETA {format_eta(view.overall_eta_seconds)}",
+                badge_text,
+                badge_fg,
+            )
+            if force or overall_state != getattr(self, "_overall_state", None):
+                self._overall_state = overall_state
+                self.overall_title.configure(text=overall_state[0])
+                self.overall_counts.configure(text=overall_state[1])
+                self.overall_stats.configure(text=overall_state[2])
+                self.overview_badge.configure(text=badge_text, fg_color="transparent", text_color=badge_fg)
+            bar_state = (overall_fraction, bar_color)
+            if force or bar_state != getattr(self, "_overall_bar_state", None):
+                self._overall_bar_state = bar_state
+                self.overall_bar.set(overall_fraction)
+                self.overall_bar.configure(progress_color=bar_color)
+            self._draw_status_strip()
+        else:
+            can_pause = bool(view.active_count or view.waiting_count or view.resolving_count)
 
         if hasattr(self, "pause_all_button") and self.pause_all_button.winfo_exists():
-            can_pause = bool(view.active_count or view.waiting_count or view.resolving_count)
-            self.pause_all_button.configure(state="normal" if can_pause else "disabled")
-            self.resume_all_button.configure(state="normal" if view.paused_count else "disabled")
-            self.clear_completed_button.configure(state="normal" if view.completed_count else "disabled")
+            button_state = (can_pause, bool(view.paused_count), bool(view.completed_count))
+            if force or button_state != getattr(self, "_button_state", None):
+                self._button_state = button_state
+                self.pause_all_button.configure(state="normal" if can_pause else "disabled")
+                self.resume_all_button.configure(state="normal" if view.paused_count else "disabled")
+                self.clear_completed_button.configure(state="normal" if view.completed_count else "disabled")
 
-        # Notifications, unread badge and list.
-        notifications = view.notifications
-        if notifications:
-            latest_id = notifications[0].id
-            if latest_id != self._latest_notification_id:
-                self._latest_notification_id = latest_id
-        if self._visible:
-            for notification in notifications:
-                self._seen_notifications.add(notification.id)
-            unread = 0
-        else:
-            unread = sum(1 for notification in notifications if notification.id not in self._seen_notifications)
-        if unread != self._unread:
-            self._unread = unread
-            self._notify_unread()
         self._update_notification_banner(view)
         notif_signature = tuple(n.id for n in notifications[:8])
-        if force or notif_signature != self._notif_signature:
+        if self._notif_signature is None or notif_signature != self._notif_signature:
             self._notif_signature = notif_signature
             self._rebuild_notification_list(view)
         history_signature = tuple((e.id, e.status) for e in view.history[:12])
-        if force or history_signature != self._history_signature:
+        if self._history_signature is None or history_signature != self._history_signature:
             self._rebuild_history(view)
 
-        # Rows: rebuild only when order/filter/status metadata changes; update progress in place.
+        # Rows: rebuild only when order/filter/layout fields change; update progress and text in place.
         filtered = self._filtered_items(view.items)
         row_signature = tuple(self._row_signature_for(item) for item in filtered)
-        if force or self._drag_item_id is None and row_signature != self._row_signature:
+        if self._row_signature is None or (self._drag_item_id is None and row_signature != self._row_signature):
             self._rebuild_rows(view)
         else:
             for item in filtered:
@@ -319,6 +348,10 @@ class QueuePanelLifecycleMixin:
         self._row_signature = None
         self._notif_signature = None
         self._history_signature = None
+        self._overall_state = None
+        self._overall_bar_state = None
+        self._button_state = None
+        self._status_strip_sig = None
         self._last_view = None
         self._row_widgets = {}
         self._row_order = []

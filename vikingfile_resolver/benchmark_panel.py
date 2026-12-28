@@ -252,6 +252,8 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._graph_series: list[dict[str, object]] = []
         self._graph_active: dict[str, object] | None = None
         self._graph_dirty = False
+        self._graph_sig: object = None
+        self._graph_job: str | None = None
         self._live_snapshot = None
 
         self._build_ui()
@@ -1677,7 +1679,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                 elif item[0] == "runner_done" and isinstance(item[1], BenchmarkSession):
                     self._handle_runner_done(item[1])
         if changed_graph or self._graph_dirty:
-            self._draw_graph()
+            self._request_graph_draw()
         return processed > 0
 
     def _handle_progress_event(self, event: ProgressEvent) -> bool:
@@ -2074,6 +2076,22 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
 
     def _on_graph_resize(self, _event: object = None) -> None:
         if not self._closed:
+            self._request_graph_draw()
+
+    def _request_graph_draw(self) -> None:
+        """Draw the graphs once on the next idle turn, however many requests arrive."""
+        job = getattr(self, "_graph_job", None)
+        if job is not None or self._closed:
+            return
+        try:
+            self._graph_job = self.after_idle(self._flush_graph_draw)
+        except Exception:
+            self._graph_job = None
+            self._draw_graph()
+
+    def _flush_graph_draw(self) -> None:
+        self._graph_job = None
+        if not self._closed:
             self._draw_graph()
 
     def _draw_graph(self) -> None:
@@ -2087,13 +2105,10 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             self.progress_canvas.configure(bg=c["bg"], highlightthickness=0)
         except Exception:
             pass
-        canvas.delete("all")
-        self.progress_canvas.delete("all")
         width = max(int(canvas.winfo_width()), 340)
         height = max(int(canvas.winfo_height()), 180)
-        left, right, top, bottom = 52, 16, 30, 26
-        plot_w = max(10, width - left - right)
-        plot_h = max(10, height - top - bottom)
+        progress_width = max(int(self.progress_canvas.winfo_width()), 340)
+        progress_height = max(int(self.progress_canvas.winfo_height()), 64)
         series: list[dict[str, object]] = list(self._graph_series)
         if self._graph_active is not None:
             series.append(self._graph_active)
@@ -2102,6 +2117,49 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             points = item.get("points")
             if isinstance(points, list) and len(points) >= 1:
                 usable.append(item)
+        # Clear-and-redraw only when the geometry, palette or plotted points
+        # changed. Progress events and resize notices that add nothing new
+        # then cost nothing.
+        def series_key(item: dict[str, object]) -> tuple[object, ...]:
+            points = item.get("points")
+            progress_points = item.get("progress_points")
+            return (
+                id(item),
+                str(item.get("manager_id") or ""),
+                str(item.get("label") or ""),
+                len(points) if isinstance(points, list) else 0,
+                points[-1] if isinstance(points, list) and points else None,
+                len(progress_points) if isinstance(progress_points, list) else 0,
+                progress_points[-1] if isinstance(progress_points, list) and progress_points else None,
+                item is self._graph_active,
+            )
+
+        presentation = (
+            width,
+            height,
+            progress_width,
+            progress_height,
+            c["bg"],
+            c["accent"],
+            c["text"],
+            c["text_muted"],
+            c["chart_grid"],
+            c["chart_axis"],
+            c["panel_alt"],
+            tuple(sorted((key, value) for key, value in c.items() if key.startswith("mgr_"))),
+        )
+        signature = (presentation, tuple(series_key(item) for item in usable))
+        if signature == getattr(self, "_graph_sig", None):
+            return
+        self._graph_sig = signature
+        try:
+            canvas.delete("all")
+            self.progress_canvas.delete("all")
+        except Exception:
+            return
+        left, right, top, bottom = 52, 16, 30, 26
+        plot_w = max(10, width - left - right)
+        plot_h = max(10, height - top - bottom)
         if not usable:
             canvas.create_text(
                 width / 2,
@@ -2514,7 +2572,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         for label in self.manager_capability_labels.values():
             label.configure(wraplength=capability_wrap)
         if hasattr(self, "graph_canvas"):
-            self._draw_graph()
+            self._request_graph_draw()
 
     def poll(self) -> None:
         if self._closed:
@@ -2524,6 +2582,13 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
 
     def shutdown(self) -> None:
         self._closed = True
+        job = getattr(self, "_graph_job", None)
+        self._graph_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
         if self._cancel_event is not None:
             try:
                 self._cancel_event.set()

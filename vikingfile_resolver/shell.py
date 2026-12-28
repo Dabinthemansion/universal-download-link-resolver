@@ -8,6 +8,7 @@ top bar with the look menu and theme button. It is mixed into ``ui.App``.
 from __future__ import annotations
 
 import logging
+import time
 import tkinter as tk
 
 import customtkinter as ctk
@@ -94,6 +95,7 @@ class ShellMixin:
         self._nav_canvases = {}
         self.tab_buttons = self._nav_canvases
         self._nav_widths = {}
+        self._nav_draw_sig = {}
         self.brand_canvas = None
         self.sidebar = None
         self.sidebar_footer = None
@@ -556,23 +558,52 @@ class ShellMixin:
         canvas = self._nav_canvases.get(key)
         if canvas is None:
             return
-        if str(self._style["shell"]) != "sidebar":
+        try:
+            if not canvas.winfo_exists():
+                return
+        except Exception:
+            return
+        shell = str(self._style["shell"])
+        active = key == self._active_tab
+        hovered = key == self._nav_hover
+        focused = key == self._nav_focus
+        if shell != "sidebar":
+            width = int(canvas.winfo_width())
+            if width < 16:
+                width = int(canvas.cget("width")) or 80
+            height = int(canvas.cget("height")) or 44
+        else:
+            width = int(canvas.winfo_width())
+            if width < 60:
+                width = 200
+            height = 38
+        progress = round(max(0.2, min(1.0, self._nav_progress.get(key, 1.0))), 3) if active else 0.0
+        # The shell is rebuilt on every palette or look change, which clears
+        # this cache. Skip the clear-and-redraw when nothing visible changed.
+        signature = (
+            shell,
+            width,
+            height,
+            active,
+            hovered,
+            focused,
+            progress,
+            self._queue_unread if key == "queue" else 0,
+        )
+        sigs = getattr(self, "_nav_draw_sig", None)
+        if sigs is None:
+            sigs = self._nav_draw_sig = {}
+        if sigs.get(key) == signature:
+            return
+        sigs[key] = signature
+        if shell != "sidebar":
             self._draw_nav_glass(canvas, key)
             return
         c = self.palette
         label = self.NAV_LABELS.get(key, key.title())
         try:
-            if not canvas.winfo_exists():
-                return
-            width = int(canvas.winfo_width())
-            if width < 60:
-                width = 200
-            height = 38
             canvas.configure(bg=c["sidebar"])
             canvas.delete("all")
-            active = key == self._active_tab
-            hovered = key == self._nav_hover
-            focused = key == self._nav_focus
             if active:
                 canvas.create_rectangle(0, 3, width, height - 3, fill=c["wash"], outline="")
             elif hovered:
@@ -636,6 +667,16 @@ class ShellMixin:
         return "break"
 
     def _animate_nav(self, key: str) -> None:
+        # Only the selected item animates: stop jobs left on other items.
+        for other_key, job in list(self._nav_anim_jobs.items()):
+            if other_key == key:
+                continue
+            try:
+                self.after_cancel(job)
+            except Exception:
+                pass
+            self._nav_anim_jobs.pop(other_key, None)
+            self._nav_progress[other_key] = 0.0
         job = self._nav_anim_jobs.pop(key, None)
         if job is not None:
             try:
@@ -643,22 +684,28 @@ class ShellMixin:
             except Exception:
                 pass
         steps = 5
+        interval_ms = 16
+        started = time.monotonic()
 
-        def step(index: int) -> None:
+        def step() -> None:
             if self._closing:
+                self._nav_anim_jobs.pop(key, None)
                 return
+            # Time-based steps keep the same duration when a frame is late.
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+            index = min(steps, 1 + int(elapsed_ms // interval_ms))
             self._nav_progress[key] = index / steps
             self._draw_nav_item(key)
             if index < steps:
                 try:
-                    self._nav_anim_jobs[key] = self.after(16, lambda: step(index + 1))
+                    self._nav_anim_jobs[key] = self.after(interval_ms, step)
                 except Exception:
                     self._nav_anim_jobs.pop(key, None)
             else:
                 self._nav_anim_jobs.pop(key, None)
 
         self._nav_progress[key] = 0.2
-        step(1)
+        step()
 
     # ------------------------------------------------------------------ topbar
     def _build_topbar(self) -> None:
@@ -703,6 +750,11 @@ class ShellMixin:
             bd=0,
         )
         self._topbar_dot.pack(side="left", padx=(0, 6), pady=8)
+        self._topbar_title_state = None
+        self._topbar_status_state = None
+        self._topbar_dot_item = None
+        self._topbar_dot_bg = None
+        self._topbar_dot_color = None
         self.topbar_queue_label = ctk.CTkLabel(
             self.queue_status_frame,
             text="QUEUE · IDLE",
@@ -761,11 +813,14 @@ class ShellMixin:
         title_label = getattr(self, "page_title_label", None)
         if title_label is not None:
             title, kicker = self.NAV_META.get(self._active_tab, (self._active_tab.title(), ""))
-            try:
-                self.page_title_label.configure(text=title)
-                self.page_kicker_label.configure(text=kicker)
-            except Exception:
-                pass
+            state = (title, kicker)
+            if getattr(self, "_topbar_title_state", None) != state:
+                try:
+                    self.page_title_label.configure(text=title)
+                    self.page_kicker_label.configure(text=kicker)
+                    self._topbar_title_state = state
+                except Exception:
+                    pass
         self._update_topbar_status()
 
     def _update_topbar_status(self) -> None:
@@ -802,10 +857,24 @@ class ShellMixin:
             elif total and completed == total:
                 text = "QUEUE · COMPLETE"
                 color = c["success"]
+        label_color = color if color != c["text_dim"] else c["text_muted"]
+        state = (text, label_color, color, c["topbar"])
+        if getattr(self, "_topbar_status_state", None) == state:
+            return
+        self._topbar_status_state = state
         try:
-            label.configure(text=text, text_color=color if color != c["text_dim"] else c["text_muted"])
-            dot.configure(bg=c["topbar"])
-            dot.delete("all")
-            dot.create_oval(1, 1, 9, 9, fill=color, outline="")
+            label.configure(text=text, text_color=label_color)
+            if getattr(self, "_topbar_dot_bg", None) != c["topbar"]:
+                dot.configure(bg=c["topbar"])
+                self._topbar_dot_bg = c["topbar"]
+            # Keep one oval item and recolour it; delete and recreate only once.
+            item = getattr(self, "_topbar_dot_item", None)
+            if item is None:
+                dot.delete("all")
+                self._topbar_dot_item = dot.create_oval(1, 1, 9, 9, fill=color, outline="")
+                self._topbar_dot_color = color
+            elif getattr(self, "_topbar_dot_color", None) != color:
+                dot.itemconfigure(item, fill=color)
+                self._topbar_dot_color = color
         except Exception:
             pass
