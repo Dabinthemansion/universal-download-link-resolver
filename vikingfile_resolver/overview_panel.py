@@ -33,6 +33,7 @@ from .theme import (
     surface_color,
 )
 from .ui_kit import (
+    ChangeGuard,
     empty_art,
     panel,
     primary_button,
@@ -71,25 +72,25 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         self._samples: list[tuple[float, float]] = []
         self._last_sample_at = 0.0
         self._last_poll = 0.0
-        self._active_sig: object = None
-        self._recent_sig: object = None
+        self._active_guard = ChangeGuard()
+        self._recent_guard = ChangeGuard()
         self._active_widgets: dict[str, dict[str, Any]] = {}
         self._active_order: list[str] = []
         self._manager_rows: list[dict[str, object]] = []
         self._width = 1000
         self._wrap_labels: list[ctk.CTkLabel] = []
-        self._chart_sig: object = None
+        self._chart_guard = ChangeGuard()
         self._chart_job: str | None = None
-        self._telemetry_sig: object = None
-        self._overall_bar_state: object = None
-        self._sample_note_text: object = None
+        self._telemetry_guard = ChangeGuard()
+        self._overall_bar_guard = ChangeGuard()
+        self._sample_note_guard = ChangeGuard()
         self._build_ui()
 
     # ------------------------------------------------------------------ layout
     def _build_ui(self) -> None:
         # A rebuild creates a new, empty chart canvas and fresh labels.
-        self._chart_sig = None
-        self._sample_note_text = None
+        self._chart_guard.reset()
+        self._sample_note_guard.reset()
         self._build_telemetry()
         cols = ctk.CTkFrame(self, fg_color="transparent")
         cols.pack(fill="x", padx=28, pady=(10, 0))
@@ -435,8 +436,7 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         # guarded on its own because it grows on every tick while the page is
         # visible, also when every telemetry value stays the same.
         state = (speed_text, progress_text, title, state_text, state_tone, eta_text, counts)
-        if state != self._telemetry_sig:
-            self._telemetry_sig = state
+        if self._telemetry_guard.changed(state):
             self.speed_value.configure(text=speed_text)
             self.progress_pct.configure(text=progress_text)
             self.queue_title.configure(text=title)
@@ -447,12 +447,10 @@ class OverviewPanel(ctk.CTkScrollableFrame):
                 if label is not None:
                     label.configure(text=str(value))
         note_text = f"{len(self._samples)} LIVE SAMPLES"
-        if note_text != self._sample_note_text:
-            self._sample_note_text = note_text
+        if self._sample_note_guard.changed(note_text):
             self.sample_note.configure(text=note_text)
         bar_state = (bar_fraction, bar_color)
-        if bar_state != self._overall_bar_state:
-            self._overall_bar_state = bar_state
+        if self._overall_bar_guard.changed(bar_state):
             self.overall_bar.set(bar_fraction)
             self.overall_bar.configure(progress_color=bar_color)
 
@@ -473,10 +471,9 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         signature = tuple(
             (item.id, item.status, item.priority, item.manager_id) for item in items
         )
-        if signature == self._active_sig:
+        if not self._active_guard.changed(signature):
             self._update_active_rows(items)
             return
-        self._active_sig = signature
         self._clear(self.active_frame)
         if not items:
             self._render_active_empty()
@@ -656,9 +653,8 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         c = self.c
         history = list(getattr(view, "history", []) or [])[:5]
         signature = tuple((entry.id, entry.status) for entry in history)
-        if signature == self._recent_sig:
+        if not self._recent_guard.changed(signature):
             return
-        self._recent_sig = signature
         for child in list(self.recent_frame.winfo_children()):
             child.destroy()
         if not history:
@@ -856,9 +852,8 @@ class OverviewPanel(ctk.CTkScrollableFrame):
             c["text_muted"], c["chart_grid"], c["chart_axis"], c["bg"], c["rule"],
             tuple(samples),
         )
-        if signature == getattr(self, "_chart_sig", None):
+        if not self._chart_guard.changed(signature):
             return
-        self._chart_sig = signature
         try:
             canvas.delete("all")
         except Exception:
@@ -1019,10 +1014,10 @@ class OverviewPanel(ctk.CTkScrollableFrame):
             self._wrap_labels = []
             self._active_widgets = {}
             self._active_order = []
-            self._active_sig = None
-            self._recent_sig = None
-            self._telemetry_sig = None
-            self._overall_bar_state = None
+            self._active_guard.reset()
+            self._recent_guard.reset()
+            self._telemetry_guard.reset()
+            self._overall_bar_guard.reset()
             self._build_ui()
             self._render_managers()
             self._render_hosts()
@@ -1047,10 +1042,10 @@ class OverviewPanel(ctk.CTkScrollableFrame):
             )
         except Exception:
             pass
-        self._active_sig = None
-        self._recent_sig = None
-        self._telemetry_sig = None
-        self._overall_bar_state = None
+        self._active_guard.reset()
+        self._recent_guard.reset()
+        self._telemetry_guard.reset()
+        self._overall_bar_guard.reset()
         self._render_managers()
         self._render_hosts()
         self._refresh(force=True)

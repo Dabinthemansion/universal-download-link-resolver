@@ -59,7 +59,7 @@ from .download_managers import (
 )
 from .download_managers.jdownloader import folderwatch_dir
 from .queue_models import format_eta
-from .ui_kit import heading_text
+from .ui_kit import ChangeGuard, heading_text
 from .theme import (
     FONT_DISPLAY,
     FONT_MONO,
@@ -252,7 +252,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._graph_series: list[dict[str, object]] = []
         self._graph_active: dict[str, object] | None = None
         self._graph_dirty = False
-        self._graph_sig: object = None
+        self._graph_guard = ChangeGuard()
         self._graph_job: str | None = None
         self._live_snapshot = None
 
@@ -2149,9 +2149,8 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             tuple(sorted((key, value) for key, value in c.items() if key.startswith("mgr_"))),
         )
         signature = (presentation, tuple(series_key(item) for item in usable))
-        if signature == getattr(self, "_graph_sig", None):
+        if not self._graph_guard.changed(signature):
             return
-        self._graph_sig = signature
         try:
             canvas.delete("all")
             self.progress_canvas.delete("all")

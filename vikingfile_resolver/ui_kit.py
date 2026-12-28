@@ -287,6 +287,31 @@ def empty_art(canvas: object, c: Mapping[str, str], x: float, y: float, size: fl
         canvas.create_line(x1, y1, x2, y2, fill=c["rule"], width=1)
 
 
+class ChangeGuard:
+    """Remember the state last drawn and skip redraws when it did not change.
+
+    Panels build a small signature tuple of everything that affects a drawing
+    (size, palette, values) and call ``changed(signature)`` before they clear
+    and redraw it. ``reset()`` forces the next call to report a change.
+    """
+
+    __slots__ = ("_state",)
+
+    def __init__(self) -> None:
+        self._state: object = None
+
+    def changed(self, state: object, *, force: bool = False) -> bool:
+        """Return True and remember *state* when it differs from the last state."""
+        if not force and state == self._state:
+            return False
+        self._state = state
+        return True
+
+    def reset(self) -> None:
+        """Forget the last state so the next check reports a change."""
+        self._state = None
+
+
 def collect_tk_garbage() -> None:
     """Finalize discarded Tk variables on the calling (UI) thread.
 

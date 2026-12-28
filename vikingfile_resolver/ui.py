@@ -49,7 +49,7 @@ from .queue_panel import QueuePanel
 from .queue_store import QueueStore
 from .resolver import ResolveOptions, Resolver, normalize_url, redact_url
 from .shell import ShellMixin
-from .ui_kit import glass_frame, primary_button, secondary_button, section_header
+from .ui_kit import ChangeGuard, glass_frame, primary_button, secondary_button, section_header
 from .theme import (
     FONT_DISPLAY,
     FONT_MONO,
@@ -120,7 +120,6 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._log_poll_job: str | None = None
         self._last_wrap_width = 0
         self._resize_job: str | None = None
-        self._pending_window_width = 0
         self._page_resize_widths: dict[str, int] = {}
         self._log_has_content = False
         self._log_queue: "queue.Queue[str]" = queue.Queue()
@@ -135,7 +134,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._nav_focus: str | None = None
         self._nav_progress: dict[str, float] = {}
         self._nav_anim_jobs: dict[str, str] = {}
-        self._nav_draw_sig: dict[str, tuple[object, ...]] = {}
+        self._nav_guards: dict[str, ChangeGuard] = {}
         self._queue_unread = 0
         self._last_topbar_update = 0.0
         self._banner_state: tuple[str, str, str, str | None] = ("info", "", "", None)
@@ -405,9 +404,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._update_topbar()
 
         content_w = self._content_width()
-        resized_now = False
-        palette_dirty = bool(getattr(target_page, "_palette_dirty", False))
-        if palette_dirty:
+        if getattr(target_page, "_palette_dirty", False):
             try:
                 if target_page is getattr(self, "overview_panel", None):
                     # Overview rebuilds from the palette so card and shell
@@ -416,23 +413,17 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
                 else:
                     target_page.apply_palette(self.palette)
                 target_page._palette_dirty = False
-                on_resize = getattr(target_page, "on_resize", None)
-                if callable(on_resize):
-                    on_resize(content_w)
-                    self._page_resize_widths[key] = content_w
-                    resized_now = True
+                # A rebuilt page has fresh labels, so re-apply the width.
+                self._resize_page(key, content_w, force=True)
             except Exception:
                 log.exception("Page theme update failed")
-        if not palette_dirty and not resized_now:
+        else:
             # Hidden pages skipped resize work while they were off screen;
             # catch up once, before this page is painted.
-            on_resize = getattr(target_page, "on_resize", None)
-            if callable(on_resize) and self._page_resize_widths.get(key) != content_w:
-                try:
-                    on_resize(content_w)
-                    self._page_resize_widths[key] = content_w
-                except Exception:
-                    log.debug("Page resize failed for %s", key, exc_info=True)
+            try:
+                self._resize_page(key, content_w)
+            except Exception:
+                log.debug("Page resize failed for %s", key, exc_info=True)
         if key == "resolver" and getattr(self, "_resolver_needs_rebuild", False):
             self._resolver_needs_rebuild = False
             try:
@@ -465,23 +456,35 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             if focus_entry and not self._resolving:
                 self.after_idle(self._focus_entry_for_paste)
 
-    def _content_width(self) -> int:
-        try:
-            width = int(self.winfo_width())
-        except Exception:
-            width = 1320
+    def _content_width(self, window_width: int | None = None) -> int:
+        if window_width is None:
+            try:
+                window_width = int(self.winfo_width())
+            except Exception:
+                window_width = 1320
         shell = str(getattr(self, "_style", {}).get("shell", "sidebar"))
         nav_w = int(self._style["nav_width"]) if shell != "dock" else 0
-        return max(640, width - nav_w)
+        return max(640, int(window_width) - nav_w)
+
+    def _resize_page(self, key: str, content_w: int, *, force: bool = False) -> None:
+        """Give one page the content width unless it already has that width."""
+        page = getattr(self, "_pages", {}).get(key)
+        on_resize = getattr(page, "on_resize", None)
+        if not callable(on_resize):
+            return
+        if not force and self._page_resize_widths.get(key) == content_w:
+            return
+        on_resize(content_w)
+        self._page_resize_widths[key] = content_w
 
     def _refresh_page_wraps(self) -> None:
         content_w = self._content_width()
-        for key, page in getattr(self, "_pages", {}).items():
-            if key == "resolver" or page is None:
+        for key in getattr(self, "_pages", {}):
+            if key == "resolver":
                 continue
             try:
-                page.on_resize(content_w)
-                self._page_resize_widths[key] = content_w
+                # A look change can alter card insets without a width change.
+                self._resize_page(key, content_w, force=True)
             except Exception:
                 pass
 
@@ -1895,16 +1898,13 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
     def _on_window_configure(self, event: tk.Event) -> None:
         if event.widget is not self:
             return
-        width = int(event.width)
-        if width == self._pending_window_width:
-            return
-        if abs(width - self._last_wrap_width) < 6 and self._resize_job is None:
-            return
-        self._pending_window_width = width
         if self._resize_job is not None:
             return
-        # Coalesce resize events into one layout pass that uses the newest
-        # width. A window drag sends many <Configure> events per frame.
+        width = int(event.width)
+        if abs(width - self._last_wrap_width) < 6:
+            return
+        # Coalesce resize events into one layout pass. The callback reads the
+        # current window width, so a window drag applies only the newest size.
         try:
             self._resize_job = self.after_idle(self._apply_window_resize)
         except (RuntimeError, tk.TclError):
@@ -1914,31 +1914,21 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._resize_job = None
         if self._closing:
             return
-        width = int(self._pending_window_width or 0)
-        if width <= 0:
-            try:
-                width = int(self.winfo_width())
-            except Exception:
-                return
+        try:
+            width = int(self.winfo_width())
+        except Exception:
+            return
         if width == self._last_wrap_width:
             return
         self._last_wrap_width = width
-        shell = str(getattr(self, "_style", {}).get("shell", "sidebar"))
-        nav_w = int(self._style["nav_width"]) if shell != "dock" else 0
-        content_w = max(640, width - nav_w)
+        content_w = self._content_width(width)
         self._apply_resolver_window_wraps(content_w)
-        self._page_resize_widths["resolver"] = content_w
         # Only the visible page lays out now. Hidden pages keep their old
         # layout and take the new width in _show_tab() when they appear.
-        active_page = self._pages.get(self._active_tab)
-        if active_page is not None:
-            on_resize = getattr(active_page, "on_resize", None)
-            if callable(on_resize):
-                try:
-                    on_resize(content_w)
-                    self._page_resize_widths[self._active_tab] = content_w
-                except Exception:
-                    log.debug("Page resize failed for %s", self._active_tab, exc_info=True)
+        try:
+            self._resize_page(self._active_tab, content_w, force=True)
+        except Exception:
+            log.debug("Page resize failed for %s", self._active_tab, exc_info=True)
 
     def _apply_resolver_window_wraps(self, content_w: int) -> None:
         content_wrap = max(280, content_w - 130)

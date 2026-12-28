@@ -29,6 +29,7 @@ from .queue_panel_widgets import QueuePanelWidgetsMixin
 from .queue_rows import QueuePanelRowsMixin
 from .queue_store import QueueStore
 from .theme import normalize_accent, palette_for
+from .ui_kit import ChangeGuard
 
 log = logging.getLogger(__name__)
 
@@ -80,10 +81,10 @@ class QueuePanel(
         self._notif_signature: tuple[object, ...] | None = None
         self._history_signature: tuple[object, ...] | None = None
         self._row_signature: tuple[object, ...] | None = None
-        self._overall_state: tuple[object, ...] | None = None
-        self._overall_bar_state: tuple[object, ...] | None = None
-        self._button_state: tuple[bool, bool, bool] | None = None
-        self._status_strip_sig: tuple[object, ...] | None = None
+        self._overall_guard = ChangeGuard()
+        self._overall_bar_guard = ChangeGuard()
+        self._button_guard = ChangeGuard()
+        self._status_strip_guard = ChangeGuard()
         self._row_widgets: dict[str, dict[str, object]] = {}
         self._row_order: list[tuple[str, object]] = []
         self._search_text = ""

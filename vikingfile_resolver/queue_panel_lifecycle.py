@@ -33,8 +33,8 @@ class QueuePanelLifecycleMixin:
     ``_theme_dirty``, ``_closed``, ``_visible``, ``_width``, ``_last_poll``,
     ``_last_view``, ``_unread``, ``_seen_notifications``,
     ``_latest_notification_id``, ``_notif_signature``, ``_history_signature``,
-    ``_row_signature``, ``_overall_state``, ``_overall_bar_state``,
-    ``_button_state``, ``_status_strip_sig``, ``_row_widgets``, ``_row_order``,
+    ``_row_signature``, ``_overall_guard``, ``_overall_bar_guard``,
+    ``_button_guard``, ``_status_strip_guard``, ``_row_widgets``, ``_row_order``,
     ``_wrap_labels``, ``_drag_item_id``, ``_drag_target``, ``_drag_highlight_id``,
     ``_search_text``, ``_filter_value``, ``_add_text``, ``_loading_settings``,
     ``_get_result`` and ``_on_theme_change``) come from ``queue_panel.QueuePanel``;
@@ -67,9 +67,8 @@ class QueuePanelLifecycleMixin:
                 parts = [(count, c[role]) for count, role in status_strip_parts(view)]
             # Redraw only when the strip geometry, palette or counts changed.
             signature = (width, height, c["bg"], c["track"], tuple(parts))
-            if signature == getattr(self, "_status_strip_sig", None):
+            if not self._status_strip_guard.changed(signature):
                 return
-            self._status_strip_sig = signature
             canvas.delete("all")
             canvas.configure(bg=c["bg"])
             if view is None:
@@ -162,15 +161,13 @@ class QueuePanelLifecycleMixin:
                 badge_text,
                 badge_fg,
             )
-            if force or overall_state != getattr(self, "_overall_state", None):
-                self._overall_state = overall_state
+            if self._overall_guard.changed(overall_state, force=force):
                 self.overall_title.configure(text=overall_state[0])
                 self.overall_counts.configure(text=overall_state[1])
                 self.overall_stats.configure(text=overall_state[2])
                 self.overview_badge.configure(text=badge_text, fg_color="transparent", text_color=badge_fg)
             bar_state = (overall_fraction, bar_color)
-            if force or bar_state != getattr(self, "_overall_bar_state", None):
-                self._overall_bar_state = bar_state
+            if self._overall_bar_guard.changed(bar_state, force=force):
                 self.overall_bar.set(overall_fraction)
                 self.overall_bar.configure(progress_color=bar_color)
             self._draw_status_strip()
@@ -179,8 +176,7 @@ class QueuePanelLifecycleMixin:
 
         if hasattr(self, "pause_all_button") and self.pause_all_button.winfo_exists():
             button_state = (can_pause, bool(view.paused_count), bool(view.completed_count))
-            if force or button_state != getattr(self, "_button_state", None):
-                self._button_state = button_state
+            if self._button_guard.changed(button_state, force=force):
                 self.pause_all_button.configure(state="normal" if can_pause else "disabled")
                 self.resume_all_button.configure(state="normal" if view.paused_count else "disabled")
                 self.clear_completed_button.configure(state="normal" if view.completed_count else "disabled")
@@ -348,10 +344,10 @@ class QueuePanelLifecycleMixin:
         self._row_signature = None
         self._notif_signature = None
         self._history_signature = None
-        self._overall_state = None
-        self._overall_bar_state = None
-        self._button_state = None
-        self._status_strip_sig = None
+        self._overall_guard.reset()
+        self._overall_bar_guard.reset()
+        self._button_guard.reset()
+        self._status_strip_guard.reset()
         self._last_view = None
         self._row_widgets = {}
         self._row_order = []

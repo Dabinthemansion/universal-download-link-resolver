@@ -24,7 +24,7 @@ from .theme import (
     draw_brand_mark,
     rounded_rect,
 )
-from .ui_kit import glass_frame
+from .ui_kit import ChangeGuard, glass_frame
 
 log = logging.getLogger(__name__)
 
@@ -95,7 +95,7 @@ class ShellMixin:
         self._nav_canvases = {}
         self.tab_buttons = self._nav_canvases
         self._nav_widths = {}
-        self._nav_draw_sig = {}
+        self._nav_guards = {}
         self.brand_canvas = None
         self.sidebar = None
         self.sidebar_footer = None
@@ -579,7 +579,7 @@ class ShellMixin:
             height = 38
         progress = round(max(0.2, min(1.0, self._nav_progress.get(key, 1.0))), 3) if active else 0.0
         # The shell is rebuilt on every palette or look change, which clears
-        # this cache. Skip the clear-and-redraw when nothing visible changed.
+        # these guards. Skip the clear-and-redraw when nothing visible changed.
         signature = (
             shell,
             width,
@@ -590,12 +590,8 @@ class ShellMixin:
             progress,
             self._queue_unread if key == "queue" else 0,
         )
-        sigs = getattr(self, "_nav_draw_sig", None)
-        if sigs is None:
-            sigs = self._nav_draw_sig = {}
-        if sigs.get(key) == signature:
+        if not self._nav_guards.setdefault(key, ChangeGuard()).changed(signature):
             return
-        sigs[key] = signature
         if shell != "sidebar":
             self._draw_nav_glass(canvas, key)
             return
@@ -750,8 +746,8 @@ class ShellMixin:
             bd=0,
         )
         self._topbar_dot.pack(side="left", padx=(0, 6), pady=8)
-        self._topbar_title_state = None
-        self._topbar_status_state = None
+        self._topbar_title_guard = ChangeGuard()
+        self._topbar_status_guard = ChangeGuard()
         self._topbar_dot_item = None
         self._topbar_dot_bg = None
         self._topbar_dot_color = None
@@ -814,13 +810,12 @@ class ShellMixin:
         if title_label is not None:
             title, kicker = self.NAV_META.get(self._active_tab, (self._active_tab.title(), ""))
             state = (title, kicker)
-            if getattr(self, "_topbar_title_state", None) != state:
+            if self._topbar_title_guard.changed(state):
                 try:
                     self.page_title_label.configure(text=title)
                     self.page_kicker_label.configure(text=kicker)
-                    self._topbar_title_state = state
                 except Exception:
-                    pass
+                    self._topbar_title_guard.reset()
         self._update_topbar_status()
 
     def _update_topbar_status(self) -> None:
@@ -859,9 +854,8 @@ class ShellMixin:
                 color = c["success"]
         label_color = color if color != c["text_dim"] else c["text_muted"]
         state = (text, label_color, color, c["topbar"])
-        if getattr(self, "_topbar_status_state", None) == state:
+        if not self._topbar_status_guard.changed(state):
             return
-        self._topbar_status_state = state
         try:
             label.configure(text=text, text_color=label_color)
             if getattr(self, "_topbar_dot_bg", None) != c["topbar"]:
