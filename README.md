@@ -165,7 +165,7 @@ Token handling rules enforced in code:
 
 ## Run the app
 
-**Executable:** double-click `dist\Universal Download Link Resolver.exe`, or download the published pre-release from the [v2.2.0-pre.3 release](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.3).
+**Executable:** double-click `dist\Universal Download Link Resolver.exe`, or download the latest published pre-release from the [releases page](https://github.com/Dabinthemansion/universal-download-link-resolver/releases).
 
 The executable is not code-signed. Windows SmartScreen may show a warning for an unknown publisher; choose **More info → Run anyway** if you trust this source.
 
@@ -573,7 +573,7 @@ Update checking is off by default. Turn it on in **Settings > 04 / Software Upda
 
 - **Request:** one HTTPS `GET` to `https://api.github.com/repos/Dabinthemansion/universal-download-link-resolver/releases?per_page=20`. The headers are the User-Agent `Universal Download Link Resolver/2.2.0` (app name and version), `Accept: application/vnd.github+json` and `X-GitHub-Api-Version: 2022-11-28`. The request sends no cookies, tokens, links, settings or identifiers. GitHub can see your IP address, as with any web request.
 - **Limits:** the request uses a 6-second socket timeout and reads at most 512 KiB. Redirects are not followed. HTTPS certificates are checked with the system trust store.
-- **Comparison:** release tags are read as Semantic Versioning values (major.minor.patch, with an optional pre-release part). Drafts and invalid tags are skipped; pre-releases are included because this project publishes pre-releases. `v2.3.0-pre.1` is newer than `2.2.0`, and `v2.2.0-pre.3` is older than `2.2.0`. The current app reports version 2.2.0, so the public `v2.2.0-pre.3` release does not trigger a notice; the next release with a higher version does.
+- **Comparison:** release tags are read as Semantic Versioning values (major.minor.patch, with an optional pre-release part). Drafts and invalid tags are skipped; pre-releases are included because this project publishes pre-releases. `v2.3.0-pre.1` is newer than `2.2.0`, and `v2.2.0-pre.4` is older than `2.2.0`. The current app reports version 2.2.0, so public `v2.2.0-pre.*` pre-releases do not trigger a notice; the next release with a higher version does.
 - **Notice:** when a newer release exists, a slim notice appears under the top bar: **Update available: vX** with **Open release page** and **Dismiss**. **Open release page** opens the release page on `github.com` in the default browser; other addresses are refused. Nothing is downloaded or installed automatically. **Dismiss** hides the notice for that release; it stays hidden on later automatic checks until you select **Check now**, turn the switch off and on, or restart the app.
 - **Settings status:** while a check runs, after it finishes and on errors, **Settings > 04 / Software Updates** shows one line: the newer release, "No newer release was found" with the running and highest published versions, or the reason the check failed. The app keeps working when a check fails.
 - **Reply fields:** only the tag (up to 64 characters) and a `github.com` release page URL from this repository are shown or opened. The name is read but not shown, and other URLs fall back to the tag page URL. Release notes and bodies are not used or saved. A reply that is too large, not JSON or not a list is rejected.
@@ -601,7 +601,7 @@ The spec bundles `assets\app.ico`, `assets\version_info.txt`, CustomTkinter's th
 
 ## Tests on GitHub and release automation
 
-`.github/workflows/tests.yml` runs the unit tests on GitHub on every push and from the **Actions** tab (`workflow_dispatch`). The workflow uses a Windows runner, Python 3.15, read-only repository access and the pinned actions `actions/checkout@v7` and `actions/setup-python@v7`; it installs `requirements.txt` and runs `python -m unittest discover -s tests -v`. It does not run the UI smoke check or the preview tool, because they need Pillow and a desktop. The live aria2c tests skip themselves when aria2c is not installed on the runner. The workflow has not run on GitHub yet: nothing has been pushed.
+`.github/workflows/tests.yml` runs the unit tests on GitHub on every push and from the **Actions** tab (`workflow_dispatch`). The workflow uses a Windows runner, Python 3.15, read-only repository access and the pinned actions `actions/checkout@v7` and `actions/setup-python@v7`; it installs `requirements.txt` and runs `python -m unittest discover -s tests -v`. It does not run the UI smoke check or the preview tool, because they need Pillow and a desktop. The workflow runs on every push, including release tags. The Windows runner includes aria2c, so the live aria2c tests run there; they skip themselves only when aria2c is not installed.
 
 `tools/release.py` builds, packs, hashes and records one release from one set of facts:
 

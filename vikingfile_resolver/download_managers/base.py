@@ -569,7 +569,7 @@ class ProcessBenchmarkDriver(BenchmarkDriver):
             return
         try:
             if process.poll() is None:  # type: ignore[union-attr]
-                process.terminate()  # type: ignore[union-attr]
+                self._terminate_process_tree(process)  # type: ignore[arg-type]
                 try:
                     process.wait(timeout=2.0)  # type: ignore[union-attr]
                 except Exception:
@@ -581,6 +581,27 @@ class ProcessBenchmarkDriver(BenchmarkDriver):
         except Exception:
             pass
         self._close_stream()
+
+    @staticmethod
+    def _terminate_process_tree(process: subprocess.Popen) -> None:
+        """Stop a manager process and any child it started through a launcher shim."""
+        if os.name == "nt":
+            taskkill = shutil.which("taskkill")
+            if taskkill:
+                try:
+                    subprocess.run(
+                        [taskkill, "/F", "/T", "/PID", str(process.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        timeout=5.0,
+                        check=False,
+                    )
+                    if process.poll() is not None:
+                        return
+                except Exception:
+                    pass
+        process.terminate()
 
     def interrupt(self) -> None:
         self._stop_process()
