@@ -79,8 +79,6 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         self._manager_rows: list[dict[str, object]] = []
         self._manager_sig: tuple[object, ...] | None = None
         self._host_sig: tuple[object, ...] | None = None
-        self._last_directory_at = 0.0
-        self._paths_key: tuple[object, ...] | None = None
         self._width = 1000
         self._wrap_labels: list[ctk.CTkLabel] = []
         self._chart_guard = ChangeGuard()
@@ -363,23 +361,13 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         self._refresh()
 
     def _refresh_directories(self) -> None:
-        # Detection scans PATH, so skip it when it just ran. The row builders
-        # compare their own data and rebuild only when something changed.
-        engine = getattr(getattr(self.app, "queue_panel", None), "engine", None)
-        paths_key = tuple(sorted(dict(getattr(engine, "manual_paths", {}) or {}).items()))
-        now = time.monotonic()
-        if (
-            now - self._last_directory_at >= 1.0
-            or paths_key != self._paths_key
-            or not self._manager_rows
-        ):
-            try:
-                self._manager_rows = manager_directory(self.app)
-            except Exception:
-                log.exception("Overview manager detection failed")
-                self._manager_rows = []
-            self._last_directory_at = now
-            self._paths_key = paths_key
+        # The queue engine owns the manager detection cache, so this only
+        # asks for the rows; the builders below rebuild on changes only.
+        try:
+            self._manager_rows = manager_directory(self.app)
+        except Exception:
+            log.exception("Overview manager detection failed")
+            self._manager_rows = []
         self._render_managers()
         self._render_hosts()
 

@@ -7,7 +7,7 @@ and manager detection. No connectivity or performance value is invented.
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, Mapping
 
 from .download_managers import get_manager, manager_ids
 from .provider_loader import loaded_extension_ids
@@ -138,13 +138,45 @@ def provider_directory() -> list[dict[str, object]]:
     return rows
 
 
-def manager_directory(app: Any) -> list[dict[str, object]]:
-    """Return manager rows from real detection and capability data."""
-    engine = getattr(getattr(app, "queue_panel", None), "engine", None)
+def _manager_engine(app: Any) -> Any:
+    """Return the queue engine that owns the shared manager cache, if any."""
+    return getattr(getattr(app, "queue_panel", None), "engine", None)
+
+
+def detect_managers(
+    app: Any,
+    manual_paths: Mapping[str, str] | None = None,
+    *,
+    force: bool = False,
+) -> list[Any]:
+    """Return detected managers through the queue engine's one shared cache.
+
+    Every panel asks here. The engine clears the cache when the manual
+    program paths change, and ``force=True`` makes a fresh scan for the
+    explicit refresh buttons. Without an engine, detect directly.
+    """
+    engine = _manager_engine(app)
+    if engine is not None:
+        return engine.available_managers(manual_paths=manual_paths, force=force)
+    from .download_managers import list_manager_info
+
+    return list_manager_info(manual_paths=manual_paths)
+
+
+def sync_manual_paths(app: Any, paths: Mapping[str, str] | None) -> None:
+    """Apply edited manual program paths to the shared detection cache owner."""
+    engine = _manager_engine(app)
+    if engine is not None:
+        engine.set_manual_paths(paths)
+
+
+def manager_directory(app: Any, *, force: bool = False) -> list[dict[str, object]]:
+    """Return manager rows from the shared detection cache and capability data."""
+    engine = _manager_engine(app)
     infos: dict[str, Any] = {}
     if engine is not None:
         try:
-            infos = {str(getattr(info, "id", "")): info for info in engine.available_managers()}
+            infos = {str(getattr(info, "id", "")): info for info in detect_managers(app, force=force)}
         except Exception:
             infos = {}
     rows: list[dict[str, object]] = []

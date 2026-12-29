@@ -177,7 +177,6 @@ BasePage = _BasePage
 class ManagersPanel(_BasePage):
     def __init__(self, master: object, *, app: Any) -> None:
         self._rows_sig: tuple[object, ...] | None = None
-        self._last_detected = 0.0
         super().__init__(master, app=app)
 
     def _build_ui(self) -> None:
@@ -194,7 +193,9 @@ class ManagersPanel(_BasePage):
             wrap=self._width - 100,
         )
         self._track(sub)
-        secondary_button(header, c, "Refresh detection", self.refresh, width=128, height=28).pack(side="right")
+        secondary_button(header, c, "Refresh detection", self._on_refresh_clicked, width=128, height=28).pack(
+            side="right"
+        )
         self.list_frame = ctk.CTkFrame(inner, fg_color="transparent")
         self.list_frame.pack(fill="x", pady=(2, 0))
         self.status_label = ctk.CTkLabel(
@@ -302,19 +303,20 @@ class ManagersPanel(_BasePage):
             rows = manager_directory(self.app)
         except Exception:
             return
-        self._last_detected = now
         if self._rows_signature(rows) != self._rows_sig:
             self.refresh(rows)
 
-    def refresh(self, rows: list[dict[str, object]] | None = None) -> None:
+    def _on_refresh_clicked(self) -> None:
+        self.refresh(force=True)
+
+    def refresh(self, rows: list[dict[str, object]] | None = None, *, force: bool = False) -> None:
         c = self.c
         if rows is None:
             try:
-                rows = manager_directory(self.app)
+                rows = manager_directory(self.app, force=force)
             except Exception:
                 log.exception("Manager page detection failed")
                 rows = []
-            self._last_detected = time.monotonic()
         signature = self._rows_signature(rows)
         if signature == self._rows_sig:
             return
@@ -425,9 +427,9 @@ class ManagersPanel(_BasePage):
             self.refresh()
 
     def on_show(self) -> None:
-        # Skip a second detection when the page was shown a moment ago.
-        if self._rows_sig is None or time.monotonic() - self._last_detected >= 1.0:
-            self.refresh()
+        # The engine reuses a recent detection, so this only rebuilds the rows
+        # when the result changed.
+        self.refresh()
 
 
 # --------------------------------------------------------------------------

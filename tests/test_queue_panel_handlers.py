@@ -88,6 +88,7 @@ class _FakeEngine:
         self.add_call: dict[str, object] = {}
         self.add_result: object | None = None
         self.add_resolved_call: dict[str, object] = {}
+        self.manager_force_calls: list[bool] = []
         self.pause_result = ""
         self.resume_result = ""
         self.clear_completed_count = 0
@@ -102,7 +103,8 @@ class _FakeEngine:
             setattr(self.settings, key, value)
         return self.settings
 
-    def available_managers(self) -> list[object]:
+    def available_managers(self, *, manual_paths: object = None, force: bool = False) -> list[object]:
+        self.manager_force_calls.append(force)
         return list(self.managers)
 
     def recommend_manager(self, manager_infos: object = None) -> object | None:
@@ -434,6 +436,7 @@ class QueuePanelHandlersTests(unittest.TestCase):
 
         del self.host.managers_status
         self.host._refresh_managers_ui()
+        self.assertEqual(self.engine.manager_force_calls, [False, False])
 
     def test_routing_hint_covers_manual_override_recommendation_and_no_manager(self) -> None:
         self.host._update_routing_hint()
@@ -619,6 +622,7 @@ class QueuePanelHandlersTests(unittest.TestCase):
     def test_managers_handlers_refresh_and_default_manager_messages(self) -> None:
         self.host._on_refresh_managers()
         self.assertEqual(self.host.sync_calls, 1)
+        self.assertEqual(self.engine.manager_force_calls, [True])
         self.assertEqual(
             self.host.add_status.options,
             {"text": "Manager detection refreshed.", "text_color": "#muted"},

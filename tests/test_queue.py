@@ -1484,6 +1484,171 @@ class QueueEngineTests(QueueTestCase):
         self.assertEqual(done_a.id, item_a.id)
         self.assertEqual(Path(done_a.output_path).stat().st_size, 400)
 
+    def _manager_cache_engine(self) -> DownloadQueue:
+        store = QueueStore(self.root / "manager-cache")
+        engine = DownloadQueue(store, env={"PATH": ""}, use_registry=False, autostart=False)
+        self._engines.append(engine)
+        return engine
+
+    @staticmethod
+    def _fake_manager_info() -> object:
+        from types import SimpleNamespace
+
+        return SimpleNamespace(id="aria2", ready=True, executable="aria2c.exe")
+
+    def test_available_managers_share_one_cache_until_ttl_or_force(self) -> None:
+        from vikingfile_resolver import queue_engine
+
+        engine = self._manager_cache_engine()
+        calls: list[dict[str, object]] = []
+        info = self._fake_manager_info()
+
+        def fake_detect(*, manual_paths=None, env=None, use_registry=True):
+            calls.append(
+                {"paths": dict(manual_paths or {}), "env": dict(env or {}), "registry": use_registry}
+            )
+            return [info]
+
+        with mock.patch("vikingfile_resolver.download_managers.list_manager_info", side_effect=fake_detect):
+            first = engine.available_managers()
+            first.clear()  # Callers get their own list; the cache stays intact.
+            second = engine.available_managers()
+            self.assertEqual([item.id for item in second], ["aria2"])
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["paths"], {})
+            self.assertEqual(calls[0]["env"], {"PATH": ""})
+            self.assertIs(calls[0]["registry"], False)
+            engine.available_managers(force=True)
+            self.assertEqual(len(calls), 2)
+            with mock.patch.object(queue_engine, "MANAGER_DETECTION_TTL_S", 0.0):
+                engine.available_managers()
+            self.assertEqual(len(calls), 3)
+
+    def test_manual_path_changes_clear_the_shared_manager_cache(self) -> None:
+        engine = self._manager_cache_engine()
+        calls: list[dict[str, object]] = []
+        info = self._fake_manager_info()
+
+        def fake_detect(*, manual_paths=None, env=None, use_registry=True):
+            calls.append(dict(manual_paths or {}))
+            return [info]
+
+        with mock.patch("vikingfile_resolver.download_managers.list_manager_info", side_effect=fake_detect):
+            engine.set_manual_paths({"aria2": "D:/tools/aria2c.exe"})
+            engine.available_managers()
+            engine.available_managers()
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0], {"aria2": "D:/tools/aria2c.exe"})
+            # The same paths again keep the cache; new paths clear it.
+            engine.set_manual_paths({"aria2": "D:/tools/aria2c.exe"})
+            engine.available_managers()
+            self.assertEqual(len(calls), 1)
+            engine.set_manual_paths({"aria2": "E:/bin/aria2c.exe"})
+            engine.available_managers()
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[1], {"aria2": "E:/bin/aria2c.exe"})
+            # A call with its own path set (Benchmark page) uses its own key.
+            engine.available_managers(manual_paths={"FDM": "C:/fdm.exe"})
+            engine.available_managers(manual_paths={"fdm": "C:/fdm.exe"})
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[2], {"fdm": "C:/fdm.exe"})
+            # Removing the manual paths is a change too.
+            engine.set_manual_paths({})
+            engine.available_managers()
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(calls[3], {})
+
+    def test_failed_manager_detection_is_not_cached(self) -> None:
+        engine = self._manager_cache_engine()
+        info = self._fake_manager_info()
+        outcomes: list[object] = [RuntimeError("boom"), [info], RuntimeError("boom again")]
+        calls: list[int] = []
+
+        def fake_detect(*, manual_paths=None, env=None, use_registry=True):
+            calls.append(1)
+            outcome = outcomes[len(calls) - 1]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        with mock.patch("vikingfile_resolver.download_managers.list_manager_info", side_effect=fake_detect):
+            self.assertEqual(engine.available_managers(), [])
+            self.assertEqual([item.id for item in engine.available_managers()], ["aria2"])
+            self.assertEqual(len(calls), 2)
+            # A failed forced refresh drops the older cached result.
+            self.assertEqual(engine.available_managers(force=True), [])
+            self.assertEqual(len(calls), 3)
+            outcomes.append([info])
+            self.assertEqual([item.id for item in engine.available_managers()], ["aria2"])
+            self.assertEqual(len(calls), 4)
+
+    def test_catalog_manager_rows_share_the_engine_cache(self) -> None:
+        from types import SimpleNamespace
+        from vikingfile_resolver import catalog
+
+        engine = self._manager_cache_engine()
+        app = SimpleNamespace(queue_panel=SimpleNamespace(engine=engine))
+        info = SimpleNamespace(
+            id="aria2",
+            ready=True,
+            executable="C:/tools/aria2c.exe",
+            message="",
+            source="manual",
+            capabilities=get_manager("aria2").capabilities,
+        )
+        calls: list[dict[str, object]] = []
+
+        def fake_detect(*, manual_paths=None, env=None, use_registry=True):
+            calls.append(dict(manual_paths or {}))
+            return [info]
+
+        with mock.patch("vikingfile_resolver.download_managers.list_manager_info", side_effect=fake_detect):
+            rows = catalog.manager_directory(app)
+            row = next(item for item in rows if item["id"] == "aria2")
+            self.assertEqual(row["state"], "READY")
+            self.assertEqual(row["path"], "C:/tools/aria2c.exe")
+            catalog.manager_directory(app)
+            self.assertEqual(len(calls), 1)
+            # A manual path edit synced through the catalog clears the cache.
+            catalog.sync_manual_paths(app, {"fdm": "C:/fdm.exe"})
+            catalog.manager_directory(app)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[1], {"fdm": "C:/fdm.exe"})
+            catalog.detect_managers(app, {"aria2": "D:/aria2c.exe"})
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[2], {"aria2": "D:/aria2c.exe"})
+            catalog.manager_directory(app, force=True)
+            self.assertEqual(len(calls), 4)
+            # Without an engine the helper still detects directly.
+            catalog.detect_managers(None, {"fdm": "C:/fdm.exe"})
+            self.assertEqual(len(calls), 5)
+            self.assertEqual(calls[4], {"fdm": "C:/fdm.exe"})
+
+    def test_benchmark_path_edit_reaches_the_engine_through_catalog(self) -> None:
+        from types import SimpleNamespace
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        engine = self._manager_cache_engine()
+        app = SimpleNamespace(queue_panel=SimpleNamespace(engine=engine))
+        dummy = SimpleNamespace(_app=app)
+        BenchmarkPanel._sync_engine_paths(dummy, {"aria2": "D:/tools/aria2c.exe"})
+        self.assertEqual(dict(engine.manual_paths), {"aria2": "D:/tools/aria2c.exe"})
+        self.assertIsNone(engine._manager_cache)
+        # An app without a queue panel is ignored.
+        BenchmarkPanel._sync_engine_paths(SimpleNamespace(_app=None), {"aria2": "x"})
+
+    def test_managers_refresh_click_requests_a_forced_scan(self) -> None:
+        from vikingfile_resolver.info_panels import ManagersPanel
+
+        calls: list[bool] = []
+
+        class DummyPanel:
+            def refresh(self, *, force: bool = False) -> None:
+                calls.append(force)
+
+        ManagersPanel._on_refresh_clicked(DummyPanel())
+        self.assertEqual(calls, [True])
+
 
 class QueueLiveTests(QueueTestCase):
     def test_real_aria2c_queue_download_pause_resume_and_completion(self) -> None:

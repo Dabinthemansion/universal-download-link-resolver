@@ -143,14 +143,10 @@ class QueuePanel(
         return {}
 
     def _sync_manual_paths(self) -> None:
+        # The engine clears its shared manager detection cache when the
+        # program paths change.
         try:
-            paths = self._benchmark_manual_paths()
-            before = dict(getattr(self.engine, "manual_paths", {}) or {})
-            self.engine.set_manual_paths(paths)
-            after = dict(getattr(self.engine, "manual_paths", {}) or {})
-            if after != before:
-                # Program paths changed: the next refresh must detect again.
-                self._managers_detected_at = 0.0
+            self.engine.set_manual_paths(self._benchmark_manual_paths())
         except Exception:
             pass
 

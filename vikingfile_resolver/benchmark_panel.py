@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import queue
 import threading
-import time
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -46,13 +45,13 @@ from .benchmark import (
 )
 from .analytics import build_live_analytics
 from .benchmark_store import BenchmarkStore, BenchmarkStoreError
+from .catalog import detect_managers, sync_manual_paths
 from .download_managers import (
     DownloadTask,
     HandoffResult,
     ManagerError,
     ManagerInfo,
     get_manager,
-    list_manager_info,
     manager_ids,
     managers as all_managers,
     parse_header_input,
@@ -203,6 +202,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         master: object,
         *,
         get_result: Callable[[], object | None],
+        app: object | None = None,
         theme: str = "light",
         accent: str = "ember",
         palette: dict[str, str] | None = None,
@@ -219,6 +219,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         )
         self.c: dict[str, str] = palette_for("light", "ember")
         self._get_result = get_result
+        self._app = app
         self._closed = False
         self._wrapping_labels: list[ctk.CTkLabel] = []
         self._active_config: BenchmarkConfig | None = None
@@ -231,8 +232,6 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._live_summaries: dict[str, ManagerSummary] = {}
         self._manager_infos: dict[str, ManagerInfo] = {}
         self._can_benchmark: dict[str, bool] = {}
-        self._manager_cache_key: tuple[object, ...] | None = None
-        self._manager_cache_at = 0.0
         self._manager_ui_sig: tuple[object, ...] | None = None
         self._manager_names: dict[str, str] = {item.id: item.name for item in all_managers()}
         self._label_to_manager: dict[str, str] = {
@@ -1172,26 +1171,13 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         previous_can = {} if first else dict(self._can_benchmark)
         paths = self._manual_paths()
         paths_key = tuple(sorted(paths.items()))
-        now = time.monotonic()
-        # Detection scans PATH. Reuse the last result for a moment unless the
-        # paths changed or the user asked for a fresh detection.
-        cached = (
-            not first
-            and not force
-            and paths_key == self._manager_cache_key
-            and now - self._manager_cache_at < 1.0
-            and bool(self._manager_infos)
-        )
-        if cached:
-            infos = list(self._manager_infos.values())
-        else:
-            try:
-                infos = list_manager_info(manual_paths=paths)
-            except Exception:
-                log.exception("Download-manager detection failed")
-                infos = []
-            self._manager_cache_key = paths_key
-            self._manager_cache_at = now
+        # Detection goes through the queue engine's shared cache, keyed by
+        # these edited paths; force asks for a fresh scan.
+        try:
+            infos = detect_managers(self._app, paths, force=force)
+        except Exception:
+            log.exception("Download-manager detection failed")
+            infos = []
         ui_key = (
             paths_key,
             self._running,
@@ -1305,9 +1291,17 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         changed = paths != old_paths
         if changed:
             self._save_settings_from_ui()
+            self._sync_engine_paths(paths)
         if changed or force_refresh:
             self.refresh_managers(force=force_refresh)
         return changed
+
+    def _sync_engine_paths(self, paths: dict[str, str]) -> None:
+        """Apply edited program paths to the queue engine's shared cache."""
+        try:
+            sync_manual_paths(self._app, paths)
+        except Exception:
+            log.debug("Manual manager paths could not be synced to the queue", exc_info=True)
 
     def _browse_manager_path(self, manager_id: str) -> None:
         current = self.path_vars[manager_id].get().strip().strip('"')

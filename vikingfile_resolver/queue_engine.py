@@ -62,6 +62,19 @@ from .routing import recommend_manager
 
 log = logging.getLogger(__name__)
 
+# How long one manager detection result is shared by every panel. Manual path
+# changes and forced refreshes clear the cache before this time runs out.
+MANAGER_DETECTION_TTL_S = 1.0
+
+
+def _normalize_manual_paths(paths: Mapping[str, str] | None) -> dict[str, str]:
+    """Return lower-case manager keys with empty paths dropped."""
+    return {
+        str(key).lower(): str(value)
+        for key, value in dict(paths or {}).items()
+        if value
+    }
+
 
 @dataclass
 class AddLinksResult:
@@ -119,14 +132,13 @@ class DownloadQueue(QueueWorkerMixin, QueueResolverMixin):
         self._resolver_factory = resolver_factory or (lambda: Resolver())
         self._driver_factory = driver_factory or create_queue_driver
         self._manager_info_factory = manager_info_factory
+        # One manager detection cache shared by the Overview, Managers, Queue
+        # and Benchmark panels: (paths key, detected at, infos).
+        self._manager_cache: tuple[tuple[tuple[str, str], ...], float, list[object]] | None = None
         self._benchmark_history_provider = benchmark_history_provider
         self.env = dict(os.environ if env is None else env)
         self.use_registry = bool(use_registry)
-        self.manual_paths: dict[str, str] = {
-            str(key).lower(): str(value)
-            for key, value in dict(manual_paths or {}).items()
-            if value
-        }
+        self.manual_paths: dict[str, str] = _normalize_manual_paths(manual_paths)
         self.poll_interval = max(0.01, float(poll_interval))
         self.stable_seconds = max(0.01, float(stable_seconds))
         self.full_grace_seconds = max(0.05, float(full_grace_seconds))
@@ -331,26 +343,58 @@ class DownloadQueue(QueueWorkerMixin, QueueResolverMixin):
         return sanitized
 
     def set_manual_paths(self, paths: Mapping[str, str] | None) -> None:
+        normalized = _normalize_manual_paths(paths)
         with self._lock:
-            self.manual_paths = {
-                str(key).lower(): str(value)
-                for key, value in dict(paths or {}).items()
-                if value
-            }
+            if normalized != self.manual_paths:
+                self.manual_paths = normalized
+                # Program paths changed: the shared detection result is stale.
+                self._manager_cache = None
         self._wake.set()
 
-    def available_managers(self) -> list[object]:
+    def available_managers(
+        self,
+        *,
+        manual_paths: Mapping[str, str] | None = None,
+        force: bool = False,
+    ) -> list[object]:
+        """Detect managers once and share the result with every panel.
+
+        ``manual_paths`` overrides the engine's program paths for this call
+        (the Benchmark page passes its edited entries). The cache is cleared
+        by ``set_manual_paths()`` when the paths change and by ``force=True``
+        for the explicit refresh buttons.
+        """
         from .download_managers import list_manager_info
 
+        if manual_paths is None:
+            with self._lock:
+                paths = dict(self.manual_paths)
+        else:
+            paths = _normalize_manual_paths(manual_paths)
+        key = tuple(sorted(paths.items()))
+        with self._lock:
+            if force:
+                self._manager_cache = None
+            else:
+                cache = self._manager_cache
+                if (
+                    cache is not None
+                    and cache[0] == key
+                    and time.monotonic() - cache[1] < MANAGER_DETECTION_TTL_S
+                ):
+                    return list(cache[2])
         try:
-            return list_manager_info(
-                manual_paths=self.manual_paths,
+            infos = list_manager_info(
+                manual_paths=paths,
                 env=self.env,
                 use_registry=self.use_registry,
             )
         except Exception:
             log.exception("Queue manager detection failed")
             return []
+        with self._lock:
+            self._manager_cache = (key, time.monotonic(), list(infos))
+        return infos
 
     def _routing_manager_infos(self) -> list[object]:
         if self._manager_info_factory is None:

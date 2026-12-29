@@ -344,6 +344,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self.benchmark_panel = BenchmarkPanel(
             self.tab_host,
             get_result=lambda: self._result,
+            app=self,
             theme=self._theme,
             accent=self._accent,
             palette=dict(look_pal) if look_pal is not None else None,
