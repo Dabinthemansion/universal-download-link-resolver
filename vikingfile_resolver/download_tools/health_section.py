@@ -61,9 +61,8 @@ class HealthMixin:
             log.exception("Host health report could not be read")
             return
         signature = report.signature
-        if not force and signature == self._health_sig:
+        if not self._health_guard.changed(signature, force=force):
             return
-        self._health_sig = signature
         self._clear_dynamic(frame)
         summary = getattr(self, "health_summary", None)
         if summary is not None:
@@ -191,6 +190,6 @@ class HealthMixin:
             log.exception("Host health history could not be cleared")
             self._set_status("health", "Host health history could not be cleared.", "error")
             return
-        self._health_sig = None
+        self._health_guard.reset()
         self._refresh_health(force=True)
         self._set_status("health", "Host health history cleared.", "ok")

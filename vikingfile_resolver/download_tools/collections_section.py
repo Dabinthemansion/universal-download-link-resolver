@@ -117,9 +117,8 @@ class CollectionsMixin:
             log.exception("Collections could not be read")
             collections = []
         signature = self._collections_signature(collections)
-        if not force and signature == self._collections_sig:
+        if not self._collections_guard.changed(signature, force=force):
             return
-        self._collections_sig = signature
         c = self.c
         self._clear_dynamic(frame)
         if not collections:

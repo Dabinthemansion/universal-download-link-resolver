@@ -64,9 +64,9 @@ class _DownloadToolsBase(BasePage):
         self._speed_vars: dict[str, tk.StringVar] = {}
         self._global_limit_var: tk.StringVar | None = None
         self._collection_name_var: tk.StringVar | None = None
-        self._health_sig: object = None
+        self._health_guard = ChangeGuard()
         self._history_guard = ChangeGuard()
-        self._collections_sig: object = None
+        self._collections_guard = ChangeGuard()
         self._last_poll = 0.0
         self._started = False
         super().__init__(master, app=app)
