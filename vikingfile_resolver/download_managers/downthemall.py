@@ -85,12 +85,11 @@ def _find_extension(env: Mapping[str, str]) -> Path | None:
 class DownThemAllManager(DownloadManager):
     id = "downthemall"
     name = "DownThemAll!"
-    capabilities = ManagerCapabilities(
-        handoff=False,
+    capabilities = ManagerCapabilities.for_manager(
+        "downthemall",
         headers=False,
         download_dir=False,
         connections=False,
-        benchmark=False,
         resume=False,
         live_verified=True,
         note=_NO_AUTO_NOTE,
@@ -140,4 +139,4 @@ class DownThemAllManager(DownloadManager):
         output_path: Path,
         env: Mapping[str, str] | None = None,
     ) -> BenchmarkDriver:
-        raise ManagerError(_NO_AUTO_NOTE, code="benchmark_unsupported")
+        self.raise_benchmark_unsupported()

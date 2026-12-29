@@ -291,14 +291,12 @@ def _raise_for_cli_code(
 class MotrixManager(DownloadManager):
     id = "motrix"
     name = "Motrix"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "motrix",
         headers=True,
         download_dir=True,
         connections=True,
-        benchmark=True,
         resume=True,
-        queue_pause=True,
         note=(
             "Uses the documented motrix command-line tool (MDXP). Motrix desktop "
             "must be running and @motrix/cli installed. Folder, filename, allowed "

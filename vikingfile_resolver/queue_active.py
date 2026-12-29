@@ -16,6 +16,11 @@ from pathlib import Path
 
 from .download_managers import ManagerError
 from .download_managers.base import measure_downloaded_bytes, sanitize_error_text
+from .download_managers.rules import (
+    manager_cleans_partials,
+    manager_queue_pause_keeps_task,
+    manager_supports_queue_pause,
+)
 from .duplicates import hash_file_sha256
 from .queue_models import MANAGER_NAMES, cleanup_partial_files
 
@@ -364,7 +369,7 @@ class QueueActiveMixin:
         driver = active.driver
         manager_id = active.manager_id
         supports_cancel = bool(getattr(driver, "supports_cancel", False))
-        cleanup_ok = bool(getattr(driver, "cleanup_on_cancel", False))
+        cleanup_ok = manager_cleans_partials(manager_id)
         try:
             if supports_cancel:
                 driver.cancel()
@@ -409,7 +414,7 @@ class QueueActiveMixin:
 
     def _pause_active(self, item_id: str, active: _ActiveTransfer) -> None:
         driver = active.driver
-        supports_pause = bool(getattr(driver, "supports_pause", False))
+        supports_pause = manager_supports_queue_pause(active.manager_id)
         if not supports_pause:
             with self._lock:
                 _, item = self._find_locked(item_id)
@@ -455,9 +460,10 @@ class QueueActiveMixin:
             if task_id:
                 item.manager_task_id = task_id
             self._append_note(item, "Paused by user.")
-            if getattr(driver, "manager_id", "") == "motrix":
+            if manager_queue_pause_keeps_task(item.manager_id):
                 try:
-                    driver.add_note("Paused in Motrix. Resume continues the same task.")
+                    name = MANAGER_NAMES.get(item.manager_id, item.manager_id)
+                    driver.add_note(f"Paused in {name}. Resume continues the same task.")
                 except Exception:
                     pass
                 self._paused_drivers[item_id] = driver
@@ -477,8 +483,9 @@ class QueueActiveMixin:
 
     def _remove_active(self, item_id: str, active: _ActiveTransfer) -> None:
         driver = active.driver
+        manager_id = active.manager_id
         supports_cancel = bool(getattr(driver, "supports_cancel", False))
-        cleanup_ok = bool(getattr(driver, "cleanup_on_cancel", False))
+        cleanup_ok = manager_cleans_partials(manager_id)
         try:
             if supports_cancel:
                 driver.cancel()
@@ -498,5 +505,5 @@ class QueueActiveMixin:
             if cleanup_ok and delete_setting and output_path:
                 cleanup_partial_files(output_path, remove_target=True)
             elif not supports_cancel:
-                log.info("Removed %s from queue; manager %s may still run.", item.name, active.manager_id)
+                log.info("Removed %s from queue; manager %s may still run.", item.name, manager_id)
             self._save_state_locked()

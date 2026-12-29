@@ -7,8 +7,6 @@ configuration; launching Rayburst with the URL opens its add-download flow.
 
 from __future__ import annotations
 
-import os
-import subprocess
 from pathlib import Path
 from typing import Mapping
 
@@ -18,13 +16,9 @@ from .base import (
     DownloadTask,
     HandoffResult,
     ManagerCapabilities,
-    ManagerError,
-    _creationflags_no_window,
-    find_existing_file,
-    manager_environment,
-    registry_app_paths,
+    find_manager_executable,
+    launch_detached_process,
     validate_download_url,
-    which_from_env,
 )
 
 
@@ -48,24 +42,23 @@ def _common_rayburst_paths(env: Mapping[str, str]) -> list[Path]:
 def find_rayburst_executable(
     *, env: Mapping[str, str] | None = None, use_registry: bool = True
 ) -> Path | None:
-    source = os.environ if env is None else env
-    candidates: list[str | os.PathLike[str]] = []
-    candidates.extend(which_from_env(("Rayburst.exe", "Rayburst", "rayburst.exe", "rayburst"), source))
-    candidates.extend(_common_rayburst_paths(source))
-    if use_registry:
-        candidates.extend(registry_app_paths(("Rayburst.exe",)))
-    return find_existing_file(candidates)
+    return find_manager_executable(
+        ("Rayburst.exe", "Rayburst", "rayburst.exe", "rayburst"),
+        _common_rayburst_paths,
+        env=env,
+        use_registry=use_registry,
+        registry_names=("Rayburst.exe",),
+    )
 
 
 class RayburstManager(DownloadManager):
     id = "rayburst"
     name = "Rayburst"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "rayburst",
         headers=False,
         download_dir=False,
         connections=False,
-        benchmark=False,
         resume=False,
         live_verified=False,
         note=(
@@ -93,25 +86,12 @@ class RayburstManager(DownloadManager):
         env: Mapping[str, str] | None = None,
     ) -> HandoffResult:
         checked = validate_download_url(task.url)
-        flags = _creationflags_no_window()
-        if os.name == "nt":
-            flags |= int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-        try:
-            subprocess.Popen(
-                [str(executable), checked],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=manager_environment(env),
-                close_fds=True,
-                creationflags=flags,
-            )
-        except OSError as exc:
-            raise ManagerError(
-                "Rayburst could not be started.",
-                hint="Check the Rayburst program path, or use Copy URL and add the link in Rayburst.",
-                code="launch_failed",
-            ) from exc
+        launch_detached_process(
+            [str(executable), checked],
+            env=env,
+            error_message="Rayburst could not be started.",
+            hint="Check the Rayburst program path, or use Copy URL and add the link in Rayburst.",
+        )
         notes = [
             "Rayburst is not live-tested in this release. Confirm the download in Rayburst.",
             "Rayburst opens or wakes its add-download window. Folder, filename, HTTP headers and connection limits are taken from Rayburst's settings, not this app.",
@@ -133,8 +113,6 @@ class RayburstManager(DownloadManager):
         output_path: Path,
         env: Mapping[str, str] | None = None,
     ) -> BenchmarkDriver:
-        raise ManagerError(
-            self.capabilities.note,
-            hint="Use Send resolved link for Rayburst. It has no documented unattended benchmark interface.",
-            code="benchmark_unsupported",
+        self.raise_benchmark_unsupported(
+            "Use Send resolved link for Rayburst. It has no documented unattended benchmark interface."
         )

@@ -9,6 +9,10 @@ import tkinter as tk
 import customtkinter as ctk
 
 from ..download_managers import get_manager, manager_display_name
+from ..download_managers.rules import (
+    manager_ids_for_speed_limit,
+    manager_supports_speed_limit,
+)
 from ..queue_models import (
     MANAGER_ORDER,
     QueueError,
@@ -28,8 +32,7 @@ class BandwidthMixin:
         c = self.c
         speed_managers = [
             manager_display_name(manager_id)
-            for manager_id in MANAGER_ORDER
-            if get_manager(manager_id).capabilities.speed_limit
+            for manager_id in manager_ids_for_speed_limit()
         ]
         speed_names = ", ".join(speed_managers) or "no manager integration"
         _card, inner = self._panel()
@@ -90,7 +93,7 @@ class BandwidthMixin:
                 wraplength=220,
             ).grid(row=row_index, column=0, sticky="w", pady=4, padx=(0, 12))
             capabilities = get_manager(manager_id).capabilities
-            if capabilities.speed_limit:
+            if manager_supports_speed_limit(manager_id):
                 variable = tk.StringVar(value=str(int(manager_limits.get(manager_id, 0) or 0)))
                 entry = self._entry(grid, variable, width=110, placeholder="0")
                 entry.grid(row=row_index, column=1, sticky="w", pady=4)
@@ -145,8 +148,7 @@ class BandwidthMixin:
             manager_limits = dict(getattr(settings, "manager_speed_limits_kib", {}) or {})
             parts = [
                 f"{manager_display_name(mid)} {format_speed_limit_kib(manager_limits.get(mid, 0))}"
-                for mid in MANAGER_ORDER
-                if get_manager(mid).capabilities.speed_limit
+                for mid in manager_ids_for_speed_limit()
             ]
             if parts:
                 text = f"Saved limits: global {global_text} · " + " · ".join(parts) + "."

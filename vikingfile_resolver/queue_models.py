@@ -12,8 +12,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
-from .download_managers import get_manager, manager_ids
+from .download_managers import get_manager
 from .download_managers.base import ManagerError, sanitize_filename
+from .download_managers.rules import DEFAULT_QUEUE_MANAGER, manager_ids_for_queue
 
 QUEUE_STATUSES = (
     "Waiting",
@@ -31,30 +32,10 @@ PRIORITY_ORDER = ("High", "Normal", "Low")
 PRIORITY_RANK = {"High": 0, "Normal": 1, "Low": 2}
 AUTO_MANAGER = "auto"
 ROUTING_PREFERENCES = ("balanced", "speed", "resume")
-MANAGER_ORDER = tuple(
-    manager_id
-    for manager_id in manager_ids()
-    if get_manager(manager_id).capabilities.handoff
-)
+MANAGER_ORDER = manager_ids_for_queue()
 MANAGER_NAMES = {
     manager_id: get_manager(manager_id).name for manager_id in MANAGER_ORDER
 }
-# Managers whose external program receives the URL and never reports progress
-# or completion through this app. The queue keeps their planned output paths
-# reserved after a cancel or failure while the item stays listed.
-UNTRACKED_MANAGERS = frozenset(
-    {
-        "fdm",
-        "gopeed",
-        "abdm",
-        "rayburst",
-        "brisk",
-        "plexo",
-        "varia",
-        "surge",
-        "cyberdrop",
-    }
-)
 NOTIFICATION_KINDS = (
     "started",
     "completed",
@@ -175,7 +156,7 @@ class QueueItem:
     resolved_url: str = ""
     provider: str = ""
     host: str = ""
-    manager_id: str = "aria2"
+    manager_id: str = DEFAULT_QUEUE_MANAGER
     size_bytes: int | None = None
     downloaded_bytes: int = 0
     speed_mib_s: float = 0.0
@@ -291,9 +272,9 @@ class QueueItem:
         priority = text("priority", "Normal")
         if priority not in PRIORITY_ORDER:
             priority = "Normal"
-        manager_id = text("manager_id", "aria2").lower()
+        manager_id = text("manager_id", DEFAULT_QUEUE_MANAGER).lower()
         if manager_id not in MANAGER_NAMES:
-            manager_id = "aria2"
+            manager_id = DEFAULT_QUEUE_MANAGER
         notes_raw = raw.get("notes")
         notes = [str(item) for item in notes_raw][:30] if isinstance(notes_raw, list) else []
         size = integer("size_bytes")

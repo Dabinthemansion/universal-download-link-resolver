@@ -9,9 +9,7 @@ connection limits are not part of this protocol.
 from __future__ import annotations
 
 import json
-import os
 import socket
-import subprocess
 from pathlib import Path
 from typing import Mapping
 from urllib.parse import urlencode
@@ -23,13 +21,11 @@ from .base import (
     HandoffResult,
     ManagerCapabilities,
     ManagerError,
-    _creationflags_no_window,
-    find_existing_file,
+    find_manager_executable,
+    launch_detached_process,
     manager_environment,
-    registry_app_paths,
     validate_download_url,
     wait_for_tcp,
-    which_from_env,
 )
 
 VARIA_HOST = "127.0.0.1"
@@ -51,13 +47,13 @@ def _common_varia_paths(env: Mapping[str, str]) -> list[Path]:
 def find_varia_executable(
     *, env: Mapping[str, str] | None = None, use_registry: bool = True
 ) -> Path | None:
-    source = os.environ if env is None else env
-    candidates: list[str | os.PathLike[str]] = []
-    candidates.extend(which_from_env(("variamain.exe", "variamain"), source))
-    candidates.extend(_common_varia_paths(source))
-    if use_registry:
-        candidates.extend(registry_app_paths(("variamain.exe",)))
-    return find_existing_file(candidates)
+    return find_manager_executable(
+        ("variamain.exe", "variamain"),
+        _common_varia_paths,
+        env=env,
+        use_registry=use_registry,
+        registry_names=("variamain.exe",),
+    )
 
 
 def build_varia_uri(task: DownloadTask) -> str:
@@ -70,36 +66,22 @@ def build_varia_uri(task: DownloadTask) -> str:
 
 
 def _launch_varia(executable: Path, env: Mapping[str, str]) -> None:
-    flags = _creationflags_no_window()
-    if os.name == "nt":
-        flags |= int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-    try:
-        subprocess.Popen(
-            [str(executable)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=env,
-            close_fds=True,
-            creationflags=flags,
-        )
-    except OSError as exc:
-        raise ManagerError(
-            "Varia could not be started.",
-            hint="Check the Varia program path, or use Copy URL and add the link in Varia.",
-            code="launch_failed",
-        ) from exc
+    launch_detached_process(
+        [str(executable)],
+        env=env,
+        error_message="Varia could not be started.",
+        hint="Check the Varia program path, or use Copy URL and add the link in Varia.",
+    )
 
 
 class VariaManager(DownloadManager):
     id = "varia"
     name = "Varia"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "varia",
         headers=False,
         download_dir=False,
         connections=False,
-        benchmark=False,
         resume=False,
         live_verified=False,
         note=(
@@ -171,8 +153,6 @@ class VariaManager(DownloadManager):
         output_path: Path,
         env: Mapping[str, str] | None = None,
     ) -> BenchmarkDriver:
-        raise ManagerError(
-            self.capabilities.note,
-            hint="Use Send resolved link for Varia. It has no documented unattended benchmark interface.",
-            code="benchmark_unsupported",
+        self.raise_benchmark_unsupported(
+            "Use Send resolved link for Varia. It has no documented unattended benchmark interface."
         )

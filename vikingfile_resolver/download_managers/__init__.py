@@ -43,25 +43,7 @@ from .rayburst import RayburstManager
 from .surge import SurgeManager
 from .varia import VariaManager
 from .xdm import XdmManager
-
-_ORDER = (
-    "fdm",
-    "idm",
-    "aria2",
-    "jdownloader",
-    "motrix",
-    "rayburst",
-    "abdm",
-    "gopeed",
-    "brisk",
-    "plexo",
-    "xdm",
-    "aria2next",
-    "varia",
-    "surge",
-    "cyberdrop",
-    "downthemall",
-)
+from .rules import manager_ids_for_handoff, manager_ids_in_rule_order
 
 _MANAGERS: tuple[DownloadManager, ...] = (
     FdmManager(),
@@ -82,6 +64,14 @@ _MANAGERS: tuple[DownloadManager, ...] = (
     DownThemAllManager(),
 )
 
+_ORDER = manager_ids_in_rule_order()
+_REGISTERED_IDS = tuple(manager.id for manager in _MANAGERS)
+if _REGISTERED_IDS != _ORDER:
+    raise RuntimeError(
+        "Download manager adapters do not match MANAGER_RULES order: "
+        f"adapters={_REGISTERED_IDS!r}, rules={_ORDER!r}"
+    )
+
 
 def manager_ids() -> tuple[str, ...]:
     """Return supported manager ids in display order."""
@@ -95,7 +85,7 @@ def managers() -> tuple[DownloadManager, ...]:
 
 def handoff_manager_ids() -> tuple[str, ...]:
     """Return ids of managers that can receive a URL from this app."""
-    return tuple(mid for mid in _ORDER if get_manager(mid).capabilities.handoff)
+    return manager_ids_for_handoff()
 
 
 def get_manager(manager_id: str) -> DownloadManager:

@@ -22,12 +22,10 @@ from .base import (
     ManagerError,
     _creationflags_no_window,
     ensure_directory,
-    find_existing_file,
+    find_manager_executable,
     manager_environment,
-    registry_app_paths,
     sanitize_error_text,
     validate_download_url,
-    which_from_env,
 )
 
 
@@ -53,13 +51,13 @@ def _common_surge_paths(env: Mapping[str, str]) -> list[Path]:
 def find_surge_executable(
     *, env: Mapping[str, str] | None = None, use_registry: bool = True
 ) -> Path | None:
-    source = os.environ if env is None else env
-    candidates: list[str | os.PathLike[str]] = []
-    candidates.extend(which_from_env(("surge.exe", "surge"), source))
-    candidates.extend(_common_surge_paths(source))
-    if use_registry:
-        candidates.extend(registry_app_paths(("surge.exe",)))
-    return find_existing_file(candidates)
+    return find_manager_executable(
+        ("surge.exe", "surge"),
+        _common_surge_paths,
+        env=env,
+        use_registry=use_registry,
+        registry_names=("surge.exe",),
+    )
 
 
 def build_surge_command(
@@ -77,12 +75,11 @@ def build_surge_command(
 class SurgeManager(DownloadManager):
     id = "surge"
     name = "Surge"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "surge",
         headers=False,
         download_dir=True,
         connections=False,
-        benchmark=False,
         resume=False,
         live_verified=False,
         note=(
@@ -176,8 +173,6 @@ class SurgeManager(DownloadManager):
         output_path: Path,
         env: Mapping[str, str] | None = None,
     ) -> BenchmarkDriver:
-        raise ManagerError(
-            self.capabilities.note,
-            hint="Use Send resolved link for Surge. It has no documented unattended benchmark interface.",
-            code="benchmark_unsupported",
+        self.raise_benchmark_unsupported(
+            "Use Send resolved link for Surge. It has no documented unattended benchmark interface."
         )

@@ -206,12 +206,11 @@ class _JDownloaderDriver(BenchmarkDriver):
 class JDownloaderManager(DownloadManager):
     id = "jdownloader"
     name = "JDownloader 2"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "jdownloader",
         headers=False,
         download_dir=True,
         connections=True,
-        benchmark=True,
         resume=False,
         note=(
             "Handoff uses a .crawljob file when <JD home>\\folderwatch exists "
@@ -247,6 +246,15 @@ class JDownloaderManager(DownloadManager):
                 ),
                 code="jdownloader_folderwatch_missing",
             )
+
+    def benchmark_setup_note(self, executable: Path | None) -> str:
+        if executable is None or folderwatch_dir(executable).is_dir():
+            return ""
+        return (
+            "Needs setup for benchmarking · FolderWatch folder not found next to "
+            "JDownloader2.exe. Enable Folder Watch in JDownloader, restart JDownloader "
+            "once, then Refresh detection."
+        )
 
     def send(
         self,

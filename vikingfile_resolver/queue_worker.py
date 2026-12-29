@@ -16,14 +16,20 @@ from collections import Counter
 from pathlib import Path
 
 from .child_env import clean_child_environment
-from .download_managers import ManagerError, get_manager, get_manager_info
+from .download_managers import ManagerError, get_manager_info
 from .download_managers.base import sanitize_error_text, validate_download_url
+from .download_managers.rules import (
+    manager_cleans_partials,
+    manager_keeps_output_reserved,
+    manager_planned_path_note,
+    manager_supports_queue_pause,
+    manager_supports_speed_limit,
+)
 from .queue_active import QueueActiveMixin, _ActiveTransfer
 from .queue_errors import classify_error, friendly_kind
 from .queue_models import (
     MANAGER_NAMES,
     PRIORITY_RANK,
-    UNTRACKED_MANAGERS,
     QueueError,
     QueueItem,
     QueueSettings,
@@ -189,12 +195,11 @@ class QueueWorkerMixin(QueueActiveMixin):
             if other.status in {"Waiting", "Resolving", "Downloading", "Paused", "Completed"}:
                 reserved.add(other.output_path)
             elif (
-                other.manager_id in UNTRACKED_MANAGERS
-                or other.manager_id in {"idm", "jdownloader"}
-            ) and other.status in {"Failed", "Cancelled"}:
-                # These managers run outside the app and may still be writing
-                # or may have created the file later. Keep the planned path
-                # reserved while the item stays listed.
+                manager_keeps_output_reserved(other.manager_id)
+                and other.status in {"Failed", "Cancelled"}
+            ):
+                # External and untracked managers may still be writing their
+                # own file. Keep the planned path reserved while it is listed.
                 reserved.add(other.output_path)
         return reserved
 
@@ -256,10 +261,7 @@ class QueueWorkerMixin(QueueActiveMixin):
 
     @staticmethod
     def _manager_supports_speed_limit(manager_id: str) -> bool:
-        try:
-            return bool(get_manager(manager_id).capabilities.speed_limit)
-        except Exception:
-            return manager_id == "aria2"
+        return manager_supports_speed_limit(manager_id)
 
     def _speed_limit_for_new_locked(self, manager_id: str) -> int:
         """Return the per-task speed limit in KiB/s for a new start.
@@ -342,11 +344,9 @@ class QueueWorkerMixin(QueueActiveMixin):
                     target_dir, output_path, _renamed = self._prepare_output_locked(current, base_dir)
                     filename = current.filename
                     existing_task_id = current.manager_task_id
-                    if manager_id == "fdm":
-                        self._append_note(
-                            current,
-                            "Free Download Manager chooses its own folder and filename; the shown path is a plan only.",
-                        )
+                    path_note = manager_planned_path_note(manager_id)
+                    if path_note:
+                        self._append_note(current, path_note)
                     speed_limit_kib = self._speed_limit_for_new_locked(manager_id)
                     if speed_limit_kib > 0:
                         limited_name = MANAGER_NAMES.get(manager_id, manager_id)
@@ -398,6 +398,8 @@ class QueueWorkerMixin(QueueActiveMixin):
                         self._mark_cancelled_locked(current, cleanup=bool(getattr(driver, "cleanup_on_cancel", False)))
                     return
                 now_mono = time.monotonic()
+                # Queue drivers get this flag from the shared rules table in
+                # create_queue_driver(), so new managers cannot miss it.
                 untracked = bool(getattr(driver, "untracked", False))
                 current.status = "Downloading"
                 current.tracking = not untracked
@@ -500,12 +502,13 @@ class QueueWorkerMixin(QueueActiveMixin):
                     continue
                 remove_flag = item.remove_requested
                 cancel_flag = item.cancel_requested
+                manager_id = item.manager_id
             if not remove_flag and not cancel_flag:
                 continue
             with self._lock:
                 self._paused_drivers.pop(item_id, None)
             supports_cancel = bool(getattr(driver, "supports_cancel", False))
-            cleanup_ok = bool(getattr(driver, "cleanup_on_cancel", False))
+            cleanup_ok = manager_cleans_partials(manager_id)
             try:
                 if supports_cancel:
                     driver.cancel()
@@ -687,7 +690,8 @@ class QueueWorkerMixin(QueueActiveMixin):
         for item_id, active in list(self._active.items()):
             driver = active.driver
             _, item = self._find_locked(item_id)
-            supports_pause = bool(getattr(driver, "supports_pause", False))
+            manager_id = item.manager_id if item is not None else active.manager_id
+            supports_pause = manager_supports_queue_pause(manager_id)
             try:
                 if supports_pause:
                     driver.pause()

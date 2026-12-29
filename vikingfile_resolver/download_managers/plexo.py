@@ -10,8 +10,6 @@ control.
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -25,14 +23,12 @@ from .base import (
     HandoffResult,
     ManagerCapabilities,
     ManagerError,
-    _creationflags_no_window,
-    find_existing_file,
+    find_manager_executable,
+    launch_detached_process,
     manager_environment,
-    registry_app_paths,
     sanitize_error_text,
     validate_download_url,
     wait_for_tcp,
-    which_from_env,
 )
 
 PLEXO_HOST = "127.0.0.1"
@@ -70,13 +66,13 @@ def _common_plexo_paths(env: Mapping[str, str]) -> list[Path]:
 def find_plexo_executable(
     *, env: Mapping[str, str] | None = None, use_registry: bool = True
 ) -> Path | None:
-    source = os.environ if env is None else env
-    candidates: list[str | os.PathLike[str]] = []
-    candidates.extend(which_from_env(("plexo.exe", "plexo"), source))
-    candidates.extend(_common_plexo_paths(source))
-    if use_registry:
-        candidates.extend(registry_app_paths(("plexo.exe",)))
-    return find_existing_file(candidates)
+    return find_manager_executable(
+        ("plexo.exe", "plexo"),
+        _common_plexo_paths,
+        env=env,
+        use_registry=use_registry,
+        registry_names=("plexo.exe",),
+    )
 
 
 def _http_json(
@@ -126,25 +122,12 @@ def _ping(port: int) -> bool:
 
 
 def _launch_plexo(executable: Path, env: Mapping[str, str]) -> None:
-    flags = _creationflags_no_window()
-    if os.name == "nt":
-        flags |= int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-    try:
-        subprocess.Popen(
-            [str(executable)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=env,
-            close_fds=True,
-            creationflags=flags,
-        )
-    except OSError as exc:
-        raise ManagerError(
-            "Plexo could not be started.",
-            hint="Check the Plexo program path, or start Plexo yourself and try again.",
-            code="launch_failed",
-        ) from exc
+    launch_detached_process(
+        [str(executable)],
+        env=env,
+        error_message="Plexo could not be started.",
+        hint="Check the Plexo program path, or start Plexo yourself and try again.",
+    )
 
 
 def _wait_for_plexo(*, launch: Path | None, env: Mapping[str, str], timeout: float) -> int | None:
@@ -164,12 +147,11 @@ def _wait_for_plexo(*, launch: Path | None, env: Mapping[str, str], timeout: flo
 class PlexoManager(DownloadManager):
     id = "plexo"
     name = "Plexo"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "plexo",
         headers=False,
         download_dir=False,
         connections=False,
-        benchmark=False,
         resume=False,
         live_verified=False,
         note=(
@@ -295,8 +277,6 @@ class PlexoManager(DownloadManager):
         output_path: Path,
         env: Mapping[str, str] | None = None,
     ) -> BenchmarkDriver:
-        raise ManagerError(
-            self.capabilities.note,
-            hint="Use Send resolved link for Plexo. It has no documented unattended benchmark interface.",
-            code="benchmark_unsupported",
+        self.raise_benchmark_unsupported(
+            "Use Send resolved link for Plexo. It has no documented unattended benchmark interface."
         )

@@ -7,8 +7,6 @@ aria2c command builder and marks the integration untested.
 
 from __future__ import annotations
 
-import os
-import subprocess
 from pathlib import Path
 from typing import Mapping
 
@@ -19,12 +17,9 @@ from .base import (
     HandoffResult,
     ManagerCapabilities,
     ManagerError,
-    _creationflags_no_window,
     ensure_directory,
-    find_existing_file,
-    manager_environment,
-    registry_app_paths,
-    which_from_env,
+    find_manager_executable,
+    launch_detached_process,
 )
 
 
@@ -54,13 +49,13 @@ def _common_aria2_next_paths(env: Mapping[str, str]) -> list[Path]:
 def find_aria2_next_executable(
     *, env: Mapping[str, str] | None = None, use_registry: bool = True
 ) -> Path | None:
-    source = os.environ if env is None else env
-    candidates: list[str | os.PathLike[str]] = []
-    candidates.extend(which_from_env(("aria2-next.exe", "aria2-next"), source))
-    candidates.extend(_common_aria2_next_paths(source))
-    if use_registry:
-        candidates.extend(registry_app_paths(("aria2-next.exe",)))
-    return find_existing_file(candidates)
+    return find_manager_executable(
+        ("aria2-next.exe", "aria2-next"),
+        _common_aria2_next_paths,
+        env=env,
+        use_registry=use_registry,
+        registry_names=("aria2-next.exe",),
+    )
 
 
 class _Aria2NextDriver(_Aria2Driver):
@@ -79,16 +74,13 @@ class _Aria2NextDriver(_Aria2Driver):
 class Aria2NextManager(Aria2Manager):
     id = "aria2next"
     name = "Aria2 Next"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "aria2next",
         headers=True,
         download_dir=True,
         connections=True,
-        benchmark=True,
         resume=True,
         live_verified=False,
-        speed_limit=True,
-        queue_pause=True,
         note=(
             "Aria2 Next keeps aria2's command line and JSON-RPC interface. Folder, filename, "
             "allowed HTTP headers, connection count and per-download speed limit are passed. "
@@ -121,25 +113,12 @@ class Aria2NextManager(Aria2Manager):
             headers=task.headers,
             benchmark=False,
         )
-        flags = _creationflags_no_window()
-        if os.name == "nt":
-            flags |= int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-        try:
-            subprocess.Popen(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=manager_environment(env),
-                close_fds=True,
-                creationflags=flags,
-            )
-        except OSError as exc:
-            raise ManagerError(
-                "Aria2 Next could not be started.",
-                hint="Check the aria2-next program path, or use Copy URL and run Aria2 Next yourself.",
-                code="launch_failed",
-            ) from exc
+        launch_detached_process(
+            command,
+            env=env,
+            error_message="Aria2 Next could not be started.",
+            hint="Check the aria2-next program path, or use Copy URL and run Aria2 Next yourself.",
+        )
         directory = ensure_directory(task.download_dir)
         destination = directory / task.filename if task.filename else directory
         notes = [

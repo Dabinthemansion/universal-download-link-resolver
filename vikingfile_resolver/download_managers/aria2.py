@@ -137,15 +137,12 @@ class _Aria2Driver(ProcessBenchmarkDriver):
 class Aria2Manager(DownloadManager):
     id = "aria2"
     name = "aria2c"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "aria2",
         headers=True,
         download_dir=True,
         connections=True,
-        benchmark=True,
         resume=True,
-        speed_limit=True,
-        queue_pause=True,
         note=(
             "aria2c command line: folder, filename, allowed HTTP headers, connection count "
             "and a per-download speed limit are passed. Resume is tested by stopping and "

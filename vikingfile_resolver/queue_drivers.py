@@ -28,6 +28,13 @@ from .download_managers.base import (
     validate_download_url,
 )
 from .download_managers.idm import _idm_running, build_idm_command
+from .download_managers.rules import (
+    manager_cleans_partials,
+    manager_queue_driver_kind,
+    manager_supports_queue_pause,
+    manager_tracks_output,
+    validate_manager_rules,
+)
 from .download_managers.jdownloader import (
     build_jdownloader_cli_command,
     folderwatch_dir,
@@ -42,7 +49,6 @@ from .download_managers.motrix import (
 )
 from .download_managers.xdm import build_xdm_command
 from .fdm import FdmError, open_in_fdm
-from .queue_models import UNTRACKED_MANAGERS
 
 
 class QueueDriver:
@@ -446,7 +452,9 @@ class JDownloaderQueueDriver(QueueDriver):
         self._crawljob: Path | None = None
         self._log_file: IO[bytes] | None = None
         self._handoff_confirmed = False
-        self.folderwatch_mode = self.folderwatch.is_dir()
+        self.folderwatch_mode = manager_tracks_output(
+            "jdownloader", executable=executable
+        )
         if self.folderwatch_mode:
             self.requires_completion_state = False
             self.supports_cancel = True
@@ -853,7 +861,9 @@ def create_queue_driver(
 ) -> QueueDriver:
     """Build the queue driver for *manager_id* using an existing executable."""
     key = (manager_id or "").strip().lower()
-    if key in {"aria2", "aria2next"}:
+    kind = manager_queue_driver_kind(key)
+    driver: QueueDriver
+    if kind in {"aria2", "aria2next"}:
         command = build_aria2_queue_command(
             executable,
             url,
@@ -862,20 +872,20 @@ def create_queue_driver(
             connections=connections,
             max_download_limit_kib=max_download_limit_kib,
         )
-        if key == "aria2next":
+        if kind == "aria2next":
             command = [
                 "--state-save-interval=1" if part == "--auto-save-interval=1" else part
                 for part in command
             ]
-        return Aria2QueueDriver(
+        driver = Aria2QueueDriver(
             command,
             output_path=output_path,
             cwd=Path(download_dir),
             env=env,
             manager_id=key,
-            program_label="aria2-next" if key == "aria2next" else "aria2c",
+            program_label="aria2-next" if kind == "aria2next" else "aria2c",
         )
-    if key == "xdm":
+    elif kind == "xdm":
         command = build_xdm_command(
             executable,
             url,
@@ -884,11 +894,11 @@ def create_queue_driver(
             connections=connections,
             overwrite=False,
         )
-        return XdmQueueDriver(
+        driver = XdmQueueDriver(
             command, output_path=output_path, cwd=Path(download_dir), env=env
         )
-    if key == "idm":
-        return IdmQueueDriver(
+    elif kind == "idm":
+        driver = IdmQueueDriver(
             executable,
             url,
             output_path=output_path,
@@ -896,8 +906,8 @@ def create_queue_driver(
             filename=filename,
             env=env,
         )
-    if key == "jdownloader":
-        return JDownloaderQueueDriver(
+    elif kind == "jdownloader":
+        driver = JDownloaderQueueDriver(
             executable,
             url,
             output_path=output_path,
@@ -906,8 +916,8 @@ def create_queue_driver(
             connections=connections,
             env=env,
         )
-    if key == "motrix":
-        return MotrixQueueDriver(
+    elif kind == "motrix":
+        driver = MotrixQueueDriver(
             executable,
             url,
             output_path=output_path,
@@ -917,10 +927,10 @@ def create_queue_driver(
             env=env,
             existing_task_id=existing_task_id,
         )
-    if key == "fdm":
-        return FdmQueueDriver(executable, url, env=env, use_registry=use_registry)
-    if key in UNTRACKED_MANAGERS and key != "fdm":
-        return HandoffQueueDriver(
+    elif kind == "fdm":
+        driver = FdmQueueDriver(executable, url, env=env, use_registry=use_registry)
+    elif kind == "handoff":
+        driver = HandoffQueueDriver(
             key,
             executable,
             url=url,
@@ -929,7 +939,24 @@ def create_queue_driver(
             connections=connections,
             env=env,
         )
-    raise ManagerError(
-        f"Unknown download manager: {manager_id}",
-        code="manager_unavailable",
-    )
+    else:
+        raise ManagerError(
+            f"Unknown download manager: {manager_id}",
+            code="manager_unavailable",
+        )
+    return _apply_driver_rules(driver, key, Path(executable))
+
+
+def _apply_driver_rules(
+    driver: QueueDriver, manager_id: str, executable: Path
+) -> QueueDriver:
+    """Apply the shared rules table to a freshly built queue driver."""
+    validate_manager_rules(manager_id)
+    tracked = manager_tracks_output(manager_id, executable=executable)
+    driver.manager_id = manager_id
+    driver.untracked = not tracked
+    driver.tracks_progress = tracked
+    driver.tracks_completion = tracked
+    driver.supports_pause = manager_supports_queue_pause(manager_id)
+    driver.cleanup_on_cancel = manager_cleans_partials(manager_id)
+    return driver

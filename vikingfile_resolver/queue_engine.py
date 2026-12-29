@@ -24,6 +24,12 @@ from urllib.parse import urlparse
 
 from .download_managers import ManagerError
 from .download_managers.base import sanitize_error_text, validate_download_url
+from .download_managers.rules import (
+    DEFAULT_QUEUE_MANAGER,
+    manager_cleans_partials,
+    manager_queue_pause_keeps_task,
+    manager_supports_queue_pause,
+)
 from .duplicates import (
     DuplicateFinding,
     DuplicateReport,
@@ -482,9 +488,10 @@ class DownloadQueue(QueueWorkerMixin, QueueResolverMixin):
                 recommendation.manager_id,
                 f"Auto routing selected {recommendation.manager_name}. {recommendation.reason}.",
             )
+        default_name = MANAGER_NAMES.get(DEFAULT_QUEUE_MANAGER, DEFAULT_QUEUE_MANAGER)
         return (
-            "aria2",
-            "Auto routing found no ready download manager. Queued for aria2c; "
+            DEFAULT_QUEUE_MANAGER,
+            f"Auto routing found no ready download manager. Queued for {default_name}; "
             "set a program path or select a manager.",
         )
 
@@ -737,7 +744,7 @@ class DownloadQueue(QueueWorkerMixin, QueueResolverMixin):
             if item.status == "Downloading":
                 active = self._active.get(item_id)
                 driver = active.driver if active is not None else None
-                if driver is None or not getattr(driver, "supports_pause", False):
+                if driver is None or not manager_supports_queue_pause(item.manager_id):
                     name = MANAGER_NAMES.get(item.manager_id, item.manager_id)
                     message = f"{name} does not support pause. The download is left running."
                     self._append_note(item, message)
@@ -788,7 +795,7 @@ class DownloadQueue(QueueWorkerMixin, QueueResolverMixin):
                 elif item.status == "Downloading":
                     active = self._active.get(item.id)
                     driver = active.driver if active is not None else None
-                    if driver is not None and getattr(driver, "supports_pause", False):
+                    if driver is not None and manager_supports_queue_pause(item.manager_id):
                         item.pause_requested = True
                     else:
                         unsupported += 1
@@ -1120,10 +1127,10 @@ class DownloadQueue(QueueWorkerMixin, QueueResolverMixin):
         """
         if not self.settings.delete_temp_on_cancel or not item.output_path:
             return
-        if item.manager_id not in {"aria2", "aria2next", "xdm", "motrix"}:
+        if not manager_cleans_partials(item.manager_id):
             return
-        if item.manager_id == "motrix" and item.manager_task_id:
-            # A paused Motrix task still exists in Motrix; keep its partial file.
+        if manager_queue_pause_keeps_task(item.manager_id) and item.manager_task_id:
+            # The paused task still exists in the manager; keep its partial file.
             return
         cleanup_partial_files(item.output_path, remove_target=remove_target)
 
@@ -1255,10 +1262,11 @@ class DownloadQueue(QueueWorkerMixin, QueueResolverMixin):
         item.remove_requested = False
         if cleanup and self.settings.delete_temp_on_cancel and item.output_path:
             self._cleanup_owned_partials_locked(item, remove_target=True)
-            if item.manager_id == "motrix" and item.manager_task_id:
+            if manager_queue_pause_keeps_task(item.manager_id) and item.manager_task_id:
+                name = MANAGER_NAMES.get(item.manager_id, item.manager_id)
                 self._append_note(
                     item,
-                    "The paused Motrix task may still be listed in Motrix; remove it there if needed.",
+                    f"The paused {name} task may still be listed in {name}; remove it there if needed.",
                 )
         item.manager_task_id = ""
         self._append_note(item, "Cancelled by user.")

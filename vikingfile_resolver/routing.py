@@ -22,10 +22,10 @@ from urllib.parse import urlsplit
 from .analytics import benchmark_manager_stats
 from .benchmark import BenchmarkSession
 from .download_managers import ManagerInfo, manager_ids
+from .download_managers.rules import manager_is_untracked_handoff
 from .queue_models import (
     AUTO_MANAGER,
     ROUTING_PREFERENCES,
-    UNTRACKED_MANAGERS,
     HistoryEntry,
     QueueItem,
 )
@@ -149,19 +149,9 @@ def _weighted_average(speeds: Sequence[tuple[float, float]]) -> float | None:
 
 
 def _untracked(manager_id: str, info: object) -> bool:
-    if manager_id in UNTRACKED_MANAGERS:
-        return True
-    if manager_id == "jdownloader":
-        executable = getattr(info, "executable", None)
-        if executable is None:
-            return True
-        try:
-            from .download_managers.jdownloader import folderwatch_dir
-
-            return not folderwatch_dir(executable).is_dir()
-        except (OSError, ValueError):
-            return True
-    return False
+    return manager_is_untracked_handoff(
+        manager_id, executable=getattr(info, "executable", None)
+    )
 
 
 def _provider_history(

@@ -22,13 +22,11 @@ from .base import (
     ManagerError,
     _creationflags_no_window,
     ensure_directory,
-    find_existing_file,
+    find_manager_executable,
     manager_environment,
-    registry_app_paths,
     sanitize_error_text,
     sanitize_filename,
     validate_download_url,
-    which_from_env,
 )
 
 
@@ -52,13 +50,13 @@ def _common_abdm_paths(env: Mapping[str, str]) -> list[Path]:
 def find_abdm_executable(
     *, env: Mapping[str, str] | None = None, use_registry: bool = True
 ) -> Path | None:
-    source = os.environ if env is None else env
-    candidates: list[str | os.PathLike[str]] = []
-    candidates.extend(which_from_env(("ABDownloadManagerCli.exe", "ABDownloadManagerCli"), source))
-    candidates.extend(_common_abdm_paths(source))
-    if use_registry:
-        candidates.extend(registry_app_paths(("ABDownloadManagerCli.exe",)))
-    return find_existing_file(candidates)
+    return find_manager_executable(
+        ("ABDownloadManagerCli.exe", "ABDownloadManagerCli"),
+        _common_abdm_paths,
+        env=env,
+        use_registry=use_registry,
+        registry_names=("ABDownloadManagerCli.exe",),
+    )
 
 
 def build_abdm_command(
@@ -90,12 +88,11 @@ def build_abdm_command(
 class AbdmManager(DownloadManager):
     id = "abdm"
     name = "AB Download Manager"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "abdm",
         headers=False,
         download_dir=True,
         connections=False,
-        benchmark=False,
         resume=False,
         live_verified=False,
         note=(
@@ -202,8 +199,6 @@ class AbdmManager(DownloadManager):
         output_path: Path,
         env: Mapping[str, str] | None = None,
     ) -> BenchmarkDriver:
-        raise ManagerError(
-            self.capabilities.note,
-            hint="Use Send resolved link for AB Download Manager, then check its window for completion.",
-            code="benchmark_unsupported",
+        self.raise_benchmark_unsupported(
+            "Use Send resolved link for AB Download Manager, then check its window for completion."
         )

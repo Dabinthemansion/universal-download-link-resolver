@@ -148,12 +148,11 @@ class _IdmDriver(ProcessBenchmarkDriver):
 class IdmManager(DownloadManager):
     id = "idm"
     name = "Internet Download Manager"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "idm",
         headers=False,
         download_dir=True,
         connections=False,
-        benchmark=True,
         resume=False,
         live_verified=False,
         note=(

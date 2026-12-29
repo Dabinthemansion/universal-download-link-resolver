@@ -25,7 +25,11 @@ from .benchmark import (
     session_from_dict,
     session_to_dict,
 )
-from .download_managers import get_manager, manager_ids
+from .download_managers.rules import (
+    default_handoff_manager,
+    manager_ids_for_benchmark,
+    manager_ids_for_handoff,
+)
 
 log = logging.getLogger(__name__)
 
@@ -38,10 +42,6 @@ class BenchmarkStoreError(Exception):
         self.message = message
 
 
-def _ids() -> tuple[str, ...]:
-    return manager_ids()
-
-
 def _choice(value: object, options: tuple[int, ...], default: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value not in options:
         return default
@@ -50,17 +50,9 @@ def _choice(value: object, options: tuple[int, ...], default: int) -> int:
 
 def _sanitize_settings(raw: object) -> dict[str, object]:
     data = raw if isinstance(raw, dict) else {}
-    valid_ids = set(_ids())
-    handoff_ids = {
-        manager_id
-        for manager_id in valid_ids
-        if get_manager(manager_id).capabilities.handoff
-    }
-    benchmark_ids = {
-        manager_id
-        for manager_id in valid_ids
-        if get_manager(manager_id).capabilities.benchmark
-    }
+    handoff_ids = set(manager_ids_for_handoff())
+    benchmark_ids = set(manager_ids_for_benchmark())
+    fallback_handoff = default_handoff_manager()
     paths: dict[str, str] = {}
     raw_paths = data.get("manager_paths")
     if isinstance(raw_paths, dict):
@@ -70,9 +62,9 @@ def _sanitize_settings(raw: object) -> dict[str, object]:
             if manager_id in handoff_ids and text:
                 paths[manager_id] = text
     download_dir = data.get("download_dir")
-    handoff = str(data.get("handoff_manager") or "fdm").strip().lower()
+    handoff = str(data.get("handoff_manager") or fallback_handoff).strip().lower()
     if handoff not in handoff_ids:
-        handoff = "fdm"
+        handoff = fallback_handoff
     raw_selected = data.get("benchmark_managers")
     selected: list[str] | None
     if isinstance(raw_selected, list):
@@ -184,7 +176,7 @@ class BenchmarkStore:
         defaults: dict[str, object] = {
             "manager_paths": {},
             "download_dir": "",
-            "handoff_manager": "fdm",
+            "handoff_manager": default_handoff_manager(),
             "benchmark_managers": None,
             "size_bytes": DEFAULT_SIZE_BYTES,
             "throttle_bps": DEFAULT_THROTTLE_BPS,

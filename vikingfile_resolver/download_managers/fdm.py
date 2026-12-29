@@ -31,12 +31,11 @@ _BENCHMARK_REASON = (
 class FdmManager(DownloadManager):
     id = "fdm"
     name = "Free Download Manager"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "fdm",
         headers=False,
         download_dir=False,
         connections=False,
-        benchmark=False,
         resume=False,
         note=(
             "Handoff works with the final URL only. FDM has no documented CLI "

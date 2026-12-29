@@ -9,8 +9,7 @@ other headers and completion reporting are not available through this bridge.
 from __future__ import annotations
 
 import json
-import os
-import subprocess
+import subprocess  # noqa: F401 - tests patch subprocess.Popen through this module
 import time
 import urllib.error
 import urllib.request
@@ -24,14 +23,12 @@ from .base import (
     HandoffResult,
     ManagerCapabilities,
     ManagerError,
-    _creationflags_no_window,
-    find_existing_file,
+    find_manager_executable,
+    launch_detached_process,
     manager_environment,
-    registry_app_paths,
     sanitize_error_text,
     validate_download_url,
     wait_for_tcp,
-    which_from_env,
 )
 
 BRISK_HOST = "127.0.0.1"
@@ -58,13 +55,13 @@ def _common_brisk_paths(env: Mapping[str, str]) -> list[Path]:
 def find_brisk_executable(
     *, env: Mapping[str, str] | None = None, use_registry: bool = True
 ) -> Path | None:
-    source = os.environ if env is None else env
-    candidates: list[str | os.PathLike[str]] = []
-    candidates.extend(which_from_env(("brisk.exe", "brisk"), source))
-    candidates.extend(_common_brisk_paths(source))
-    if use_registry:
-        candidates.extend(registry_app_paths(("brisk.exe",)))
-    return find_existing_file(candidates)
+    return find_manager_executable(
+        ("brisk.exe", "brisk"),
+        _common_brisk_paths,
+        env=env,
+        use_registry=use_registry,
+        registry_names=("brisk.exe",),
+    )
 
 
 def _post_json(payload: dict[str, object], *, timeout: float = 20.0) -> object:
@@ -97,36 +94,22 @@ def _post_json(payload: dict[str, object], *, timeout: float = 20.0) -> object:
 
 
 def _launch_brisk(executable: Path, env: Mapping[str, str]) -> None:
-    flags = _creationflags_no_window()
-    if os.name == "nt":
-        flags |= int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-    try:
-        subprocess.Popen(
-            [str(executable)],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env=env,
-            close_fds=True,
-            creationflags=flags,
-        )
-    except OSError as exc:
-        raise ManagerError(
-            "Brisk could not be started.",
-            hint="Check the Brisk program path, or start Brisk yourself and try again.",
-            code="launch_failed",
-        ) from exc
+    launch_detached_process(
+        [str(executable)],
+        env=env,
+        error_message="Brisk could not be started.",
+        hint="Check the Brisk program path, or start Brisk yourself and try again.",
+    )
 
 
 class BriskManager(DownloadManager):
     id = "brisk"
     name = "Brisk"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "brisk",
         headers=False,
         download_dir=False,
         connections=False,
-        benchmark=False,
         resume=False,
         live_verified=False,
         note=(
@@ -226,8 +209,6 @@ class BriskManager(DownloadManager):
         output_path: Path,
         env: Mapping[str, str] | None = None,
     ) -> BenchmarkDriver:
-        raise ManagerError(
-            self.capabilities.note,
-            hint="Use Send resolved link for Brisk. It has no documented unattended benchmark interface.",
-            code="benchmark_unsupported",
+        self.raise_benchmark_unsupported(
+            "Use Send resolved link for Brisk. It has no documented unattended benchmark interface."
         )

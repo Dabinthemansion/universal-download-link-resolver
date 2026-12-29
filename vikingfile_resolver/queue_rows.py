@@ -12,7 +12,11 @@ from typing import Callable
 
 import customtkinter as ctk
 
-from .download_managers import get_manager, manager_display_name
+from .download_managers import manager_display_name
+from .download_managers.rules import (
+    DEFAULT_QUEUE_MANAGER,
+    manager_supports_queue_pause,
+)
 from .queue_display import (
     DISPLAY_FONT,
     LABEL_TO_MANAGER,
@@ -47,10 +51,7 @@ class QueuePanelRowsMixin:
             ]
         if item.status == "Downloading":
             buttons: list[tuple[str, Callable[[], None], bool, str]] = []
-            try:
-                can_pause = bool(get_manager(item.manager_id).capabilities.queue_pause)
-            except Exception:
-                can_pause = item.manager_id in {"aria2", "motrix"}
+            can_pause = manager_supports_queue_pause(item.manager_id)
             if can_pause and item.tracking:
                 buttons.append(("Pause", lambda: self._run_action(self.engine.pause_item(item_id)), False, "normal"))
             if not item.tracking:
@@ -212,7 +213,11 @@ class QueuePanelRowsMixin:
         ctk.CTkLabel(
             meta, text="MANAGER", font=ctk.CTkFont(family=MONO_FONT, size=8, weight="bold"), text_color=c["text_dim"]
         ).pack(side="left", padx=(0, 5))
-        manager_var = tk.StringVar(value=MANAGER_TO_LABEL.get(item.manager_id, MANAGER_TO_LABEL["aria2"]))
+        manager_var = tk.StringVar(
+            value=MANAGER_TO_LABEL.get(
+                item.manager_id, MANAGER_TO_LABEL[DEFAULT_QUEUE_MANAGER]
+            )
+        )
         manager_menu = self._option_menu(
             meta,
             manager_var,
@@ -365,7 +370,7 @@ class QueuePanelRowsMixin:
 
     # ------------------------------------------------------------ row events
     def _on_row_manager_changed(self, item_id: str, choice: str) -> None:
-        manager_id = LABEL_TO_MANAGER.get(choice, "aria2")
+        manager_id = LABEL_TO_MANAGER.get(choice, DEFAULT_QUEUE_MANAGER)
         self._run_action(
             self.engine.set_manager(item_id, manager_id),
             success=f"Manager set to {manager_display_name(manager_id)}.",

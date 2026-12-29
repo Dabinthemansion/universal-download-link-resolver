@@ -9,7 +9,6 @@ interface for an arbitrary direct link.
 from __future__ import annotations
 
 import os
-import subprocess
 from pathlib import Path
 from typing import Mapping
 
@@ -19,14 +18,10 @@ from .base import (
     DownloadTask,
     HandoffResult,
     ManagerCapabilities,
-    ManagerError,
-    _creationflags_no_window,
     ensure_directory,
-    find_existing_file,
-    manager_environment,
-    registry_app_paths,
+    find_manager_executable,
+    launch_detached_process,
     validate_download_url,
-    which_from_env,
 )
 
 
@@ -64,13 +59,13 @@ def _common_cyberdrop_paths(env: Mapping[str, str]) -> list[Path]:
 def find_cyberdrop_executable(
     *, env: Mapping[str, str] | None = None, use_registry: bool = True
 ) -> Path | None:
-    source = os.environ if env is None else env
-    candidates: list[str | os.PathLike[str]] = []
-    candidates.extend(which_from_env(("cyberdrop-dl.exe", "cyberdrop-dl"), source))
-    candidates.extend(_common_cyberdrop_paths(source))
-    if use_registry:
-        candidates.extend(registry_app_paths(("cyberdrop-dl.exe",)))
-    return find_existing_file(candidates)
+    return find_manager_executable(
+        ("cyberdrop-dl.exe", "cyberdrop-dl"),
+        _common_cyberdrop_paths,
+        env=env,
+        use_registry=use_registry,
+        registry_names=("cyberdrop-dl.exe",),
+    )
 
 
 def build_cyberdrop_command(
@@ -95,12 +90,11 @@ def build_cyberdrop_command(
 class CyberdropManager(DownloadManager):
     id = "cyberdrop"
     name = "Cyberdrop-DL"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "cyberdrop",
         headers=False,
         download_dir=True,
         connections=False,
-        benchmark=False,
         resume=False,
         live_verified=False,
         note=(
@@ -130,25 +124,12 @@ class CyberdropManager(DownloadManager):
         command = build_cyberdrop_command(
             executable, task.url, download_dir=task.download_dir
         )
-        flags = _creationflags_no_window()
-        if os.name == "nt":
-            flags |= int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-        try:
-            subprocess.Popen(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=manager_environment(env),
-                close_fds=True,
-                creationflags=flags,
-            )
-        except OSError as exc:
-            raise ManagerError(
-                "Cyberdrop-DL could not be started.",
-                hint="Check the cyberdrop-dl program path, or run Cyberdrop-DL yourself in a terminal.",
-                code="launch_failed",
-            ) from exc
+        launch_detached_process(
+            command,
+            env=env,
+            error_message="Cyberdrop-DL could not be started.",
+            hint="Check the cyberdrop-dl program path, or run Cyberdrop-DL yourself in a terminal.",
+        )
         directory = ensure_directory(task.download_dir)
         notes = [
             "Cyberdrop-DL is not live-tested in this release. It runs as a separate background batch process with its console output hidden; check the download folder for results and errors.",
@@ -172,8 +153,6 @@ class CyberdropManager(DownloadManager):
         output_path: Path,
         env: Mapping[str, str] | None = None,
     ) -> BenchmarkDriver:
-        raise ManagerError(
-            self.capabilities.note,
-            hint="Use Send resolved link for supported Cyberdrop-DL hosts. It cannot benchmark arbitrary links.",
-            code="benchmark_unsupported",
+        self.raise_benchmark_unsupported(
+            "Use Send resolved link for supported Cyberdrop-DL hosts. It cannot benchmark arbitrary links."
         )

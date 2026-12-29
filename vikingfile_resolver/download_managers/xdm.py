@@ -9,7 +9,6 @@ so resume tests are not available.
 from __future__ import annotations
 
 import os
-import subprocess
 from pathlib import Path
 from typing import Mapping
 
@@ -21,15 +20,12 @@ from .base import (
     ManagerCapabilities,
     ManagerError,
     ProcessBenchmarkDriver,
-    _creationflags_no_window,
     ensure_directory,
-    find_existing_file,
-    manager_environment,
-    registry_app_paths,
+    find_manager_executable,
+    launch_detached_process,
     sanitize_filename,
     sanitize_headers,
     validate_download_url,
-    which_from_env,
 )
 
 
@@ -62,13 +58,13 @@ def _common_xdm_paths(env: Mapping[str, str]) -> list[Path]:
 def find_xdm_executable(
     *, env: Mapping[str, str] | None = None, use_registry: bool = True
 ) -> Path | None:
-    source = os.environ if env is None else env
-    candidates: list[str | os.PathLike[str]] = []
-    candidates.extend(which_from_env(("xdm-app.exe", "xdm-app"), source))
-    candidates.extend(_common_xdm_paths(source))
-    if use_registry:
-        candidates.extend(registry_app_paths(("xdm-app.exe",)))
-    return find_existing_file(candidates)
+    return find_manager_executable(
+        ("xdm-app.exe", "xdm-app"),
+        _common_xdm_paths,
+        env=env,
+        use_registry=use_registry,
+        registry_names=("xdm-app.exe",),
+    )
 
 
 def build_xdm_command(
@@ -111,12 +107,11 @@ def build_xdm_command(
 class XdmManager(DownloadManager):
     id = "xdm"
     name = "XDM"
-    capabilities = ManagerCapabilities(
-        handoff=True,
+    capabilities = ManagerCapabilities.for_manager(
+        "xdm",
         headers=True,
         download_dir=True,
         connections=True,
-        benchmark=True,
         resume=False,
         live_verified=False,
         note=(
@@ -152,25 +147,12 @@ class XdmManager(DownloadManager):
             headers=task.headers,
             overwrite=False,
         )
-        flags = _creationflags_no_window()
-        if os.name == "nt":
-            flags |= int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
-        try:
-            subprocess.Popen(
-                command,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env=manager_environment(env),
-                close_fds=True,
-                creationflags=flags,
-            )
-        except OSError as exc:
-            raise ManagerError(
-                "XDM could not be started.",
-                hint="Check the xdm-app program path, or use Copy URL and add the link in XDM.",
-                code="launch_failed",
-            ) from exc
+        launch_detached_process(
+            command,
+            env=env,
+            error_message="XDM could not be started.",
+            hint="Check the xdm-app program path, or use Copy URL and add the link in XDM.",
+        )
         directory = ensure_directory(task.download_dir)
         destination = directory / task.filename if task.filename else directory
         notes = [

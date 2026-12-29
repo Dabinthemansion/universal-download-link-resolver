@@ -57,7 +57,12 @@ from .download_managers import (
     parse_header_input,
     send_with_manager,
 )
-from .download_managers.jdownloader import folderwatch_dir
+from .download_managers.rules import (
+    default_handoff_manager,
+    manager_can_benchmark,
+    manager_can_handoff,
+    manager_ids_for_benchmark,
+)
 from .queue_models import format_eta
 from .ui_kit import ChangeGuard, heading_text
 from .theme import (
@@ -233,11 +238,13 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._manager_infos: dict[str, ManagerInfo] = {}
         self._can_benchmark: dict[str, bool] = {}
         self._can_handoff: dict[str, bool] = {
-            item.id: bool(item.capabilities.handoff) for item in all_managers()
+            item.id: manager_can_handoff(item.id) for item in all_managers()
         }
         self._manager_ui_sig: tuple[object, ...] | None = None
         self._manager_names: dict[str, str] = {item.id: item.name for item in all_managers()}
-        handoff_managers = [item for item in all_managers() if item.capabilities.handoff]
+        handoff_managers = [
+            item for item in all_managers() if manager_can_handoff(item.id)
+        ]
         self._label_to_manager: dict[str, str] = {
             item.name: item.id for item in handoff_managers
         }
@@ -555,7 +562,9 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             anchor="w",
             width=118,
         ).grid(row=0, column=0, sticky="w", pady=4)
-        self.handoff_var = tk.StringVar(value="Free Download Manager")
+        self.handoff_var = tk.StringVar(
+            value=self._manager_to_label.get(default_handoff_manager(), "")
+        )
         self.handoff_menu = _option_menu(
             form, self.handoff_var, list(self._label_to_manager), self._on_handoff_changed, width=260
         )
@@ -1133,9 +1142,10 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             _label_for_value(REPEAT_MAP, settings.get("repeats"), DEFAULT_REPEATS)
         )
         self.delete_var.set(bool(settings.get("delete_files", True)))
-        handoff_id = str(settings.get("handoff_manager") or "fdm").lower()
+        fallback_handoff = default_handoff_manager()
+        handoff_id = str(settings.get("handoff_manager") or fallback_handoff).lower()
         if handoff_id not in self._manager_to_label:
-            handoff_id = "fdm"
+            handoff_id = fallback_handoff
         self.handoff_var.set(self._manager_to_label[handoff_id])
 
         directory = str(settings.get("download_dir") or "").strip()
@@ -1149,7 +1159,9 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         if not hasattr(self, "handoff_connections_label"):
             return
         value = CONNECTION_MAP.get(self.connections_var.get(), DEFAULT_CONNECTIONS)
-        manager_id = self._label_to_manager.get(self.handoff_var.get(), "fdm")
+        manager_id = self._label_to_manager.get(
+            self.handoff_var.get(), default_handoff_manager()
+        )
         name = self._manager_names.get(manager_id, manager_id)
         try:
             supported = get_manager(manager_id).capabilities.connections
@@ -1196,8 +1208,8 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                     str(info.executable or ""),
                     str(info.message or ""),
                     str(getattr(info, "source", "") or ""),
-                    bool(info.capabilities.benchmark),
-                    bool(info.capabilities.handoff),
+                    manager_can_benchmark(info.id),
+                    manager_can_handoff(info.id),
                     bool(info.capabilities.live_verified),
                     bool(info.capabilities.resume),
                     bool(info.capabilities.headers),
@@ -1218,26 +1230,31 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             manager_id = info.id
             self._manager_infos[manager_id] = info
             executable = info.executable
-            can_benchmark = bool(info.ready and info.capabilities.benchmark and executable)
+            can_benchmark = bool(
+                info.ready and manager_can_benchmark(manager_id) and executable
+            )
             status_text = ""
             if info.ready:
                 source_text = "manual path" if info.source == "manual" else "detected"
                 status_text = f"Ready · {source_text}: {executable}"
                 if not info.capabilities.live_verified:
                     status_text = "Untested in this release · " + status_text
-                if manager_id == "jdownloader" and executable is not None:
-                    if not folderwatch_dir(executable).is_dir():
-                        can_benchmark = False
-                        status_text = (
-                            "Needs setup for benchmarking · FolderWatch folder not found next to "
-                            "JDownloader2.exe. Enable Folder Watch in JDownloader, restart JDownloader "
-                            "once, then Refresh detection."
+                if can_benchmark and executable is not None:
+                    try:
+                        setup_note = get_manager(manager_id).benchmark_setup_note(executable)
+                    except Exception:
+                        log.debug(
+                            "Benchmark setup note failed for %s", manager_id, exc_info=True
                         )
+                        setup_note = ""
+                    if setup_note:
+                        can_benchmark = False
+                        status_text = setup_note
             else:
                 status_text = info.message
-            if not info.capabilities.benchmark:
+            if not manager_can_benchmark(manager_id):
                 can_benchmark = False
-                if info.capabilities.handoff:
+                if manager_can_handoff(manager_id):
                     if info.ready:
                         status_text = (
                             "Handoff only · the documented CLI has no unattended benchmark interface."
@@ -1253,12 +1270,16 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
 
             capability_text = self._capability_text(info)
             self._can_benchmark[manager_id] = can_benchmark
-            self._can_handoff[manager_id] = bool(info.capabilities.handoff)
+            self._can_handoff[manager_id] = manager_can_handoff(manager_id)
             self.manager_status_labels[manager_id].configure(
                 text=status_text,
                 text_color=self.c["success"]
                 if can_benchmark
-                else (self.c["warning"] if info.capabilities.benchmark else self.c["text_muted"]),
+                else (
+                    self.c["warning"]
+                    if manager_can_benchmark(manager_id)
+                    else self.c["text_muted"]
+                ),
             )
             self.manager_capability_labels[manager_id].configure(text=capability_text)
             checkbox = self.manager_checkboxes[manager_id]
@@ -1354,7 +1375,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
     def _selected_benchmark_managers(self) -> list[str]:
         return [
             manager_id
-            for manager_id in manager_ids()
+            for manager_id in manager_ids_for_benchmark()
             if manager_id in self.manager_vars and self.manager_vars[manager_id].get()
         ]
 
@@ -1362,7 +1383,9 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         return {
             "manager_paths": self._manual_paths(),
             "download_dir": self.download_dir_var.get().strip(),
-            "handoff_manager": self._label_to_manager.get(self.handoff_var.get(), "fdm"),
+            "handoff_manager": self._label_to_manager.get(
+                self.handoff_var.get(), default_handoff_manager()
+            ),
             "benchmark_managers": self._selected_benchmark_managers(),
             "size_bytes": SIZE_MAP.get(self.size_var.get(), DEFAULT_SIZE_BYTES),
             "throttle_bps": THROTTLE_MAP.get(self.throttle_var.get(), DEFAULT_THROTTLE_BPS),
@@ -1509,7 +1532,9 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         except ManagerError as exc:
             self._set_handoff_status(exc.message, "error")
             return
-        manager_id = self._label_to_manager.get(self.handoff_var.get(), "fdm")
+        manager_id = self._label_to_manager.get(
+            self.handoff_var.get(), default_handoff_manager()
+        )
         self._apply_paths_from_entries()
         self._save_settings_from_ui()
         manual_path = self._manual_paths().get(manager_id)

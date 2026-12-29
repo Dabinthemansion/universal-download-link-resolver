@@ -13,7 +13,7 @@ from abc import ABC, abstractmethod
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, ClassVar, Iterable, Mapping, Sequence
+from typing import Callable, ClassVar, Iterable, Mapping, NoReturn, Sequence
 
 from ..child_env import PROVIDER_ENV_NAMES, clean_child_environment
 from ..resolver import redact_url
@@ -74,7 +74,40 @@ class ManagerCapabilities:
     live_verified: bool = True
     speed_limit: bool = False
     queue_pause: bool = False
+    untracked_handoff: bool = False
+    queue_external: bool = False
     note: str = ""
+
+    @classmethod
+    def for_manager(
+        cls,
+        manager_id: str,
+        *,
+        headers: bool = False,
+        download_dir: bool = False,
+        connections: bool = False,
+        resume: bool = False,
+        live_verified: bool = True,
+        note: str = "",
+    ) -> "ManagerCapabilities":
+        """Build capabilities using the shared manager rules table."""
+        from .rules import manager_rules
+
+        rules = manager_rules(manager_id)
+        return cls(
+            handoff=rules.handoff,
+            headers=headers,
+            download_dir=download_dir,
+            connections=connections,
+            benchmark=rules.benchmark,
+            resume=resume,
+            live_verified=live_verified,
+            speed_limit=rules.speed_limit,
+            queue_pause=rules.queue_pause,
+            untracked_handoff=rules.untracked_handoff,
+            queue_external=rules.queue_external,
+            note=note,
+        )
 
 
 @dataclass(frozen=True)
@@ -131,6 +164,35 @@ def _creationflags_no_window() -> int:
     if os.name != "nt":
         return 0
     return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def launch_detached_process(
+    command: Sequence[str],
+    *,
+    error_message: str,
+    hint: str,
+    env: Mapping[str, str] | None = None,
+) -> None:
+    """Start a hidden background child process for a URL handoff.
+
+    On Windows the child gets its own process group so console control events
+    for this app do not stop it.
+    """
+    flags = _creationflags_no_window()
+    if os.name == "nt":
+        flags |= int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    try:
+        subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=manager_environment(env),
+            close_fds=True,
+            creationflags=flags,
+        )
+    except OSError as exc:
+        raise ManagerError(error_message, hint=hint, code="launch_failed") from exc
 
 
 def validate_download_url(url: str) -> str:
@@ -325,6 +387,32 @@ def which_from_env(names: Sequence[str], env: Mapping[str, str] | None) -> list[
         if match:
             results.append(Path(match))
     return results
+
+
+def find_manager_executable(
+    names: Sequence[str],
+    extra_paths: Iterable[str | os.PathLike[str]]
+    | Callable[[Mapping[str, str]], Iterable[str | os.PathLike[str]]] = (),
+    *,
+    env: Mapping[str, str] | None = None,
+    use_registry: bool = True,
+    registry_names: Sequence[str] | None = None,
+) -> Path | None:
+    """Find an executable on PATH, in common locations and the registry.
+
+    ``extra_paths`` can be a sequence or a function that takes the environment
+    mapping and returns extra candidate paths.  ``names`` is checked on PATH
+    first, then the extra paths, then the Windows App Paths registry entries.
+    """
+    source = os.environ if env is None else env
+    candidates: list[str | os.PathLike[str]] = []
+    candidates.extend(which_from_env(names, source))
+    extra = extra_paths(source) if callable(extra_paths) else extra_paths
+    candidates.extend(extra)
+    if use_registry:
+        checked_names = registry_names if registry_names is not None else names[:1]
+        candidates.extend(registry_app_paths(tuple(checked_names)))
+    return find_existing_file(candidates)
 
 
 def measure_downloaded_bytes(output_path: Path) -> int:
@@ -666,6 +754,19 @@ class DownloadManager(ABC):
     ) -> ManagerDetection:
         return ManagerDetection(path=self.detect(env=env, use_registry=use_registry))
 
+    def benchmark_setup_note(self, executable: Path | None) -> str:
+        """Return a UI status note when benchmark setup is incomplete."""
+        return ""
+
+    def raise_benchmark_unsupported(self, hint: str | None = None) -> NoReturn:
+        """Raise the standard error for a manager with no benchmark interface."""
+        raise ManagerError(
+            self.capabilities.note
+            or f"{self.name} has no supported command-line benchmark interface.",
+            hint=hint,
+            code="benchmark_unsupported",
+        )
+
     def preflight_benchmark(
         self,
         executable: Path,
@@ -674,11 +775,7 @@ class DownloadManager(ABC):
     ) -> None:
         """Raise ManagerError when a benchmark cannot start right now."""
         if not self.capabilities.benchmark:
-            raise ManagerError(
-                self.capabilities.note
-                or f"{self.name} has no supported command-line benchmark interface.",
-                code="benchmark_unsupported",
-            )
+            self.raise_benchmark_unsupported()
 
     @abstractmethod
     def send(
