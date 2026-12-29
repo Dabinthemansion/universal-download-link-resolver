@@ -2618,6 +2618,10 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         if hasattr(self, "graph_canvas"):
             self._request_graph_draw()
 
+    def is_busy(self) -> bool:
+        """True while a benchmark run is in progress."""
+        return self._running
+
     def poll(self) -> None:
         if self._closed:
             return

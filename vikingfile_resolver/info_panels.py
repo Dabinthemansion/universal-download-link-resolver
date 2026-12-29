@@ -418,6 +418,12 @@ class ManagersPanel(_BasePage):
                     fill="x"
                 )
 
+    def warm_up(self) -> None:
+        # Build the manager rows on the hidden page so the first visit does
+        # not run detection and lay out the list on click.
+        if self._rows_sig is None:
+            self.refresh()
+
     def on_show(self) -> None:
         # Skip a second detection when the page was shown a moment ago.
         if self._rows_sig is None or time.monotonic() - self._last_detected >= 1.0:
@@ -871,6 +877,9 @@ class HistoryPanel(_BasePage):
     def _after_palette_rebuild(self) -> None:
         # The rebuilt page has empty frames; the next show fills them again.
         self._history_guard.reset()
+
+    def warm_up(self) -> None:
+        self.on_show()
 
     def on_show(self) -> None:
         entries, sessions = self._collect_history()

@@ -494,6 +494,10 @@ class BatchInspectorPanel(BasePage):
         self._update_controls()
         self._set_queue_status("", "muted")
 
+    def is_busy(self) -> bool:
+        """True while an inspection is in progress."""
+        return self._running
+
     def poll(self) -> None:
         """Read worker messages on the Tk main loop."""
         if not hasattr(self, "progress_bar"):

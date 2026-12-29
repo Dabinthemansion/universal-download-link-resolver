@@ -326,11 +326,20 @@ class AnalyticsPanel(BasePage):
         return (bench_part, queue_part)
 
     # --------------------------------------------------------------- refresh
-    def on_show(self) -> None:
-        self._started = True
+    def _refresh_now(self) -> None:
         view, entries, sessions = self._collect()
         self._update_live(view)
         self._refresh_tables(entries, sessions)
+
+    def warm_up(self) -> None:
+        # Build the live cards and tables on the hidden page so the first
+        # visit does not lay them out on click. _started stays False until
+        # the page is opened, so on_show() still runs then.
+        self._refresh_now()
+
+    def on_show(self) -> None:
+        self._started = True
+        self._refresh_now()
 
     def _after_palette_rebuild(self) -> None:
         if self._started or getattr(self.app, "_active_tab", None) == "analytics":

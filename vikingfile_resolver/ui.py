@@ -83,6 +83,18 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
 
     SIDEBAR_WIDTH = 226
     CLIPBOARD_POLL_MS = 700
+    # Idle warm-up: after startup and after a resize stops, map the hidden
+    # pages one at a time so the first visit to a page does not pay its layout
+    # cost on click. The light pages go first after a short quiet spell; every
+    # other page needs a longer quiet spell and gets the rows its first show
+    # would build in a separate idle step.
+    WARM_LIGHT_KEYS = ("history", "batch", "resolver")
+    WARM_GAP_MS = 40
+    WARM_RETRY_MS = 250
+    WARM_IDLE_S = 0.7
+    WARM_HEAVY_IDLE_S = 2.5
+    WARM_RESIZE_QUIET_S = 0.6
+    WARM_MIN_DELAY_S = 1.1
 
     def __init__(self) -> None:
         prefs = load_prefs()
@@ -130,6 +142,12 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._pages: dict[str, object] = {}
         self._mapped_pages: set[str] = set()
         self._last_window_size: tuple[int, int] | None = None
+        self._warm_job: str | None = None
+        self._warm_ready_at = 0.0
+        self._last_user_activity = 0.0
+        self._last_resize_at = 0.0
+        self._warm_content_key: str | None = None
+        self._warm_skipped: set[str] = set()
         self._nav_canvases: dict[str, tk.Canvas] = {}
         self.tab_buttons: dict[str, object] = self._nav_canvases
         self._nav_hover: str | None = None
@@ -195,6 +213,11 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         # their class binding runs before this window binding.
         self.bind("<Tab>", lambda event: self._on_tab_key(event, 1), add="+")
         self.bind("<Shift-Tab>", lambda event: self._on_tab_key(event, -1), add="+")
+        for sequence in ("<KeyPress>", "<ButtonPress>", "<MouseWheel>"):
+            try:
+                self.bind(sequence, self._note_user_activity, add="+")
+            except tk.TclError:
+                pass
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._position_window()
         self._log_poll_job = self.after(120, self._poll_logs)
@@ -202,6 +225,9 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             self.start_update_check()
         if self._clipboard_enabled:
             self._start_clipboard_baseline()
+        # The warm-up never starts before the window has had time to paint.
+        self._warm_ready_at = time.monotonic() + self.WARM_MIN_DELAY_S
+        self._schedule_warm_pages(0)
 
     # ------------------------------------------------------------------ setup
     def _set_app_identity(self) -> None:
@@ -361,6 +387,10 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
     def _show_tab(self, key: str, *, focus_entry: bool = True) -> None:
         if key not in self._pages:
             return
+        self._last_user_activity = time.monotonic()
+        if self._warm_content_key == key:
+            # The page builds its rows now, so skip the pending idle step.
+            self._warm_content_key = None
         previous = self._previous_tab
         if previous is not None and previous != key:
             if previous == "queue":
@@ -498,6 +528,9 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
 
     def _on_tab_key(self, event: tk.Event, step: int) -> str | None:
         """Skip focus targets on hidden pages that stay mapped for speed."""
+        # The <Tab> binding on this window replaces its <KeyPress> binding, so
+        # the activity binding does not see Tab; record it here instead.
+        self._note_user_activity()
         try:
             widget = str(event.widget)
         except Exception:
@@ -530,6 +563,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
 
     def _unmap_hidden_pages(self) -> None:
         """Unmap hidden pages so a window resize lays out only the visible one."""
+        self._warm_content_key = None
         active = self._active_tab
         for page_key in list(self._mapped_pages):
             if page_key == active:
@@ -541,6 +575,121 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             except Exception:
                 pass
             self._mapped_pages.discard(page_key)
+
+    def _note_user_activity(self, _event: tk.Event | None = None) -> None:
+        """Remember when the user last typed, clicked or scrolled."""
+        self._last_user_activity = time.monotonic()
+
+    def _defer_warm(self, delay_ms: int) -> None:
+        try:
+            self._warm_job = self.after(max(1, int(delay_ms)), self._warm_next_page)
+        except (RuntimeError, tk.TclError):
+            self._warm_job = None
+
+    def _defer_warm_for(self, seconds: float) -> None:
+        """Run the next warm step once the given quiet time has passed."""
+        self._defer_warm(max(self.WARM_GAP_MS, int(seconds * 1000) + 1))
+
+    def _schedule_warm_pages(self, delay_ms: int = 0) -> None:
+        """(Re)start the idle layout of the hidden pages."""
+        if self._closing:
+            return
+        if self._warm_job is not None:
+            try:
+                self.after_cancel(self._warm_job)
+            except Exception:
+                pass
+            self._warm_job = None
+        now = time.monotonic()
+        due = max(now + max(0, int(delay_ms)) / 1000.0, self._warm_ready_at)
+        self._defer_warm(int((due - now) * 1000))
+
+    def _warm_paused(self, now: float) -> bool:
+        """True while the user or a running job should keep the CPU free."""
+        if now - self._last_user_activity < self.WARM_IDLE_S:
+            return True
+        if self._resolving or self._resize_job is not None:
+            return True
+        for owner in (self.benchmark_panel, self.batch_inspector_panel):
+            if owner.is_busy():
+                return True
+        try:
+            return bool(self.queue_panel.engine.snapshot().active_count)
+        except Exception:
+            return False
+
+    def _next_warm_page(self) -> str | None:
+        """First hidden page to map in idle time: light pages, then the rest."""
+        active = self._active_tab
+        light = [key for key in self.WARM_LIGHT_KEYS if key in self._pages]
+        rest = [key for key in self._pages if key not in self.WARM_LIGHT_KEYS]
+        for key in light + rest:
+            if key == active or key in self._mapped_pages or key in self._warm_skipped:
+                continue
+            return key
+        return None
+
+    def _warm_next_page(self) -> None:
+        """Map one hidden page, or fill its rows, in idle time."""
+        self._warm_job = None
+        if self._closing:
+            return
+        now = time.monotonic()
+        # Never start while a resize is still fresh, even if this timer ran
+        # inside the same event-loop pass as the last resize step.
+        quiet_left = self.WARM_RESIZE_QUIET_S - (now - self._last_resize_at)
+        if quiet_left > 0:
+            self._defer_warm_for(quiet_left)
+            return
+        try:
+            paused = self._warm_paused(now)
+        except Exception:
+            log.debug("Warm-up pause check failed", exc_info=True)
+            paused = False
+        if paused:
+            self._defer_warm(self.WARM_RETRY_MS)
+            return
+        # One step is either the second half of a page's warm-up (the rows its
+        # first show would build) or the map of the next hidden page.
+        content_key = self._warm_content_key
+        key = content_key if content_key is not None else self._next_warm_page()
+        if key is None:
+            return
+        # Pages other than the light ones block the event loop for longer, so
+        # they wait for a longer quiet spell.
+        quiet = now - self._last_user_activity
+        if key not in self.WARM_LIGHT_KEYS and quiet < self.WARM_HEAVY_IDLE_S:
+            self._defer_warm_for(self.WARM_HEAVY_IDLE_S - quiet)
+            return
+        try:
+            if content_key is not None:
+                self._warm_content_key = None
+                warm_up = getattr(self._pages.get(key), "warm_up", None)
+                if callable(warm_up):
+                    warm_up()
+            else:
+                page = self._pages.get(key)
+                if page is not None:
+                    # Set wrapping while the page is still unmapped, then map
+                    # it below the active page; lift() keeps the active page on
+                    # top.
+                    self._resize_page(key, self._content_width())
+                    page.grid(row=0, column=0, sticky="nsew")
+                    self._mapped_pages.add(key)
+                    active_page = self._pages.get(self._active_tab)
+                    if active_page is not None:
+                        active_page.lift()
+                    # Pages whose first show builds rows fill them in the next
+                    # idle step.
+                    if callable(getattr(page, "warm_up", None)):
+                        self._warm_content_key = key
+        except Exception:
+            if content_key is None:
+                # Skip the page until the next resize so it is not retried on
+                # every tick; _show_tab() still maps it normally.
+                self._warm_skipped.add(key)
+            log.debug("Page warm-up failed for %s", key, exc_info=True)
+        self._defer_warm(self.WARM_GAP_MS)
 
     def _content_width(self, window_width: int | None = None) -> int:
         if window_width is None:
@@ -1987,11 +2136,18 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         size = (int(event.width), int(event.height))
         if size != self._last_window_size:
             self._last_window_size = size
+            self._last_resize_at = time.monotonic()
             # A resize lays out every mapped page. Unmap the hidden ones first
             # so the drag lays out only the visible page; each page maps again
-            # the next time it is shown.
-            if len(self._mapped_pages) > 1:
+            # the next time it is shown. The idle warm-up starts again once the
+            # resize stops, so the first visit after it stays fast too.
+            had_hidden = len(self._mapped_pages) > 1
+            if had_hidden:
                 self._unmap_hidden_pages()
+            retry_skipped = bool(self._warm_skipped)
+            self._warm_skipped.clear()
+            if had_hidden or retry_skipped or self._warm_job is not None:
+                self._schedule_warm_pages(int(self.WARM_RESIZE_QUIET_S * 1000))
         if self._resize_job is not None:
             return
         width = int(event.width)
@@ -2189,6 +2345,13 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         if resize_job is not None:
             try:
                 self.after_cancel(resize_job)
+            except Exception:
+                pass
+        warm_job = getattr(self, "_warm_job", None)
+        self._warm_job = None
+        if warm_job is not None:
+            try:
+                self.after_cancel(warm_job)
             except Exception:
                 pass
         if hasattr(self, "queue_panel"):
