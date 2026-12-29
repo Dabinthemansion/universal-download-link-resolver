@@ -1,6 +1,6 @@
 # Universal Download Link Resolver
 
-A lightweight Windows 11 desktop app for share links and direct file links from eleven file hosts. Paste a link and the app detects the host, uses that host's official API or documented method where one exists, follows redirects, and checks what the server really returns: an actual file, an HTML web page, or another response. It shows the filename, file size, host, download status and final URL. It can copy the URL, open it in your default browser, or hand a verified file to Free Download Manager (FDM) or another supported download manager.
+A lightweight Windows 11 desktop app for share links and direct file links from eleven file hosts. Paste a link and the app detects the host, uses that host's official API or documented method where one exists, follows redirects, and checks what the server really returns: an actual file, an HTML web page, or another response. It shows the filename, file size, host, download status and final URL. It can copy the URL, open it in your default browser, or hand a verified file to Free Download Manager (FDM) or another supported download manager. The app is built and tested on Windows 11; it is not optimized for Windows 10.
 
 New users: read the [User guide](docs/USER_GUIDE.md) for installation, first-time setup, download-manager setup, adding and managing links, troubleshooting, known limitations, and privacy and security.
 

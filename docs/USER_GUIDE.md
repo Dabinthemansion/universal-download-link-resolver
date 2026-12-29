@@ -21,7 +21,7 @@ This guide is for new users of Universal Download Link Resolver 2.2.0 on Windows
 
    To remove the app, delete the `.exe` and that folder. Downloaded files are stored in the folder you choose and are not removed.
 
-**Requirements:** Windows 11. Download managers are optional. Install only the managers you want to use.
+**Requirements:** Windows 11. The app is built and tested on Windows 11; it is not optimized for Windows 10. Download managers are optional. Install only the managers you want to use.
 
 ## 2. First-time setup
 
