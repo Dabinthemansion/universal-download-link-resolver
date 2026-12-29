@@ -573,7 +573,7 @@ Update checking is off by default. Turn it on in **Settings > 04 / Software Upda
 
 - **Request:** one HTTPS `GET` to `https://api.github.com/repos/Dabinthemansion/universal-download-link-resolver/releases?per_page=20`. The headers are the User-Agent `Universal Download Link Resolver/2.2.0` (app name and version), `Accept: application/vnd.github+json` and `X-GitHub-Api-Version: 2022-11-28`. The request sends no cookies, tokens, links, settings or identifiers. GitHub can see your IP address, as with any web request.
 - **Limits:** the request uses a 6-second socket timeout and reads at most 512 KiB. Redirects are not followed. HTTPS certificates are checked with the system trust store.
-- **Comparison:** release tags are read as Semantic Versioning values (major.minor.patch, with an optional pre-release part). Drafts and invalid tags are skipped; pre-releases are included because this project publishes pre-releases. `v2.3.0-pre.1` is newer than `2.2.0`, and `v2.2.0-pre.4` is older than `2.2.0`. The current app reports version 2.2.0, so public `v2.2.0-pre.*` pre-releases do not trigger a notice; the next release with a higher version does.
+- **Comparison:** release tags are read as Semantic Versioning values (major.minor.patch, with an optional pre-release part). Drafts and invalid tags are skipped; pre-releases are included because this project publishes pre-releases. `v2.3.0-pre.1` is newer than `2.2.0`, and `v2.2.0-pre.5` is older than `2.2.0`. The current app reports version 2.2.0, so public `v2.2.0-pre.*` pre-releases do not trigger a notice; the next release with a higher version does.
 - **Notice:** when a newer release exists, a slim notice appears under the top bar: **Update available: vX** with **Open release page** and **Dismiss**. **Open release page** opens the release page on `github.com` in the default browser; other addresses are refused. Nothing is downloaded or installed automatically. **Dismiss** hides the notice for that release; it stays hidden on later automatic checks until you select **Check now**, turn the switch off and on, or restart the app.
 - **Settings status:** while a check runs, after it finishes and on errors, **Settings > 04 / Software Updates** shows one line: the newer release, "No newer release was found" with the running and highest published versions, or the reason the check failed. The app keeps working when a check fails.
 - **Reply fields:** only the tag (up to 64 characters) and a `github.com` release page URL from this repository are shown or opened. The name is read but not shown, and other URLs fall back to the tag page URL. Release notes and bodies are not used or saved. A reply that is too large, not JSON or not a list is rejected.
@@ -607,19 +607,19 @@ The spec bundles `assets\app.ico`, `assets\version_info.txt`, CustomTkinter's th
 
 ```powershell
 # 1. Create the annotated tag on the release commit, then prepare the release
-.venv\Scripts\python tools\release.py prepare --tag v2.2.0-pre.4 --date 2026-12-27
-# 2. Edit release\v2.2.0-pre.4\NOTES_BODY.md (the first run writes a skeleton), then run prepare again
-.venv\Scripts\python tools\release.py prepare --tag v2.2.0-pre.4 --date 2026-12-27
-# 3. Push the tag only, publish the release (see GITHUB_PUBLISH.md), then record the publication
-.venv\Scripts\python tools\release.py published --tag v2.2.0-pre.4 --release-id 123456789 --published-at 2026-12-27T10:00:00Z
-# Rewrite every record from release\v2.2.0-pre.4\release.json after an edit
-.venv\Scripts\python tools\release.py render --tag v2.2.0-pre.4
+.venv\Scripts\python tools\release.py prepare --tag v2.2.0-pre.5 --date 2026-12-29
+# 2. Edit release\v2.2.0-pre.5\NOTES_BODY.md (the first run writes a skeleton), then run prepare again
+.venv\Scripts\python tools\release.py prepare --tag v2.2.0-pre.5 --date 2026-12-29
+# 3. Push the tag, publish the release (see GITHUB_PUBLISH.md), then record the publication
+.venv\Scripts\python tools\release.py published --tag v2.2.0-pre.5 --release-id 123456789 --published-at 2026-12-29T10:00:00Z
+# Rewrite every record from release\v2.2.0-pre.5\release.json after an edit
+.venv\Scripts\python tools\release.py render --tag v2.2.0-pre.5
 ```
 
 - **`prepare`:** checks the version and the git state (a clean working tree, an annotated tag on the checked-out commit and its branch) before it writes the notes skeleton; then runs the unit tests, `tools\ui_smoke.py` and `app.py --self-test`; builds the executable with PyInstaller; copies it to `release\<tag>\`; packs the source ZIP from the tag with `git archive` and checks that the ZIP holds the same number of files as the tag; then writes `SHA256SUMS.txt`, `PRE_RELEASE_NOTES.md`, `GITHUB_PUBLISH.md`, `release.json`, the README record and the checklist record. It refuses to overwrite an existing prepared release folder. The first run without `NOTES_BODY.md` writes a notes skeleton and stops before any test or build.
 - **One facts file:** `release\<tag>\release.json` (ignored by git) holds the tag, version, tag object, commit, branch, date, file count, test counts, the four asset names, sizes and SHA-256 values, and the publication record. Every record is rendered from it, so the hashes, sizes, counts, tag and publication details match in all of them. `README.md` keeps its CRLF line endings; the other records use LF.
 - **Records:** `SHA256SUMS.txt` lists the spaced executable name and the source ZIP name; `PRE_RELEASE_NOTES.md` starts with `# Universal Download Link Resolver <tag>` and fills the author body from `NOTES_BODY.md` (`{{download_table}}` is required; `{{source_section}}` and inline placeholders such as `{{tag}}`, `{{date}}`, `{{exe_sha256}}` and `{{unit_tests}}` are optional; unknown placeholders stop the run); `GITHUB_PUBLISH.md` lists the files, the `git push origin <tag>` and `gh release create` commands, the expected hashes and the `published` command; `README.md` gets a tagged record block at the end and updates the `## Download` block between the `release-current` markers from the highest published release; `docs\PRE_RELEASE_CHECKLIST.md` gets a tagged record section at the end. Marker comments make `render` and `published` safe to run more than once.
-- **Tests:** `tests\test_release_tools.py` runs the whole workflow with a fake command runner and temporary folders; it does not run a real build, create a tag, touch a release folder or call GitHub. `prepare` has not been run for a real release yet.
+- **Tests:** `tests\test_release_tools.py` runs the whole workflow with a fake command runner and temporary folders; it does not run a real build, create a tag, touch a release folder or call GitHub. `prepare` has built and recorded the `v2.2.0-pre.4` and `v2.2.0-pre.5` pre-releases.
 
 ## Tests and diagnostics
 
