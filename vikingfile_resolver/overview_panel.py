@@ -77,6 +77,10 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         self._active_widgets: dict[str, dict[str, Any]] = {}
         self._active_order: list[str] = []
         self._manager_rows: list[dict[str, object]] = []
+        self._manager_sig: tuple[object, ...] | None = None
+        self._host_sig: tuple[object, ...] | None = None
+        self._last_directory_at = 0.0
+        self._paths_key: tuple[object, ...] | None = None
         self._width = 1000
         self._wrap_labels: list[ctk.CTkLabel] = []
         self._chart_guard = ChangeGuard()
@@ -91,6 +95,8 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         # A rebuild creates a new, empty chart canvas and fresh labels.
         self._chart_guard.reset()
         self._sample_note_guard.reset()
+        self._manager_sig = None
+        self._host_sig = None
         self._build_telemetry()
         cols = ctk.CTkFrame(self, fg_color="transparent")
         cols.pack(fill="x", padx=28, pady=(10, 0))
@@ -357,11 +363,23 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         self._refresh()
 
     def _refresh_directories(self) -> None:
-        try:
-            self._manager_rows = manager_directory(self.app)
-        except Exception:
-            log.exception("Overview manager detection failed")
-            self._manager_rows = []
+        # Detection scans PATH, so skip it when it just ran. The row builders
+        # compare their own data and rebuild only when something changed.
+        engine = getattr(getattr(self.app, "queue_panel", None), "engine", None)
+        paths_key = tuple(sorted(dict(getattr(engine, "manual_paths", {}) or {}).items()))
+        now = time.monotonic()
+        if (
+            now - self._last_directory_at >= 1.0
+            or paths_key != self._paths_key
+            or not self._manager_rows
+        ):
+            try:
+                self._manager_rows = manager_directory(self.app)
+            except Exception:
+                log.exception("Overview manager detection failed")
+                self._manager_rows = []
+            self._last_directory_at = now
+            self._paths_key = paths_key
         self._render_managers()
         self._render_hosts()
 
@@ -718,10 +736,28 @@ class OverviewPanel(ctk.CTkScrollableFrame):
     # ---------------------------------------------------------------- managers
     def _render_managers(self) -> None:
         c = self.c
+        rows = list(self._manager_rows or [])
+        signature = tuple(
+            (
+                str(row.get("id", "")),
+                str(row.get("state", "")),
+                str(row.get("path", "")),
+                str(row.get("message", "")),
+                str(row.get("source", "")),
+                bool(row.get("ready", False)),
+                bool(row.get("live_verified", True)),
+                tuple(str(item) for item in row.get("capabilities", []) or []),
+                str(row.get("note", "")),
+            )
+            for row in rows
+        )
+        if signature == self._manager_sig:
+            return
+        self._manager_sig = signature
         frame = self.managers_frame
         for child in list(frame.winfo_children()):
             child.destroy()
-        if not self._manager_rows:
+        if not rows:
             ctk.CTkLabel(
                 frame,
                 text="Manager detection has not returned any results yet.",
@@ -733,7 +769,7 @@ class OverviewPanel(ctk.CTkScrollableFrame):
             ).pack(fill="x", pady=2)
             return
         wrap = max(150, int(self._width * 0.17))
-        for index, row_data in enumerate(self._manager_rows):
+        for index, row_data in enumerate(rows):
             mid = str(row_data["id"])
             row = ctk.CTkFrame(frame, fg_color="transparent")
             row.pack(fill="x", pady=(6, 5) if index == 0 else (3, 5))
@@ -776,16 +812,28 @@ class OverviewPanel(ctk.CTkScrollableFrame):
                 wraplength=wrap,
             )
             sub.grid(row=1, column=1, columnspan=2, sticky="w", pady=(2, 0))
-            if index < len(self._manager_rows) - 1:
+            if index < len(rows) - 1:
                 ctk.CTkFrame(frame, height=1, fg_color=c["rule_soft"], corner_radius=0).pack(fill="x")
 
     # ------------------------------------------------------------------- hosts
     def _render_hosts(self) -> None:
         c = self.c
+        rows = provider_directory()
+        signature = tuple(
+            (
+                str(row_data.get("id", "")),
+                str(row_data.get("name", "")),
+                str(row_data.get("status", "")),
+                str(row_data.get("tone", "")),
+            )
+            for row_data in rows
+        )
+        if signature == self._host_sig:
+            return
+        self._host_sig = signature
         frame = self.hosts_frame
         for child in list(frame.winfo_children()):
             child.destroy()
-        rows = provider_directory()
         for index, row_data in enumerate(rows):
             row = ctk.CTkFrame(frame, fg_color="transparent")
             row.pack(fill="x", pady=(5, 5) if index == 0 else (3, 5))
@@ -1019,8 +1067,7 @@ class OverviewPanel(ctk.CTkScrollableFrame):
             self._telemetry_guard.reset()
             self._overall_bar_guard.reset()
             self._build_ui()
-            self._render_managers()
-            self._render_hosts()
+            self._refresh_directories()
             self._refresh(force=True)
             self._draw_chart()
             return
@@ -1046,8 +1093,7 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         self._recent_guard.reset()
         self._telemetry_guard.reset()
         self._overall_bar_guard.reset()
-        self._render_managers()
-        self._render_hosts()
+        self._refresh_directories()
         self._refresh(force=True)
         self._draw_chart()
 

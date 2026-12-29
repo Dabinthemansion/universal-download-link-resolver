@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import queue
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -230,6 +231,9 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._live_summaries: dict[str, ManagerSummary] = {}
         self._manager_infos: dict[str, ManagerInfo] = {}
         self._can_benchmark: dict[str, bool] = {}
+        self._manager_cache_key: tuple[object, ...] | None = None
+        self._manager_cache_at = 0.0
+        self._manager_ui_sig: tuple[object, ...] | None = None
         self._manager_names: dict[str, str] = {item.id: item.name for item in all_managers()}
         self._label_to_manager: dict[str, str] = {
             item.name: item.id for item in all_managers()
@@ -1159,18 +1163,59 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                 result[manager_id] = text
         return result
 
-    def refresh_managers(self, *, first: bool = False) -> None:
+    def refresh_managers(self, *, first: bool = False, force: bool = False) -> None:
         if self._closed:
             return
         previous_selection = {} if first else {
             manager_id: bool(var.get()) for manager_id, var in self.manager_vars.items()
         }
         previous_can = {} if first else dict(self._can_benchmark)
-        try:
-            infos = list_manager_info(manual_paths=self._manual_paths())
-        except Exception:
-            log.exception("Download-manager detection failed")
-            infos = []
+        paths = self._manual_paths()
+        paths_key = tuple(sorted(paths.items()))
+        now = time.monotonic()
+        # Detection scans PATH. Reuse the last result for a moment unless the
+        # paths changed or the user asked for a fresh detection.
+        cached = (
+            not first
+            and not force
+            and paths_key == self._manager_cache_key
+            and now - self._manager_cache_at < 1.0
+            and bool(self._manager_infos)
+        )
+        if cached:
+            infos = list(self._manager_infos.values())
+        else:
+            try:
+                infos = list_manager_info(manual_paths=paths)
+            except Exception:
+                log.exception("Download-manager detection failed")
+                infos = []
+            self._manager_cache_key = paths_key
+            self._manager_cache_at = now
+        ui_key = (
+            paths_key,
+            self._running,
+            tuple(
+                (
+                    info.id,
+                    bool(info.ready),
+                    str(info.executable or ""),
+                    str(info.message or ""),
+                    str(getattr(info, "source", "") or ""),
+                    bool(info.capabilities.benchmark),
+                    bool(info.capabilities.live_verified),
+                    bool(info.capabilities.resume),
+                    bool(info.capabilities.headers),
+                    bool(info.capabilities.download_dir),
+                    bool(info.capabilities.connections),
+                )
+                for info in infos
+            ),
+        )
+        if not first and not force and ui_key == self._manager_ui_sig:
+            self._update_handoff_button()
+            return
+        self._manager_ui_sig = ui_key
         selected_setting = self._settings.get("benchmark_managers")
         selected_values = set(selected_setting) if isinstance(selected_setting, list) else None
 
@@ -1261,7 +1306,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         if changed:
             self._save_settings_from_ui()
         if changed or force_refresh:
-            self.refresh_managers()
+            self.refresh_managers(force=force_refresh)
         return changed
 
     def _browse_manager_path(self, manager_id: str) -> None:

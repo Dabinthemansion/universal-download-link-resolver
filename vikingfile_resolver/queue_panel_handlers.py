@@ -11,6 +11,7 @@ and window events from ``queue_panel_lifecycle.py``. The host
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from tkinter import filedialog
 
@@ -38,13 +39,26 @@ class QueuePanelHandlersMixin:
     """
 
     # -------------------------------------------------------------- managers
-    def _refresh_managers_ui(self) -> None:
+    def _refresh_managers_ui(self, *, force: bool = False) -> None:
+        now = time.monotonic()
+        # Detection scans PATH; skip a second scan when it just ran.
+        if (
+            not force
+            and self._manager_infos
+            and now - getattr(self, "_managers_detected_at", 0.0) < 1.0
+        ):
+            self._apply_managers_status()
+            return
         infos = self.engine.available_managers()
+        self._managers_detected_at = now
         self._manager_infos = {getattr(info, "id", ""): info for info in infos}
         self._manager_available = {
             key: bool(getattr(info, "ready", False) and getattr(info, "executable", None))
             for key, info in self._manager_infos.items()
         }
+        self._apply_managers_status()
+
+    def _apply_managers_status(self) -> None:
         if not hasattr(self, "managers_status"):
             return
         ready: list[str] = []
@@ -66,7 +80,7 @@ class QueuePanelHandlersMixin:
 
     def _on_refresh_managers(self) -> None:
         self._sync_manual_paths()
-        self._refresh_managers_ui()
+        self._refresh_managers_ui(force=True)
         self._set_add_status("Manager detection refreshed.", "muted")
 
     def _on_default_manager_changed(self, choice: str) -> None:

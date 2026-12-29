@@ -44,9 +44,9 @@ class DownloadToolsPanel(
     def on_show(self) -> None:
         self._started = True
         self._refresh_speed_summary()
-        self._refresh_previous_downloads(force=True)
-        self._refresh_collections(force=True, reload=True)
-        self._refresh_health(force=True)
+        self._refresh_previous_downloads()
+        self._refresh_collections(reload=True)
+        self._refresh_health()
 
     def _after_palette_rebuild(self) -> None:
         self._health_guard.reset()

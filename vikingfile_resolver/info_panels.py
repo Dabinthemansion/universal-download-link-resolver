@@ -176,10 +176,13 @@ BasePage = _BasePage
 
 class ManagersPanel(_BasePage):
     def __init__(self, master: object, *, app: Any) -> None:
-        self._manager_guard = ChangeGuard()
+        self._rows_sig: tuple[object, ...] | None = None
+        self._last_detected = 0.0
         super().__init__(master, app=app)
 
     def _build_ui(self) -> None:
+        # A rebuilt page has fresh widgets that must be filled again.
+        self._rows_sig = None
         c = self.c
         _card, inner = self._panel(top_pad=0)
         header, sub = section_header(
@@ -299,8 +302,8 @@ class ManagersPanel(_BasePage):
             rows = manager_directory(self.app)
         except Exception:
             return
-        signature = self._rows_signature(rows)
-        if self._manager_guard.changed(signature):
+        self._last_detected = now
+        if self._rows_signature(rows) != self._rows_sig:
             self.refresh(rows)
 
     def refresh(self, rows: list[dict[str, object]] | None = None) -> None:
@@ -311,7 +314,11 @@ class ManagersPanel(_BasePage):
             except Exception:
                 log.exception("Manager page detection failed")
                 rows = []
-        self._manager_guard.changed(self._rows_signature(rows), force=True)
+            self._last_detected = time.monotonic()
+        signature = self._rows_signature(rows)
+        if signature == self._rows_sig:
+            return
+        self._rows_sig = signature
         for child in list(self.list_frame.winfo_children()):
             child.destroy()
         ready = sum(1 for row in rows if bool(row.get("ready")))
@@ -412,7 +419,9 @@ class ManagersPanel(_BasePage):
                 )
 
     def on_show(self) -> None:
-        self.refresh()
+        # Skip a second detection when the page was shown a moment ago.
+        if self._rows_sig is None or time.monotonic() - self._last_detected >= 1.0:
+            self.refresh()
 
 
 # --------------------------------------------------------------------------
@@ -422,6 +431,7 @@ class HostsPanel(_BasePage):
     def _build_ui(self) -> None:
         c = self.c
         rows = provider_directory()
+        self._provider_sig = self._directory_signature(rows)
         _card, inner = self._panel(top_pad=0)
         header, sub = section_header(
             inner,
@@ -580,9 +590,33 @@ class HostsPanel(_BasePage):
             row=5, column=0, sticky="ew"
         )
 
+    @staticmethod
+    def _directory_signature(rows: list[dict[str, object]]) -> tuple[object, ...]:
+        return tuple(
+            (
+                str(row.get("id", "")),
+                str(row.get("name", "")),
+                str(row.get("mode", "")),
+                str(row.get("status", "")),
+                str(row.get("tone", "")),
+                str(row.get("detail", "")),
+                str(row.get("summary", "")),
+                tuple(str(item) for item in row.get("hosts", []) or []),
+                tuple(str(item) for item in row.get("envs", []) or []),
+            )
+            for row in rows
+        )
+
     def on_show(self) -> None:
-        # Rebuild so environment variables changed while the app is running are
-        # reflected without restarting it.
+        # Rebuild only when provider status changed, for example when an
+        # environment variable was set while the app is running. Rebuilding
+        # the whole page on every visit made this page slow to open.
+        try:
+            rows = provider_directory()
+        except Exception:
+            return
+        if self._directory_signature(rows) == getattr(self, "_provider_sig", None):
+            return
         self.apply_palette(self.app.palette)
 
 
@@ -834,9 +868,14 @@ class HistoryPanel(_BasePage):
             sub_label.grid(row=1, column=1, sticky="ew", pady=(2, 0))
             self._wrap_labels.append((sub_label, 320))
 
+    def _after_palette_rebuild(self) -> None:
+        # The rebuilt page has empty frames; the next show fills them again.
+        self._history_guard.reset()
+
     def on_show(self) -> None:
         entries, sessions = self._collect_history()
-        self._history_guard.changed(self._history_signature(entries, sessions), force=True)
+        if not self._history_guard.changed(self._history_signature(entries, sessions)):
+            return
         self._refresh_queue_history(entries)
         self._refresh_benchmark_history(sessions)
 

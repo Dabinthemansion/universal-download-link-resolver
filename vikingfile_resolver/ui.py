@@ -128,6 +128,8 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._active_tab = "overview"
         self._previous_tab: str | None = None
         self._pages: dict[str, object] = {}
+        self._mapped_pages: set[str] = set()
+        self._last_window_size: tuple[int, int] | None = None
         self._nav_canvases: dict[str, tk.Canvas] = {}
         self.tab_buttons: dict[str, object] = self._nav_canvases
         self._nav_hover: str | None = None
@@ -188,6 +190,11 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self.bind_class(resize_tag, "<Configure>", self._on_window_configure)
         self.bindtags((resize_tag,) + tuple(self.bindtags()))
         self.bind("<FocusIn>", self._on_app_focus_in, add="+")
+        # Hidden pages stay mapped under the active page, so Tab must skip
+        # their widgets. Text boxes keep their own Tab behaviour because
+        # their class binding runs before this window binding.
+        self.bind("<Tab>", lambda event: self._on_tab_key(event, 1), add="+")
+        self.bind("<Shift-Tab>", lambda event: self._on_tab_key(event, -1), add="+")
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._position_window()
         self._log_poll_job = self.after(120, self._poll_logs)
@@ -290,7 +297,6 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             scrollbar_button_color=c["scroll"],
             scrollbar_button_hover_color=c["scroll_hover"],
         )
-        self.content.grid(row=0, column=0, sticky="nsew")
 
         self.resolver_root = ctk.CTkFrame(self.content, fg_color="transparent")
         self.resolver_root.pack(fill="x")
@@ -304,7 +310,6 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             on_theme_change=self._on_queue_theme_change,
             accent=self._accent,
         )
-        self.queue_panel.grid(row=0, column=0, sticky="nsew")
         try:
             self.queue_panel.apply_theme(self._theme, self._accent, palette=look_pal)
         except Exception:
@@ -317,10 +322,8 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             accent=self._accent,
             palette=dict(look_pal) if look_pal is not None else None,
         )
-        self.benchmark_panel.grid(row=0, column=0, sticky="nsew")
 
         self.overview_panel = OverviewPanel(self.tab_host, app=self)
-        self.overview_panel.grid(row=0, column=0, sticky="nsew")
 
         self.managers_panel = ManagersPanel(self.tab_host, app=self)
         self.hosts_panel = HostsPanel(self.tab_host, app=self)
@@ -331,17 +334,10 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         )
         self.download_tools_panel = DownloadToolsPanel(self.tab_host, app=self)
         self.settings_panel = SettingsPanel(self.tab_host, app=self)
-        for page in (
-            self.managers_panel,
-            self.hosts_panel,
-            self.history_panel,
-            self.analytics_panel,
-            self.batch_inspector_panel,
-            self.download_tools_panel,
-            self.settings_panel,
-        ):
-            page.grid(row=0, column=0, sticky="nsew")
 
+        # Pages are mapped by _show_tab() when they are first shown. Shown
+        # pages stay mapped and stacked under the active page, so a switch
+        # only raises the chosen page instead of laying out every widget again.
         self._pages = {
             "overview": self.overview_panel,
             "resolver": self.content,
@@ -377,20 +373,21 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
                     self.overview_panel.on_hide()
                 except Exception:
                     pass
+            if previous == self._active_tab:
+                self._release_page_focus(previous, key)
         target_page = self._pages.get(key)
-        # Remove the old pages before mapping the new one, so two pages are
-        # never mapped in the same layout pass.
-        for page_key, page in self._pages.items():
-            if page_key == key:
-                continue
+        # Shown pages stay mapped and stacked. Raise the chosen page; map it
+        # only on its first show or after a window resize unmapped it.
+        try:
+            if key not in self._mapped_pages:
+                target_page.grid(row=0, column=0, sticky="nsew")
+                self._mapped_pages.add(key)
+            target_page.lift()
+        except Exception:
             try:
-                page.grid_remove()
+                target_page.grid(row=0, column=0, sticky="nsew")
             except Exception:
                 pass
-        try:
-            target_page.grid()
-        except Exception:
-            pass
         old_active = self._active_tab
         self._active_tab = key
         self._previous_tab = key
@@ -455,6 +452,95 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             self._sync_resolver_queue_options()
             if focus_entry and not self._resolving:
                 self.after_idle(self._focus_entry_for_paste)
+
+    def _page_root_path(self, page: object) -> str:
+        """Tk path of the widget that maps one page."""
+        return str(getattr(page, "_parent_frame", page))
+
+    def _hidden_page_roots(self) -> tuple[str, ...]:
+        active = self._active_tab
+        roots: list[str] = []
+        for page_key, page in self._pages.items():
+            if page_key != active:
+                roots.append(self._page_root_path(page))
+        return tuple(roots)
+
+    @staticmethod
+    def _path_in_roots(path: str, roots: tuple[str, ...]) -> bool:
+        for root in roots:
+            if path == root or path.startswith(root + "."):
+                return True
+        return False
+
+    def _release_page_focus(self, previous_key: str, next_key: str) -> None:
+        """Move keyboard focus off a page that is about to be hidden."""
+        page = self._pages.get(previous_key)
+        if page is None:
+            return
+        try:
+            focused = self.focus_get()
+        except Exception:
+            focused = None
+        if focused is None:
+            return
+        root = self._page_root_path(page)
+        path = str(focused)
+        if path != root and not path.startswith(root + "."):
+            return
+        try:
+            canvas = self._nav_canvases.get(next_key)
+            if canvas is not None and canvas.winfo_exists():
+                canvas.focus_set()
+            else:
+                self.focus_set()
+        except Exception:
+            pass
+
+    def _on_tab_key(self, event: tk.Event, step: int) -> str | None:
+        """Skip focus targets on hidden pages that stay mapped for speed."""
+        try:
+            widget = str(event.widget)
+        except Exception:
+            return None
+        roots = self._hidden_page_roots()
+        if not roots:
+            return None
+        command = "tk_focusNext" if step > 0 else "tk_focusPrev"
+        try:
+            target = str(self.tk.call(command, widget))
+        except Exception:
+            return None
+        if not self._path_in_roots(target, roots):
+            return None
+        seen = {widget, target}
+        while target and self._path_in_roots(target, roots):
+            try:
+                target = str(self.tk.call(command, target))
+            except Exception:
+                return None
+            if target in seen:
+                # Only hidden widgets remain in this direction; stay put.
+                return "break"
+            seen.add(target)
+        try:
+            self.nametowidget(target).focus_set()
+        except Exception:
+            return None
+        return "break"
+
+    def _unmap_hidden_pages(self) -> None:
+        """Unmap hidden pages so a window resize lays out only the visible one."""
+        active = self._active_tab
+        for page_key in list(self._mapped_pages):
+            if page_key == active:
+                continue
+            page = self._pages.get(page_key)
+            try:
+                if page is not None:
+                    page.grid_remove()
+            except Exception:
+                pass
+            self._mapped_pages.discard(page_key)
 
     def _content_width(self, window_width: int | None = None) -> int:
         if window_width is None:
@@ -1898,6 +1984,14 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
     def _on_window_configure(self, event: tk.Event) -> None:
         if event.widget is not self:
             return
+        size = (int(event.width), int(event.height))
+        if size != self._last_window_size:
+            self._last_window_size = size
+            # A resize lays out every mapped page. Unmap the hidden ones first
+            # so the drag lays out only the visible page; each page maps again
+            # the next time it is shown.
+            if len(self._mapped_pages) > 1:
+                self._unmap_hidden_pages()
         if self._resize_job is not None:
             return
         width = int(event.width)

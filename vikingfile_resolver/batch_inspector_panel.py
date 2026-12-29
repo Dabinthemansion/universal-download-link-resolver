@@ -72,6 +72,7 @@ class BatchInspectorPanel(BasePage):
         self._selection_text = "Selected 0 of 0 addable link(s)."
         self._queue_status_text = ""
         self._queue_status_tone = "muted"
+        self._controls_sig: tuple[object, ...] | None = None
         super().__init__(master, app=app)
 
     # ------------------------------------------------------------------ layout
@@ -91,6 +92,8 @@ class BatchInspectorPanel(BasePage):
         )
 
     def _build_ui(self) -> None:
+        # Fresh widgets must receive their state from the next control update.
+        self._controls_sig = None
         c = self.c
         _card, inner = self._panel(top_pad=0)
         _header, sub = section_header(
@@ -351,12 +354,27 @@ class BatchInspectorPanel(BasePage):
 
     def _update_controls(self) -> None:
         running = self._running
+        stop_allowed = bool(
+            running and (self._cancel_event is None or not self._cancel_event.is_set())
+        )
         has_report = self._report is not None
         selected_count = len(self._selected)
         addable_count = len(self._addable_lines())
+        signature = (
+            running,
+            stop_allowed,
+            has_report,
+            selected_count,
+            addable_count,
+            self._summary_text,
+            self._selection_text,
+        )
+        if signature == self._controls_sig:
+            return
+        self._controls_sig = signature
         for name, state in (
             ("inspect_button", "disabled" if running else "normal"),
-            ("stop_button", "normal" if running else "disabled"),
+            ("stop_button", "normal" if stop_allowed else "disabled"),
             ("clear_button", "disabled" if running else "normal"),
             ("online_check", "disabled" if running else "normal"),
             ("select_button", "normal" if has_report and not running and addable_count > selected_count else "disabled"),
@@ -453,12 +471,7 @@ class BatchInspectorPanel(BasePage):
             return
         self._cancel_event.set()
         self._set_status("Stopping inspection after the current step...", "muted")
-        stop_button = getattr(self, "stop_button", None)
-        if stop_button is not None:
-            try:
-                stop_button.configure(state="disabled")
-            except Exception:
-                pass
+        self._update_controls()
 
     def _on_clear(self) -> None:
         if self._running:

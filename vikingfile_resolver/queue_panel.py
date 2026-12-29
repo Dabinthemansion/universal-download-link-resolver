@@ -145,7 +145,12 @@ class QueuePanel(
     def _sync_manual_paths(self) -> None:
         try:
             paths = self._benchmark_manual_paths()
+            before = dict(getattr(self.engine, "manual_paths", {}) or {})
             self.engine.set_manual_paths(paths)
+            after = dict(getattr(self.engine, "manual_paths", {}) or {})
+            if after != before:
+                # Program paths changed: the next refresh must detect again.
+                self._managers_detected_at = 0.0
         except Exception:
             pass
 
