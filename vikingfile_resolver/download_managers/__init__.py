@@ -10,7 +10,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Mapping
 
+from .abdm import AbdmManager
 from .aria2 import Aria2Manager
+from .aria2next import Aria2NextManager
 from .base import (
     BenchmarkDriver,
     DownloadManager,
@@ -28,12 +30,38 @@ from .base import (
     sanitize_headers,
     validate_download_url,
 )
+from .brisk import BriskManager
+from .cyberdrop import CyberdropManager
+from .downthemall import DownThemAllManager
 from .fdm import FdmManager
+from .gopeed import GopeedManager
 from .idm import IdmManager
 from .jdownloader import JDownloaderManager
 from .motrix import MotrixManager
+from .plexo import PlexoManager
+from .rayburst import RayburstManager
+from .surge import SurgeManager
+from .varia import VariaManager
+from .xdm import XdmManager
 
-_ORDER = ("fdm", "idm", "aria2", "jdownloader", "motrix")
+_ORDER = (
+    "fdm",
+    "idm",
+    "aria2",
+    "jdownloader",
+    "motrix",
+    "rayburst",
+    "abdm",
+    "gopeed",
+    "brisk",
+    "plexo",
+    "xdm",
+    "aria2next",
+    "varia",
+    "surge",
+    "cyberdrop",
+    "downthemall",
+)
 
 _MANAGERS: tuple[DownloadManager, ...] = (
     FdmManager(),
@@ -41,6 +69,17 @@ _MANAGERS: tuple[DownloadManager, ...] = (
     Aria2Manager(),
     JDownloaderManager(),
     MotrixManager(),
+    RayburstManager(),
+    AbdmManager(),
+    GopeedManager(),
+    BriskManager(),
+    PlexoManager(),
+    XdmManager(),
+    Aria2NextManager(),
+    VariaManager(),
+    SurgeManager(),
+    CyberdropManager(),
+    DownThemAllManager(),
 )
 
 
@@ -52,6 +91,11 @@ def manager_ids() -> tuple[str, ...]:
 def managers() -> tuple[DownloadManager, ...]:
     """Return all download-manager adapters in display order."""
     return _MANAGERS
+
+
+def handoff_manager_ids() -> tuple[str, ...]:
+    """Return ids of managers that can receive a URL from this app."""
+    return tuple(mid for mid in _ORDER if get_manager(mid).capabilities.handoff)
 
 
 def get_manager(manager_id: str) -> DownloadManager:
@@ -69,7 +113,10 @@ def manager_display_name(manager_id: str) -> str:
         manager = get_manager(manager_id)
     except ManagerError:
         return manager_id
-    if not manager.capabilities.live_verified:
+    if (
+        not manager.capabilities.live_verified
+        and (manager.capabilities.handoff or manager.capabilities.benchmark)
+    ):
         return f"{manager.name} (untested)"
     return manager.name
 
@@ -99,6 +146,28 @@ def get_manager_info(
     detected_path = detection.path
     manual = _manual_path(manual_path)
     note = detection.note or manager.capabilities.note
+
+    if not manager.capabilities.handoff:
+        return ManagerInfo(
+            id=manager.id,
+            name=manager.name,
+            capabilities=manager.capabilities,
+            detected_path=detected_path,
+            executable=None,
+            source=(
+                "detected"
+                if detected_path is not None
+                else ("manual" if manual is not None else "missing")
+            ),
+            installed=detected_path is not None,
+            ready=False,
+            message=(
+                detection.note
+                or manager.capabilities.note
+                or f"{manager.name} cannot receive URLs from this app."
+            ),
+            note=note,
+        )
 
     if manual is not None:
         try:
@@ -238,6 +307,7 @@ __all__ = [
     "ensure_directory",
     "get_manager",
     "get_manager_info",
+    "handoff_manager_ids",
     "list_manager_info",
     "manager_display_name",
     "manager_ids",

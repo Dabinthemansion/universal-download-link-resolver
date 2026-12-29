@@ -8,14 +8,19 @@ benchmark tests live in tests/test_benchmark.py.
 from __future__ import annotations
 
 import io
+import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+from urllib.parse import parse_qs, urlsplit
 
 from vikingfile_resolver.download_managers import (
     BenchmarkDriver,
@@ -34,11 +39,33 @@ from vikingfile_resolver.download_managers import (
     send_with_manager,
     validate_download_url,
 )
+from vikingfile_resolver.download_managers import abdm as abdm_module
 from vikingfile_resolver.download_managers import aria2 as aria2_module
+from vikingfile_resolver.download_managers import aria2next as aria2next_module
+from vikingfile_resolver.download_managers import brisk as brisk_module
+from vikingfile_resolver.download_managers import cyberdrop as cyberdrop_module
+from vikingfile_resolver.download_managers import downthemall as dta_module
 from vikingfile_resolver.download_managers import fdm as fdm_module
+from vikingfile_resolver.download_managers import gopeed as gopeed_module
 from vikingfile_resolver.download_managers import idm as idm_module
 from vikingfile_resolver.download_managers import jdownloader as jd_module
 from vikingfile_resolver.download_managers import motrix as motrix_module
+from vikingfile_resolver.download_managers import plexo as plexo_module
+from vikingfile_resolver.download_managers import rayburst as rayburst_module
+from vikingfile_resolver.download_managers import surge as surge_module
+from vikingfile_resolver.download_managers import varia as varia_module
+from vikingfile_resolver.download_managers import xdm as xdm_module
+from vikingfile_resolver.download_managers.abdm import AbdmManager, build_abdm_command
+from vikingfile_resolver.download_managers.aria2next import Aria2NextManager, find_aria2_next_executable
+from vikingfile_resolver.download_managers.brisk import BriskManager, find_brisk_executable
+from vikingfile_resolver.download_managers.cyberdrop import CyberdropManager, build_cyberdrop_command, find_cyberdrop_executable
+from vikingfile_resolver.download_managers.downthemall import DownThemAllManager
+from vikingfile_resolver.download_managers.gopeed import GopeedManager, build_gopeed_command, find_gopeed_executable
+from vikingfile_resolver.download_managers.plexo import PlexoManager, find_plexo_executable
+from vikingfile_resolver.download_managers.rayburst import RayburstManager, find_rayburst_executable
+from vikingfile_resolver.download_managers.surge import SurgeManager, build_surge_command, find_surge_executable
+from vikingfile_resolver.download_managers.varia import VariaManager, build_varia_uri, find_varia_executable
+from vikingfile_resolver.download_managers.xdm import XdmManager, build_xdm_command, find_xdm_executable
 from vikingfile_resolver.download_managers.aria2 import (
     Aria2Manager,
     build_aria2_command,
@@ -74,7 +101,13 @@ from vikingfile_resolver.download_managers.motrix import (
     find_motrix_desktop,
     parse_motrix_task_id,
 )
-from vikingfile_resolver.queue_drivers import JDownloaderQueueDriver
+from vikingfile_resolver.queue_drivers import (
+    Aria2QueueDriver,
+    HandoffQueueDriver,
+    JDownloaderQueueDriver,
+    XdmQueueDriver,
+    create_queue_driver,
+)
 
 
 def _touch(path: Path) -> Path:
@@ -101,12 +134,32 @@ class BaseAndRegistryTests(unittest.TestCase):
         self._temp.cleanup()
 
     def test_registry_order_and_lookup(self) -> None:
-        self.assertEqual(manager_ids(), ("fdm", "idm", "aria2", "jdownloader", "motrix"))
+        expected_ids = (
+            "fdm",
+            "idm",
+            "aria2",
+            "jdownloader",
+            "motrix",
+            "rayburst",
+            "abdm",
+            "gopeed",
+            "brisk",
+            "plexo",
+            "xdm",
+            "aria2next",
+            "varia",
+            "surge",
+            "cyberdrop",
+            "downthemall",
+        )
+        self.assertEqual(manager_ids(), expected_ids)
         self.assertIsInstance(get_manager("fdm"), FdmManager)
         self.assertIsInstance(get_manager("idm"), IdmManager)
         self.assertIsInstance(get_manager("aria2"), Aria2Manager)
         self.assertIsInstance(get_manager("jdownloader"), JDownloaderManager)
         self.assertIsInstance(get_manager("motrix"), MotrixManager)
+        for manager_id in expected_ids[5:]:
+            self.assertEqual(get_manager(manager_id).id, manager_id)
         with self.assertRaises(ManagerError) as caught:
             get_manager("unknown-manager")
         self.assertEqual(caught.exception.code, "unknown_manager")
@@ -135,6 +188,30 @@ class BaseAndRegistryTests(unittest.TestCase):
         motrix = get_manager("motrix").capabilities
         self.assertTrue(motrix.benchmark and motrix.resume and motrix.headers)
         self.assertTrue(motrix.download_dir and motrix.connections)
+        gopeed = get_manager("gopeed").capabilities
+        self.assertTrue(gopeed.handoff and gopeed.benchmark and gopeed.download_dir and gopeed.connections)
+        self.assertFalse(gopeed.headers or gopeed.resume or gopeed.live_verified)
+        xdm = get_manager("xdm").capabilities
+        self.assertTrue(xdm.handoff and xdm.benchmark and xdm.headers and xdm.download_dir and xdm.connections)
+        self.assertFalse(xdm.resume or xdm.live_verified)
+        aria2next = get_manager("aria2next").capabilities
+        self.assertTrue(
+            aria2next.benchmark
+            and aria2next.resume
+            and aria2next.headers
+            and aria2next.speed_limit
+            and aria2next.queue_pause
+        )
+        self.assertFalse(aria2next.live_verified)
+        for manager_id in ("rayburst", "abdm", "brisk", "plexo", "varia", "surge", "cyberdrop"):
+            caps = get_manager(manager_id).capabilities
+            self.assertTrue(caps.handoff, manager_id)
+            self.assertFalse(caps.benchmark, manager_id)
+            self.assertFalse(caps.live_verified, manager_id)
+        downthemall = get_manager("downthemall").capabilities
+        self.assertFalse(downthemall.handoff or downthemall.benchmark)
+        self.assertEqual(manager_display_name("downthemall"), "DownThemAll!")
+        self.assertEqual(manager_display_name("gopeed"), "Gopeed (Go Speed) (untested)")
 
     def test_measure_downloaded_bytes_uses_largest_target_or_part_file(self) -> None:
         target = self.root / "file.bin"
@@ -1282,6 +1359,614 @@ class MotrixAdapterTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, "motrix_task_id_missing")
             driver.cancel()  # No id: no remove call, no crash.
             driver.close()
+
+
+class NewManagerAdapterTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._temp = tempfile.TemporaryDirectory(prefix="vfr-new-managers-")
+        self.root = Path(self._temp.name)
+        self.empty = self.root / "empty"
+        self.empty.mkdir()
+        self.env = {
+            "ProgramFiles": str(self.root / "pf"),
+            "ProgramFiles(x86)": str(self.root / "pf86"),
+            "LOCALAPPDATA": str(self.root / "lad"),
+            "APPDATA": str(self.root / "ad"),
+            "USERPROFILE": str(self.root / "home"),
+            "PATH": str(self.empty),
+        }
+        self.exe = _touch(self.root / "manager.exe")
+        self.url = "https://cdn.example.com/file.zip?Expires=1&Signature=abc"
+
+    def tearDown(self) -> None:
+        self._temp.cleanup()
+
+    def _task(self, **overrides: object) -> DownloadTask:
+        data: dict[str, object] = {
+            "url": self.url,
+            "download_dir": self.root / "dl",
+            "filename": "chosen file.zip",
+            "connections": 6,
+            "headers": [("Referer", "https://example.com/"), ("User-Agent", "TestUA 1.0")],
+        }
+        data.update(overrides)
+        return DownloadTask(**data)  # type: ignore[arg-type]
+
+    def test_detection_finds_new_manager_executables(self) -> None:
+        pf = Path(self.env["ProgramFiles"])
+        lad = Path(self.env["LOCALAPPDATA"])
+        home = Path(self.env["USERPROFILE"])
+        gopeed = _touch(lad / "Programs" / "Gopeed" / "gopeed.exe")
+        xdm = _touch(pf / "XDM" / "xdm-app.exe")
+        aria2next = _touch(lad / "Microsoft" / "WinGet" / "Links" / "aria2-next.exe")
+        abdm = _touch(lad / "ABDownloadManager" / "ABDownloadManagerCli.exe")
+        rayburst = _touch(pf / "Rayburst" / "Rayburst.exe")
+        brisk = _touch(pf / "Brisk" / "brisk.exe")
+        plexo = _touch(lad / "Programs" / "Plexo" / "plexo.exe")
+        varia = _touch(pf / "Varia" / "variamain.exe")
+        surge = _touch(lad / "Microsoft" / "WinGet" / "Links" / "surge.exe")
+        cyberdrop = _touch(home / ".local" / "bin" / "cyberdrop-dl.exe")
+        checks = (
+            (find_gopeed_executable, gopeed),
+            (find_xdm_executable, xdm),
+            (find_aria2_next_executable, aria2next),
+            (find_abdm_executable := abdm_module.find_abdm_executable, abdm),
+            (find_rayburst_executable, rayburst),
+            (find_brisk_executable, brisk),
+            (find_plexo_executable, plexo),
+            (find_varia_executable, varia),
+            (find_surge_executable, surge),
+            (find_cyberdrop_executable, cyberdrop),
+        )
+        for finder, expected in checks:
+            with self.subTest(finder=finder.__module__):
+                self.assertEqual(finder(env=self.env, use_registry=False), expected)
+        for manager_id in ("gopeed", "xdm", "aria2next", "abdm", "rayburst", "brisk", "plexo", "varia", "surge", "cyberdrop"):
+            with self.subTest(manager_id=manager_id):
+                info = get_manager_info(manager_id, env=self.env, use_registry=False)
+                self.assertTrue(info.ready, manager_id)
+                self.assertIn("(untested)", manager_display_name(manager_id))
+
+    def test_new_command_builders_and_validation(self) -> None:
+        task = self._task()
+        directory = task.download_dir
+        gopeed = build_gopeed_command(self.exe, task.url, download_dir=directory, connections=5)
+        self.assertEqual(gopeed[0], str(self.exe))
+        self.assertEqual(gopeed[gopeed.index("-D") + 1], str(directory.resolve()))
+        self.assertEqual(gopeed[gopeed.index("-C") + 1], "5")
+        self.assertEqual(gopeed[gopeed.index("--format") + 1], "json")
+        self.assertEqual(gopeed[-1], task.url)
+        with self.assertRaises(ManagerError) as caught:
+            build_gopeed_command(self.exe, task.url, download_dir=directory, connections=17)
+        self.assertEqual(caught.exception.code, "bad_connections")
+
+        xdm = build_xdm_command(
+            self.exe,
+            task.url,
+            download_dir=directory,
+            filename="bad?.zip",
+            connections=6,
+            headers=task.headers,
+            overwrite=True,
+        )
+        self.assertEqual(xdm[:2], [str(self.exe), "--headless"])
+        self.assertEqual(xdm[xdm.index("-o") + 1], str(directory.resolve()))
+        self.assertEqual(xdm[xdm.index("-f") + 1], "bad_.zip")
+        self.assertEqual(xdm[xdm.index("-s") + 1], "6")
+        self.assertIn("--overwrite", xdm)
+        self.assertIn("--quiet", xdm)
+        self.assertIn("Referer: https://example.com/", xdm)
+        self.assertIn("User-Agent: TestUA 1.0", xdm)
+        self.assertEqual(xdm[-1], task.url)
+
+        abdm = build_abdm_command(self.exe, task.url, download_dir=directory, filename="bad?.zip")
+        self.assertEqual(abdm[:5], [str(self.exe), "download", "add", "http", "--link"])
+        self.assertEqual(abdm[abdm.index("--link") + 1], task.url)
+        self.assertEqual(abdm[abdm.index("--folder") + 1], str(directory.resolve()))
+        self.assertEqual(abdm[abdm.index("--name") + 1], "bad_.zip")
+        self.assertIn("--start", abdm)
+
+        surge = build_surge_command(self.exe, task.url, download_dir=directory)
+        self.assertEqual(surge, [str(self.exe), "add", task.url, "--output", str(directory.resolve())])
+        cyberdrop = build_cyberdrop_command(self.exe, task.url, download_dir=directory)
+        self.assertEqual(
+            cyberdrop,
+            [str(self.exe), "download", "--download-folder", str(directory.resolve()), "--no-update-check", task.url],
+        )
+
+        uri = build_varia_uri(task)
+        parsed = urlsplit(uri)
+        params = parse_qs(parsed.query)
+        self.assertEqual((parsed.scheme, parsed.netloc, parsed.path), ("varia", "download", ""))
+        self.assertEqual(params["url"], [task.url])
+        self.assertEqual(params["type"], ["regular"])
+        self.assertEqual(params["filename"], ["chosen file.zip"])
+        with self.assertRaises(ManagerError):
+            build_varia_uri(self._task(url="file:///C:/secret.txt"))
+
+    def test_process_handoff_adapters_pass_arguments_and_clean_env(self) -> None:
+        cases = (
+            (GopeedManager(), "Gopeed command line (-D / -C)", False),
+            (XdmManager(), "XDM headless command line", True),
+            (Aria2NextManager(), "Aria2 Next command line", True),
+        )
+        for manager, expected_mode, has_headers in cases:
+            calls: list[tuple[list[str], dict[str, object]]] = []
+
+            def fake_popen(command: list[str], **kwargs: object) -> object:
+                calls.append((command, kwargs))
+                return object()
+
+            with self.subTest(manager=manager.id), mock.patch.object(subprocess, "Popen", fake_popen):
+                result = manager.send(
+                    self._task(), executable=self.exe, env={"PATH": "x", "GOFILE_TOKEN": "secret"}
+                )
+            self.assertEqual(result.mode, expected_mode)
+            expected_destination = (self.root / "dl").resolve()
+            if manager.id != "gopeed":
+                expected_destination = expected_destination / "chosen file.zip"
+            self.assertEqual(result.destination, expected_destination)
+            command, kwargs = calls[0]
+            self.assertNotIn("GOFILE_TOKEN", kwargs["env"])  # type: ignore[operator]
+            self.assertEqual(command[-1], self.url)
+            if has_headers:
+                self.assertTrue(
+                    any("Referer: https://example.com/" in part for part in command)
+                )
+            self.assertTrue(any("not live-tested" in note.lower() for note in result.notes))
+        # Gopeed does not accept a filename or headers.
+        calls.clear()
+        with mock.patch.object(subprocess, "Popen", fake_popen):
+            result = GopeedManager().send(self._task(), executable=self.exe)
+        command, _kwargs = calls[0]
+        self.assertNotIn("-f", command)
+        self.assertTrue(any("filename" in note.lower() for note in result.notes))
+        self.assertTrue(any("headers" in note.lower() for note in result.notes))
+
+    def test_gopeed_xdm_and_aria2next_benchmark_drivers(self) -> None:
+        output = self.root / "dl" / "ulr-benchmark-test.bin"
+        task = self._task(filename="ulr-benchmark-test.bin", headers=())
+        gopeed = GopeedManager().create_benchmark_driver(
+            task, executable=self.exe, output_path=output
+        )
+        self.assertTrue(gopeed.needs_process_exit)
+        self.assertFalse(gopeed.supports_resume)
+        self.assertEqual(gopeed.command[:2], [str(self.exe), "-D"])
+        self.assertEqual(gopeed.command[-1], task.url)
+        gopeed.close()
+
+        xdm = XdmManager().create_benchmark_driver(
+            task, executable=self.exe, output_path=output
+        )
+        self.assertTrue(xdm.needs_process_exit)
+        self.assertFalse(xdm.supports_resume)
+        self.assertIn("--overwrite", xdm.command)
+        self.assertIn("-f", xdm.command)
+        self.assertEqual(xdm.command[xdm.command.index("-f") + 1], output.name)
+        xdm.close()
+
+        aria_next = Aria2NextManager().create_benchmark_driver(
+            task, executable=self.exe, output_path=output
+        )
+        self.assertTrue(aria_next.needs_process_exit)
+        self.assertTrue(aria_next.supports_resume)
+        self.assertIn("--continue=true", aria_next.command)
+        self.assertNotIn("--auto-save-interval=1", aria_next.command)
+        self.assertIn("--state-save-interval=1", aria_next.command)
+        expected_state = (self.root / "dl").resolve() / ".aria2next-state"
+        self.assertIn(f"--state-dir={expected_state}", aria_next.command)
+        self.assertIn("--out=ulr-benchmark-test.bin", aria_next.command)
+        aria_next.close()
+
+    def test_abdm_cli_handoff_success_failure_and_timeout(self) -> None:
+        calls: list[tuple[list[str], dict[str, object]]] = []
+
+        def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append((command, kwargs))
+            return subprocess.CompletedProcess(command, 0, "42\n", "")
+
+        with mock.patch.object(subprocess, "run", fake_run):
+            result = AbdmManager().send(
+                self._task(), executable=self.exe, env={"PATH": "x", "GOFILE_TOKEN": "secret"}
+            )
+        self.assertEqual(result.mode, "AB Download Manager CLI")
+        self.assertIn("task 42", result.message)
+        self.assertEqual(result.destination, (self.root / "dl").resolve() / "chosen file.zip")
+        command, kwargs = calls[0]
+        self.assertIn("--start", command)
+        self.assertNotIn("GOFILE_TOKEN", kwargs["env"])  # type: ignore[operator]
+        self.assertTrue(any("headers" in note.lower() for note in result.notes))
+
+        with mock.patch.object(
+            subprocess, "run", return_value=subprocess.CompletedProcess(["x"], 2, "", "error token=hidden-value")
+        ):
+            with self.assertRaises(ManagerError) as caught:
+                AbdmManager().send(self._task(), executable=self.exe)
+        self.assertEqual(caught.exception.code, "abdm_command_failed")
+        self.assertNotIn("hidden-value", caught.exception.message)
+        self.assertIn("ABDownloadManagerCli.exe", caught.exception.hint or "")
+
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(["x"], 30)):
+            with self.assertRaises(ManagerError) as timeout:
+                AbdmManager().send(self._task(), executable=self.exe)
+        self.assertEqual(timeout.exception.code, "abdm_timeout")
+
+    def test_rayburst_and_cyberdrop_process_handoffs(self) -> None:
+        calls: list[tuple[list[str], dict[str, object]]] = []
+
+        def fake_popen(command: list[str], **kwargs: object) -> object:
+            calls.append((command, kwargs))
+            return object()
+
+        with mock.patch.object(subprocess, "Popen", fake_popen):
+            ray = RayburstManager().send(
+                self._task(), executable=self.exe, env={"PATH": "x", "GOFILE_TOKEN": "secret"}
+            )
+            cyber = CyberdropManager().send(
+                self._task(), executable=self.exe, env={"PATH": "x", "GOFILE_TOKEN": "secret"}
+            )
+        self.assertEqual(calls[0][0], [str(self.exe), self.url])
+        self.assertNotIn("GOFILE_TOKEN", calls[0][1]["env"])  # type: ignore[operator]
+        self.assertEqual(ray.mode, "Rayburst external-input argument")
+        self.assertIsNone(ray.destination)
+        self.assertIn("add-download", ray.message)
+        self.assertEqual(cyber.mode, "Cyberdrop-DL CLI download")
+        self.assertEqual(cyber.destination, (self.root / "dl").resolve())
+        self.assertEqual(calls[1][0][:2], [str(self.exe), "download"])
+        self.assertIn("--download-folder", calls[1][0])
+        self.assertIn("--no-update-check", calls[1][0])
+        self.assertNotIn("GOFILE_TOKEN", calls[1][1]["env"])  # type: ignore[operator]
+
+    def test_surge_add_handoff_success_failure_and_timeout(self) -> None:
+        calls: list[tuple[list[str], dict[str, object]]] = []
+
+        def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append((command, kwargs))
+            return subprocess.CompletedProcess(command, 0, "Input 1: queued \"abc\"\n", "")
+
+        with mock.patch.object(subprocess, "run", fake_run):
+            result = SurgeManager().send(
+                self._task(), executable=self.exe, env={"PATH": "x", "GOFILE_TOKEN": "secret"}
+            )
+        command, kwargs = calls[0]
+        self.assertEqual(result.mode, "Surge CLI add")
+        self.assertEqual(command[:3], [str(self.exe), "add", self.url])
+        self.assertIn("--output", command)
+        self.assertNotIn("GOFILE_TOKEN", kwargs["env"])  # type: ignore[operator]
+        self.assertEqual(result.destination, (self.root / "dl").resolve())
+        self.assertTrue(any("filename" in note for note in result.notes))
+
+        with mock.patch.object(
+            subprocess, "run", return_value=subprocess.CompletedProcess(["x"], 1, "", "cannot connect token=hidden-value")
+        ):
+            with self.assertRaises(ManagerError) as caught:
+                SurgeManager().send(self._task(), executable=self.exe)
+        self.assertEqual(caught.exception.code, "surge_command_failed")
+        self.assertNotIn("hidden-value", caught.exception.message)
+        self.assertIn("surge server", caught.exception.hint or "")
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired(["x"], 20)):
+            with self.assertRaises(ManagerError) as timeout:
+                SurgeManager().send(self._task(), executable=self.exe)
+        self.assertEqual(timeout.exception.code, "surge_timeout")
+
+    def test_brisk_bridge_payload_rejection_and_not_running(self) -> None:
+        records: list[dict[str, object]] = []
+        captured = {"value": True}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                records.append(json.loads(self.rfile.read(length).decode("utf-8")))
+                body = json.dumps({"captured": captured["value"]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_args: object) -> None:
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            task = DownloadTask(
+                url=self.url,
+                download_dir=self.root / "dl",
+                filename="chosen file.zip",
+                headers=[("Referer", "https://example.com/"), ("User-Agent", "TestUA 1.0"), ("Accept", "*/*")],
+            )
+            with mock.patch.object(brisk_module, "BRISK_PORT", port), mock.patch.object(
+                brisk_module, "wait_for_tcp", return_value=True
+            ):
+                result = BriskManager().send(task, executable=self.exe)
+            self.assertEqual(result.mode, "Brisk browser-extension bridge")
+            payload = records[0]
+            self.assertEqual(payload["extensionVersion"], "1.5.0")
+            self.assertEqual(payload["type"], "single")
+            data = payload["data"]
+            self.assertEqual(data["url"], self.url)  # type: ignore[index]
+            self.assertEqual(data["suggestedName"], "chosen file.zip")  # type: ignore[index]
+            self.assertEqual(data["refererHeader"], "https://example.com/")  # type: ignore[index]
+            self.assertEqual(data["userAgent"], "TestUA 1.0")  # type: ignore[index]
+            self.assertNotIn("cookie", data)  # type: ignore[operator]
+            self.assertTrue(any("other HTTP headers" in note for note in result.notes))
+
+            captured["value"] = False
+            with mock.patch.object(brisk_module, "BRISK_PORT", port), mock.patch.object(
+                brisk_module, "wait_for_tcp", return_value=True
+            ):
+                with self.assertRaises(ManagerError) as rejected:
+                    BriskManager().send(task, executable=self.exe)
+            self.assertEqual(rejected.exception.code, "brisk_rejected")
+
+            launched: list[object] = []
+            with mock.patch.object(brisk_module, "wait_for_tcp", return_value=False), mock.patch.object(
+                brisk_module.subprocess,
+                "Popen",
+                side_effect=lambda command, **kwargs: launched.append((command, kwargs)) or object(),
+            ), mock.patch.object(brisk_module, "_post_json", side_effect=brisk_module._BriskUnavailable("down")):
+                with self.assertRaises(ManagerError) as missing:
+                    BriskManager().send(task, executable=self.exe, env={"PATH": "x", "GOFILE_TOKEN": "secret"})
+            self.assertEqual(missing.exception.code, "brisk_not_running")
+            self.assertEqual(len(launched), 1)
+            self.assertNotIn("GOFILE_TOKEN", launched[0][1]["env"])  # type: ignore[index]
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_plexo_bridge_add_confirm_reject_and_not_running(self) -> None:
+        records: list[tuple[str, dict[str, object] | None]] = []
+        reject_add = {"value": False}
+
+        class Handler(BaseHTTPRequestHandler):
+            def _send(self, code: int, payload: object) -> None:
+                body = json.dumps(payload).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/ping":
+                    self._send(200, {"app": "plexo", "version": "1.0", "api": 1})
+                else:
+                    self._send(404, {})
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length).decode("utf-8")) if length else None
+                records.append((self.path, body))
+                if self.path == "/add":
+                    if reject_add["value"]:
+                        self._send(422, {"reason": "blocked https://example.com/x?token=hidden-value"})
+                    else:
+                        self._send(200, {"token": "token-123"})
+                elif self.path == "/confirm" and body == {"token": "token-123"}:
+                    self._send(200, {})
+                else:
+                    self._send(410, {})
+
+            def log_message(self, *_args: object) -> None:
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            port = server.server_address[1]
+            task = DownloadTask(
+                url=self.url,
+                download_dir=self.root / "dl",
+                filename="chosen file.zip",
+            )
+            with mock.patch.object(plexo_module, "PLEXO_PORTS", (port,)):
+                result = PlexoManager().send(task, executable=self.exe)
+            self.assertEqual(result.mode, "Plexo local browser bridge")
+            self.assertEqual([path for path, _body in records], ["/add", "/confirm"])
+            self.assertEqual(records[0][1], {"url": self.url, "fileName": "chosen file.zip"})
+            self.assertEqual(records[1][1], {"token": "token-123"})
+            self.assertIn("pending", result.message.lower())
+            records.clear()
+            reject_add["value"] = True
+            with mock.patch.object(plexo_module, "PLEXO_PORTS", (port,)):
+                with self.assertRaises(ManagerError) as rejected:
+                    PlexoManager().send(task, executable=self.exe)
+            self.assertEqual(rejected.exception.code, "plexo_rejected")
+            self.assertNotIn("hidden-value", rejected.exception.message)
+            with mock.patch.object(plexo_module, "_ping", return_value=False), mock.patch.object(
+                plexo_module, "_wait_for_plexo", return_value=None
+            ):
+                with self.assertRaises(ManagerError) as missing:
+                    PlexoManager().send(task, executable=self.exe)
+            self.assertEqual(missing.exception.code, "plexo_not_running")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2)
+
+    def test_varia_tcp_handoff_payload(self) -> None:
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        received: list[bytes] = []
+
+        def serve() -> None:
+            try:
+                connection, _address = server.accept()
+                with connection:
+                    chunks: list[bytes] = []
+                    while True:
+                        chunk = connection.recv(4096)
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                    received.append(b"".join(chunks))
+            finally:
+                server.close()
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        task = self._task()
+        with mock.patch.object(varia_module, "VARIA_PORT", port), mock.patch.object(
+            varia_module, "wait_for_tcp", return_value=True
+        ):
+            result = VariaManager().send(task, executable=self.exe)
+        thread.join(timeout=3)
+        self.assertEqual(result.mode, "Varia local varia:// handoff")
+        self.assertEqual(len(received), 1)
+        payload = json.loads(received[0].decode("utf-8"))
+        self.assertIsInstance(payload, list)
+        self.assertEqual(len(payload), 1)
+        uri = urlsplit(payload[0])
+        self.assertEqual((uri.scheme, uri.netloc), ("varia", "download"))
+        params = parse_qs(uri.query)
+        self.assertEqual(params["url"], [self.url])
+        self.assertEqual(params["type"], ["regular"])
+        self.assertEqual(params["filename"], ["chosen file.zip"])
+
+    def test_downthemall_is_detected_but_copy_only(self) -> None:
+        profile = Path(self.env["APPDATA"]) / "Mozilla" / "Firefox" / "Profiles" / "test.default"
+        extension_file = _touch(profile / "extensions.json")
+        extension_file.write_text(
+            json.dumps({"addons": [{"id": "dtalite@downthemall.org"}]}), encoding="utf-8"
+        )
+        info = get_manager_info("downthemall", env=self.env, use_registry=False)
+        self.assertTrue(info.installed)
+        self.assertFalse(info.ready)
+        self.assertIsNone(info.executable)
+        self.assertEqual(info.detected_path, extension_file)
+        self.assertEqual(info.source, "detected")
+        self.assertIn("extension-only", info.message.lower())
+        manual = get_manager_info(
+            "downthemall", manual_path=str(self.exe), env=self.env, use_registry=False
+        )
+        self.assertFalse(manual.ready)
+        self.assertIsNone(manual.executable)
+        missing = get_manager_info(
+            "downthemall", env={"APPDATA": str(self.empty), "LOCALAPPDATA": str(self.empty)}, use_registry=False
+        )
+        self.assertFalse(missing.installed)
+        self.assertIn("Copy URL", missing.message)
+        with self.assertRaises(ManagerError) as caught:
+            send_with_manager(
+                "downthemall", self._task(), manual_path=str(self.exe), env=self.env, use_registry=False
+            )
+        self.assertEqual(caught.exception.code, "handoff_unsupported")
+
+    def test_benchmark_unsupported_for_non_benchmark_managers(self) -> None:
+        output = self.root / "dl" / "out.bin"
+        for manager_id in ("rayburst", "abdm", "brisk", "plexo", "varia", "surge", "cyberdrop", "downthemall"):
+            with self.subTest(manager_id=manager_id):
+                manager = get_manager(manager_id)
+                with self.assertRaises(ManagerError) as caught:
+                    manager.preflight_benchmark(self.exe)
+                self.assertEqual(caught.exception.code, "benchmark_unsupported")
+                with self.assertRaises(ManagerError) as caught2:
+                    manager.create_benchmark_driver(
+                        self._task(filename="out.bin"), executable=self.exe, output_path=output
+                    )
+                self.assertEqual(caught2.exception.code, "benchmark_unsupported")
+
+    def test_queue_drivers_for_new_managers(self) -> None:
+        download_dir = self.root / "dl"
+        output = download_dir / "chosen file.zip"
+        common = {
+            "executable": self.exe,
+            "url": self.url,
+            "output_path": output,
+            "download_dir": download_dir,
+            "filename": "chosen file.zip",
+            "connections": 4,
+            "env": {"PATH": "x", "GOFILE_TOKEN": "secret"},
+            "use_registry": False,
+        }
+        aria_next = create_queue_driver("aria2next", **common)
+        self.assertIsInstance(aria_next, Aria2QueueDriver)
+        self.assertEqual(aria_next.manager_id, "aria2next")
+        self.assertEqual(aria_next.command[0], str(self.exe))
+        self.assertTrue(aria_next.supports_pause and aria_next.supports_resume)
+        self.assertTrue(any("aria2-next" in note for note in aria_next.notes()))
+        self.assertNotIn("GOFILE_TOKEN", aria_next.env)
+        self.assertIn("--state-save-interval=1", aria_next.command)
+        self.assertNotIn("--auto-save-interval=1", aria_next.command)
+        limited_next = create_queue_driver(
+            "aria2next", **{**common, "max_download_limit_kib": 512}
+        )
+        self.assertIn("--max-download-limit=524288", limited_next.command)
+
+        xdm = create_queue_driver("xdm", **common)
+        self.assertIsInstance(xdm, XdmQueueDriver)
+        self.assertEqual(xdm.manager_id, "xdm")
+        self.assertIn("--headless", xdm.command)
+        self.assertEqual(xdm.command[xdm.command.index("-f") + 1], "chosen file.zip")
+        self.assertFalse(xdm.supports_pause or xdm.supports_resume)
+        self.assertTrue(xdm.supports_cancel and xdm.cleanup_on_cancel)
+        self.assertNotIn("GOFILE_TOKEN", xdm.env)
+
+        for manager_id in ("gopeed", "abdm", "brisk", "plexo", "varia", "surge", "cyberdrop"):
+            with self.subTest(manager_id=manager_id):
+                driver = create_queue_driver(manager_id, **common)
+                self.assertIsInstance(driver, HandoffQueueDriver)
+                self.assertEqual(driver.manager_id, manager_id)
+                self.assertTrue(driver.untracked)
+                self.assertFalse(driver.tracks_progress or driver.tracks_completion)
+                self.assertTrue(any("Mark done" in note for note in driver.notes()))
+                sent = HandoffResult(
+                    manager_id=manager_id,
+                    manager_name=driver._manager.name,
+                    mode="test",
+                    destination=None,
+                    message="sent",
+                    notes=("Manager-specific queue caveat.",),
+                )
+                with mock.patch.object(driver._manager, "send", return_value=sent) as send:
+                    driver.start()
+                send.assert_called_once()
+                self.assertIn("Manager-specific queue caveat.", driver.notes())
+                with self.assertRaises(ManagerError) as caught:
+                    driver.cancel()
+                self.assertEqual(caught.exception.code, "cancel_unsupported")
+
+        with self.assertRaises(ManagerError) as caught:
+            create_queue_driver("downthemall", **common)
+        self.assertEqual(caught.exception.code, "manager_unavailable")
+
+    def test_queue_row_pause_action_follows_manager_capability(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver.queue_rows import QueuePanelRowsMixin
+
+        class Host(QueuePanelRowsMixin):
+            def _run_action(self, result: object) -> None:
+                return None
+
+        host = Host()
+
+        def labels(manager_id: str, *, tracking: bool = True) -> list[str]:
+            item = SimpleNamespace(
+                id="item-1",
+                status="Downloading",
+                manager_id=manager_id,
+                tracking=tracking,
+            )
+            return [
+                text
+                for text, _command, _primary, _tone in host._action_buttons_for(item)  # type: ignore[arg-type]
+            ]
+
+        self.assertEqual(labels("aria2next"), ["Pause", "Cancel", "Remove"])
+        self.assertEqual(labels("aria2"), ["Pause", "Cancel", "Remove"])
+        self.assertEqual(labels("xdm"), ["Cancel", "Remove"])
+        self.assertEqual(labels("gopeed", tracking=False), ["Mark done", "Cancel", "Remove"])
+        self.assertEqual(
+            labels("aria2next", tracking=False), ["Mark done", "Cancel", "Remove"]
+        )
 
 
 if __name__ == "__main__":

@@ -172,39 +172,46 @@ def sync_manual_paths(app: Any, paths: Mapping[str, str] | None) -> None:
 
 def manager_directory(app: Any, *, force: bool = False) -> list[dict[str, object]]:
     """Return manager rows from the shared detection cache and capability data."""
-    engine = _manager_engine(app)
     infos: dict[str, Any] = {}
-    if engine is not None:
-        try:
-            infos = {str(getattr(info, "id", "")): info for info in detect_managers(app, force=force)}
-        except Exception:
-            infos = {}
+    try:
+        # The queue engine caches the scan; before the Queue page is built,
+        # detect_managers() still detects directly so the first Overview rows
+        # are right as soon as the window appears.
+        infos = {str(getattr(info, "id", "")): info for info in detect_managers(app, force=force)}
+    except Exception:
+        infos = {}
     rows: list[dict[str, object]] = []
     for index, manager_id in enumerate(manager_ids(), start=1):
         manager = get_manager(manager_id)
         info = infos.get(manager_id)
         caps = getattr(info, "capabilities", None) or manager.capabilities
         ready = bool(getattr(info, "ready", False) and getattr(info, "executable", None))
+        handoff = bool(getattr(caps, "handoff", False))
         benchmark = bool(getattr(caps, "benchmark", False))
         live_verified = bool(getattr(caps, "live_verified", False))
         executable = getattr(info, "executable", None)
         message = str(getattr(info, "message", "") or "")
-        if not benchmark:
+        if not handoff:
+            state, tone = "COPY ONLY", "info"
+        elif not benchmark:
             state, tone = "HANDOFF ONLY", "info"
         elif ready:
             state, tone = "READY", "success"
         else:
             state, tone = "NOT FOUND", "neutral"
         capabilities: list[str] = []
-        capabilities.append("Benchmark" if benchmark else "Handoff only")
-        if benchmark:
-            capabilities.append("Resume test" if getattr(caps, "resume", False) else "No resume test")
-        if getattr(caps, "headers", False):
-            capabilities.append("Headers")
-        if getattr(caps, "download_dir", False):
-            capabilities.append("Folder")
-        if getattr(caps, "connections", False):
-            capabilities.append("Connection cap")
+        if not handoff:
+            capabilities.append("Copy URL only")
+        else:
+            capabilities.append("Benchmark" if benchmark else "Handoff only")
+            if benchmark:
+                capabilities.append("Resume test" if getattr(caps, "resume", False) else "No resume test")
+            if getattr(caps, "headers", False):
+                capabilities.append("Headers")
+            if getattr(caps, "download_dir", False):
+                capabilities.append("Folder")
+            if getattr(caps, "connections", False):
+                capabilities.append("Connection cap")
         rows.append(
             {
                 "index": index,

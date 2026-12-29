@@ -12,7 +12,7 @@ from typing import Callable
 
 import customtkinter as ctk
 
-from .download_managers import manager_display_name
+from .download_managers import get_manager, manager_display_name
 from .queue_display import (
     DISPLAY_FONT,
     LABEL_TO_MANAGER,
@@ -47,7 +47,11 @@ class QueuePanelRowsMixin:
             ]
         if item.status == "Downloading":
             buttons: list[tuple[str, Callable[[], None], bool, str]] = []
-            if item.manager_id in {"aria2", "motrix"} and item.tracking:
+            try:
+                can_pause = bool(get_manager(item.manager_id).capabilities.queue_pause)
+            except Exception:
+                can_pause = item.manager_id in {"aria2", "motrix"}
+            if can_pause and item.tracking:
                 buttons.append(("Pause", lambda: self._run_action(self.engine.pause_item(item_id)), False, "normal"))
             if not item.tracking:
                 buttons.append(("Mark done", lambda: self._run_action(self.engine.mark_completed(item_id)), False, "normal"))

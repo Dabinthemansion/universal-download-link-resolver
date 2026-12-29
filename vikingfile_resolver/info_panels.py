@@ -223,6 +223,7 @@ class ManagersPanel(_BasePage):
             ("Folder", "Accepts the chosen download folder."),
             ("Connection cap", "Accepts the connection limit from benchmark settings."),
             ("Handoff only", "The app can send a URL, but has no documented unattended benchmark interface."),
+            ("Copy only", "Browser extension only; the app cannot send a URL or run a benchmark. Use Copy URL."),
         )
         grid = ctk.CTkFrame(inner, fg_color="transparent")
         grid.pack(fill="x", pady=(2, 0))
@@ -273,7 +274,8 @@ class ManagersPanel(_BasePage):
             anchor="w",
         ).pack(side="left", padx=(12, 0))
         self._footer(
-            "IDM is labelled untested in this release. FDM is handoff-only. "
+            "Managers marked untested are checked only with fake executables. "
+            "Handoff-only managers cannot be benchmarked; DownThemAll! is copy-only. "
             "Queue and benchmark state stay in local files."
         )
 
@@ -386,7 +388,8 @@ class ManagersPanel(_BasePage):
             else:
                 prefix = ""
             source = str(row_data.get("source", "") or "")
-            if path_text:
+            ready = bool(row_data.get("ready", False))
+            if path_text and ready:
                 detail_line = f"{prefix}Ready · {'manual path' if source == 'manual' else 'detected'} · {path_text}"
             elif message:
                 detail_line = prefix + message
@@ -712,11 +715,14 @@ class HistoryPanel(_BasePage):
     def _collect_history(self) -> tuple[list[Any], list[Any]]:
         entries: list[Any] = []
         sessions: list[Any] = []
-        try:
-            view = self.app.queue_panel.engine.snapshot()
-            entries = list(getattr(view, "history", []) or [])
-        except Exception:
-            log.exception("History page could not read the queue snapshot")
+        queue_panel = getattr(self.app, "queue_panel", None)
+        engine = getattr(queue_panel, "engine", None)
+        if engine is not None:
+            try:
+                view = engine.snapshot()
+                entries = list(getattr(view, "history", []) or [])
+            except Exception:
+                log.exception("History page could not read the queue snapshot")
         panel_obj = getattr(self.app, "benchmark_panel", None)
         getter = getattr(panel_obj, "history_sessions", None)
         if callable(getter):

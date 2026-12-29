@@ -31,16 +31,26 @@ import vikingfile_resolver.info_panels as info_panels_module  # noqa: E402
 import vikingfile_resolver.ui as ui_module  # noqa: E402
 from ui_preview import DemoHandler  # noqa: E402
 from vikingfile_resolver.benchmark import CSV_COLUMNS, BenchmarkSession  # noqa: E402
+from vikingfile_resolver.clipboard_monitor import ClipboardLink  # noqa: E402
 from vikingfile_resolver.browser_sessions import available_browsers  # noqa: E402
 from vikingfile_resolver.download_managers import HandoffResult  # noqa: E402
 from vikingfile_resolver.duplicates import url_fingerprint  # noqa: E402
 from vikingfile_resolver.models import ContentKind, ResolveResult, ResolveState  # noqa: E402
 from vikingfile_resolver.queue_engine import DownloadQueue  # noqa: E402
-from vikingfile_resolver.queue_models import HistoryEntry  # noqa: E402
+from vikingfile_resolver.queue_models import MANAGER_ORDER, HistoryEntry  # noqa: E402
 from vikingfile_resolver.queue_store import QueueStore  # noqa: E402
 from vikingfile_resolver.theme import load_prefs  # noqa: E402
 from vikingfile_resolver.ui import App  # noqa: E402
 from tests.test_queue import FakeFactory, FakeManagerInfo, ready_result  # noqa: E402
+
+
+def wait_for_pages(app: App, timeout: float = 40.0) -> None:
+    """Wait for the idle warm-up to build, map and fill every page."""
+    deadline = time.time() + timeout
+    while time.time() < deadline and not app.pages_ready():
+        app.update()
+        time.sleep(0.03)
+    assert app.pages_ready(), "The idle warm-up did not prepare every page in time"
 
 
 def pump_until_done(app: App, timeout: float = 20.0) -> None:
@@ -51,6 +61,159 @@ def pump_until_done(app: App, timeout: float = 20.0) -> None:
     for _ in range(8):
         app.update()
         time.sleep(0.03)
+
+
+def real_window_check() -> None:
+    """Check page stacking, Tab, resize and warm-up pausing on a fresh window."""
+    window_root = Path(tempfile.mkdtemp(prefix="vfr_ui_smoke_window_"))
+    env_names = (
+        "VIKINGFILE_RESOLVER_LOG_DIR",
+        "VIKINGFILE_RESOLVER_BENCHMARK_DIR",
+        "VIKINGFILE_RESOLVER_QUEUE_DIR",
+        "VIKINGFILE_RESOLVER_UI_DIR",
+        "VIKINGFILE_RESOLVER_EXTENSIONS_DIR",
+    )
+    previous_env = {name: os.environ.get(name) for name in env_names}
+    for name, sub in zip(env_names, ("logs", "benchmark", "queue", "ui", "extensions")):
+        os.environ[name] = str(window_root / sub)
+    app: App | None = None
+    try:
+        app = App()
+        # Keep the first warm step after the first paint even on a slow frame,
+        # so the input test below always starts with only Overview built.
+        app._warm_ready_at = time.monotonic() + 2.0
+        app._schedule_warm_pages(0)
+        app.update()
+        assert app.winfo_ismapped(), "the real window is not mapped"
+        assert set(app._pages) == {"overview"}, sorted(app._pages)
+
+        # A real key press holds the start-up warm-up until the idle spell ends.
+        wait = app._warm_ready_at - 0.15 - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        assert set(app._pages) == {"overview"}, "warm-up ran before its delay"
+        previous_activity = app._last_user_activity
+        app.event_generate("<KeyPress>", keysym="a")
+        app.update()
+        assert app._last_user_activity > previous_activity, "key input did not reach the window"
+        activity = app._last_user_activity
+        observed_at = time.monotonic()
+        quiet_until = min(observed_at + 0.4, activity + app.WARM_IDLE_S - 0.1)
+        assert observed_at < quiet_until, "key input update ran past the warm-up pause"
+        quiet_checks = 0
+        while time.monotonic() < quiet_until:
+            app.update()
+            quiet_checks += 1
+            assert set(app._pages) == {"overview"}, "warm-up ignored fresh input"
+            time.sleep(0.02)
+        assert quiet_checks > 0, "warm-up pause window was not observed"
+        assert quiet_until >= app._warm_ready_at, "pause window did not reach the warm-up delay"
+        deadline = time.time() + 8.0
+        while time.time() < deadline and len(app._pages) == 1:
+            app.update()
+            time.sleep(0.02)
+        assert len(app._pages) > 1, "warm-up did not resume after input"
+        assert time.monotonic() - activity >= app.WARM_IDLE_S - 0.05
+        wait_for_pages(app)
+
+        def root_path(key: str) -> str:
+            return app._page_root_path(app._pages[key])
+
+        def root_mapped(key: str) -> bool:
+            return int(app.tk.call("winfo", "ismapped", root_path(key))) == 1
+
+        def active_on_top() -> bool:
+            children = [
+                str(child)
+                for child in app.tk.call("winfo", "children", str(app.tab_host))
+            ]
+            return bool(children) and children[-1] == root_path(app._active_tab)
+
+        assert active_on_top(), "the active page is not on top at startup"
+        assert all(root_mapped(key) for key in app.PAGE_KEYS), "warm-up did not map every page"
+
+        # A real click on the navigation canvas switches pages and lifts the new page.
+        app.lift()
+        app.focus_force()
+        app.update()
+        for key in ("history", "settings"):
+            app._nav_canvases[key].event_generate("<Button-1>", x=10, y=10)
+            app.update()
+            assert app._active_tab == key, app._active_tab
+            assert active_on_top(), f"{key} is not on top after switching"
+            assert all(root_mapped(item) for item in app.PAGE_KEYS), "hidden pages left the window"
+
+        # A real Tab event skips the mapped hidden pages.
+        settings = app._pages["settings"]
+        first_tile = next(iter(settings._look_tiles.values()))
+        first_tile.focus_set()
+        focus_deadline = time.monotonic() + 3.0
+        while time.monotonic() < focus_deadline and app.focus_get() is not first_tile:
+            app.update()
+            time.sleep(0.02)
+        assert app.focus_get() is first_tile, "focus did not move to the Settings tile"
+        hidden_roots = app._hidden_page_roots()
+        start = str(first_tile)
+        current = start
+        pred_path: str | None = None
+        hidden_target: str | None = None
+        for _ in range(400):
+            nxt = str(app.tk.call("tk_focusNext", current))
+            if not nxt or nxt == start:
+                break
+            if app._path_in_roots(nxt, hidden_roots) and not app._path_in_roots(
+                current, hidden_roots
+            ):
+                pred_path, hidden_target = current, nxt
+                break
+            current = nxt
+        assert pred_path is not None and hidden_target is not None, "no hidden Tab target found"
+        predecessor = app.nametowidget(pred_path)
+        predecessor.focus_set()
+        focus_deadline = time.monotonic() + 3.0
+        while time.monotonic() < focus_deadline and app.focus_get() is not predecessor:
+            app.update()
+            time.sleep(0.02)
+        assert app.focus_get() is predecessor, "focus did not move to the Tab start"
+        predecessor.event_generate("<Tab>")
+        app.update()
+        skipped_to = app.focus_get()
+        assert skipped_to is not None and skipped_to is not predecessor, "Tab did not move focus"
+        assert str(skipped_to) != hidden_target, "Tab landed on a hidden page"
+        assert not app._path_in_roots(str(skipped_to), hidden_roots), "Tab entered a hidden page"
+
+        # A real window resize unmaps every hidden page and keeps the active one.
+        active_key = app._active_tab
+        old_size = (app.winfo_width(), app.winfo_height())
+        new_width = old_size[0] - 80 if old_size[0] > 1040 else old_size[0] + 60
+        new_height = old_size[1] - 40 if old_size[1] > 720 else old_size[1] + 40
+        app.geometry(f"{new_width}x{new_height}")
+        resize_deadline = time.time() + 5.0
+        while time.time() < resize_deadline and not (
+            len(app._mapped_pages) == 1 and app._last_window_size != old_size
+        ):
+            app.update()
+            time.sleep(0.02)
+        assert app._mapped_pages == {active_key}, sorted(app._mapped_pages)
+        assert app._last_window_size != old_size, "the window size did not change"
+        assert root_mapped(active_key), "the active page was unmapped by resize"
+        for key in app.PAGE_KEYS:
+            if key != active_key:
+                assert not root_mapped(key), f"hidden page {key} stayed mapped after resize"
+        assert app.winfo_ismapped(), "resize unmapped the window"
+        print(
+            "PASS Real window keeps the active page on top, skips hidden pages on Tab, "
+            "unmaps hidden pages on resize and pauses warm-up on input"
+        )
+    finally:
+        if app is not None:
+            app._on_close()
+        for name, value in previous_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        shutil.rmtree(window_root, ignore_errors=True)
 
 
 def main() -> int:
@@ -65,6 +228,29 @@ def main() -> int:
     thread.start()
     app = App()
     app.update()
+    # The clipboard notice is built at startup, so its Resolve link button can
+    # be clicked before the idle warm-up builds the Link Resolver page.
+    clipboard_link = ClipboardLink(
+        url="https://vikingfile.com/f/AbCdEfGhIj",
+        host="vikingfile.com",
+        provider_id="vikingfile",
+        provider_name="VikingFile",
+        display="vikingfile.com/f/AbCdEfGhIj",
+    )
+    app._clipboard_pending = clipboard_link
+    started: list[bool] = []
+    original_start = app._start_resolve
+    app._start_resolve = lambda: started.append(True)  # type: ignore[method-assign]
+    try:
+        app._resolve_clipboard_link()
+    finally:
+        app._start_resolve = original_start  # type: ignore[method-assign]
+    assert started == [True]
+    assert app._active_tab == "resolver"
+    assert app.url_var.get() == clipboard_link.url
+    assert app._clipboard_pending is None
+    print("PASS clipboard Resolve link builds Link Resolver before use")
+    wait_for_pages(app)
     try:
         old_clipboard = app.clipboard_get()
     except Exception:
@@ -363,11 +549,16 @@ def main() -> int:
         panel = app.benchmark_panel
         assert app._active_tab == "benchmark"
         assert panel.winfo_manager(), "benchmark panel is not visible"
-        assert len(panel.manager_status_labels) == 5
+        assert len(panel.manager_status_labels) == 16
         assert panel.manager_checkboxes["fdm"].cget("state") == "disabled"
         assert "Handoff only" in panel.manager_status_labels["fdm"].cget("text")
+        assert "Copy only" in panel.manager_status_labels["downthemall"].cget("text")
+        assert "Copy URL only" in panel.manager_capability_labels["downthemall"].cget("text")
+        assert panel._can_handoff.get("downthemall") is False
+        assert panel.manager_checkboxes["downthemall"].cget("state") == "disabled"
         assert "not live-tested" in panel.manager_capability_labels["idm"].cget("text")
-        print("PASS Benchmark tab opens with all five manager rows and FDM marked handoff-only")
+        assert "downthemall" not in panel._label_to_manager.values()
+        print("PASS Benchmark tab opens with all 16 manager rows and FDM marked handoff-only")
 
         # Manual executable path overrides failed detection and is saved.
         fake_idm = smoke_root / "IDMan.exe"
@@ -643,7 +834,7 @@ def main() -> int:
         app.update()
         qpanel.poll(force=True)
         assert qpanel.default_manager_var.get() == "Auto (recommended)"
-        assert len(qpanel.default_manager_menu.cget("values")) == 6
+        assert len(qpanel.default_manager_menu.cget("values")) == len(MANAGER_ORDER) + 1
         assert "Auto (recommended)" in qpanel.default_manager_menu.cget("values")
         assert "Internet Download Manager (untested)" in qpanel.default_manager_menu.cget("values")
         assert qpanel.routing_pref_var.get() == "Balanced"
@@ -652,7 +843,7 @@ def main() -> int:
         assert "No downloads in the queue yet" in qpanel.empty_label.cget("text")
         assert qpanel._visible and app._active_tab == "queue"
         assert qpanel.theme_button.cget("text") == "Dark theme"
-        print("PASS Queue tab opens with add controls, six manager choices including auto routing, theme toggle and empty state")
+        print("PASS Queue tab opens with add controls, handoff manager choices including auto routing, theme toggle and empty state")
 
         # Add multiple links. The first stays active; the second waits because of the limit.
         qfactory.block_urls.update({"https://cdn.test/queue-1.bin", "https://cdn.test/queue-2.bin"})
@@ -1495,6 +1686,27 @@ def main() -> int:
         app.update()
         print("PASS Looks switch the shell and palette, keep the resolver link and return to Classic")
 
+        # A theme switch rebuilds hidden pages in idle time before they are shown.
+        app.toggle_theme()
+        assert app._theme_pending, "hidden pages should wait for their idle rebuild"
+        app.update()
+        assert app._active_tab == "overview"
+        deadline = time.time() + 40.0
+        while time.time() < deadline and (
+            app._theme_pending or app._warm_content_key is not None
+        ):
+            app.update()
+            time.sleep(0.03)
+        assert not app._theme_pending, "idle theme rebuild did not finish"
+        assert app._active_tab == "overview"
+        assert app.queue_panel.c == app.palette and not app.queue_panel._theme_dirty
+        assert app.queue_panel.engine.settings.theme == app._theme
+        assert app.benchmark_panel.c == app.palette
+        assert getattr(app.benchmark_panel, "_pending_theme", None) is None
+        assert app.download_tools_panel.c == app.palette
+        assert not app.download_tools_panel._palette_dirty
+        print("PASS Theme switch rebuilds hidden pages in idle time before a visit")
+
         # Provider extensions are off by default, confirm before loading, load on, and unload on off.
         from vikingfile_resolver.catalog import provider_directory
         from vikingfile_resolver.providers import provider_ids as registry_provider_ids
@@ -1772,6 +1984,7 @@ def main() -> int:
         server.server_close()
         thread.join(timeout=3)
         shutil.rmtree(smoke_root, ignore_errors=True)
+    real_window_check()
     print("UI_SMOKE_OK")
     return 0
 

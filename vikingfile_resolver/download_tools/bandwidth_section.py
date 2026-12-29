@@ -26,14 +26,20 @@ class BandwidthMixin:
     # 02 bandwidth -------------------------------------------------------------
     def _build_bandwidth_card(self) -> None:
         c = self.c
+        speed_managers = [
+            manager_display_name(manager_id)
+            for manager_id in MANAGER_ORDER
+            if get_manager(manager_id).capabilities.speed_limit
+        ]
+        speed_names = ", ".join(speed_managers) or "no manager integration"
         _card, inner = self._panel()
         _header, sub = section_header(
             inner,
             c,
             "02 / BANDWIDTH CONTROLLER",
             "Enter limits in KiB/s; 0 means unlimited. Limits apply to downloads that start after "
-            "you save them. Only aria2c has a verified speed-limit option in this app. The global "
-            "limit is divided across active aria2c downloads when each one starts; running "
+            f"you save them. Speed limits are passed only to {speed_names}. The global "
+            "limit is divided across active limited downloads when each one starts; running "
             "downloads keep the limit they started with.",
             wrap=self._wrap_width(100),
         )
@@ -60,7 +66,7 @@ class BandwidthMixin:
         self._global_limit_entry.grid(row=0, column=1, sticky="w", pady=4)
         self._global_note = ctk.CTkLabel(
             grid,
-            text="Share of the global limit is recalculated for each new aria2c download.",
+            text="Share of the global limit is recalculated for each new limited download.",
             font=font(10),
             text_color=c["text_muted"],
             anchor="w",
@@ -89,9 +95,14 @@ class BandwidthMixin:
                 entry = self._entry(grid, variable, width=110, placeholder="0")
                 entry.grid(row=row_index, column=1, sticky="w", pady=4)
                 self._speed_vars[manager_id] = variable
+                note_text = (
+                    f"Enforced by {name} when this download starts; capped by the global share."
+                    if capabilities.live_verified
+                    else f"Passed to {name} when this download starts; capped by the global share."
+                )
                 note = ctk.CTkLabel(
                     grid,
-                    text="Enforced by aria2c when this download starts; capped by the global share.",
+                    text=note_text,
                     font=font(10),
                     text_color=c["text_muted"],
                     anchor="w",
@@ -132,10 +143,15 @@ class BandwidthMixin:
             settings = self._engine().settings
             global_text = format_speed_limit_kib(getattr(settings, "global_speed_limit_kib", 0))
             manager_limits = dict(getattr(settings, "manager_speed_limits_kib", {}) or {})
-            aria = format_speed_limit_kib(manager_limits.get("aria2", 0))
-            text = f"Saved limits: global {global_text} · aria2c {aria}."
-            if not any(get_manager(mid).capabilities.speed_limit for mid in MANAGER_ORDER):
-                text = "Saved limits: no installed manager integration supports speed limits."
+            parts = [
+                f"{manager_display_name(mid)} {format_speed_limit_kib(manager_limits.get(mid, 0))}"
+                for mid in MANAGER_ORDER
+                if get_manager(mid).capabilities.speed_limit
+            ]
+            if parts:
+                text = f"Saved limits: global {global_text} · " + " · ".join(parts) + "."
+            else:
+                text = "Saved limits: no manager integration supports speed limits."
             label.configure(text=text, text_color=self.c["text_muted"])
         except Exception:
             log.debug("Speed limit summary could not be read", exc_info=True)

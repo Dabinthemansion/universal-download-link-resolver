@@ -54,8 +54,6 @@ class AppearanceMixin:
         set_active_look(self._look)
         c = self._active_palette()
         look_pal = self._look_palette_arg()
-        signature = (self._style["shell"], bool(self._style["cards"]))
-        structure_changed = signature != self._shell_signature
         mapping = build_retint_map(old_palette, c)
         self.palette = c
         self._shell_dark = self._theme == "dark"
@@ -80,12 +78,11 @@ class AppearanceMixin:
         # Rebuild the shell chrome from the new palette. This also switches
         # the navigation shell (sidebar, rail or top dock) and the top bar
         # when the look changes. Hidden pages, and the hidden queue, benchmark
-        # and resolver views, are rebuilt or recoloured when they are shown.
+        # and resolver views, are rebuilt for the new palette in idle time.
         try:
             self._build_shell()
         except Exception:
             log.exception("Shell rebuild failed")
-        self._shell_signature = signature
         for notice_name in ("clipboard_notice", "update_notice"):
             notice = getattr(self, notice_name, None)
             if notice is None:
@@ -145,20 +142,24 @@ class AppearanceMixin:
         except Exception:
             pass
         active_page = self._pages.get(self._active_tab)
-        try:
-            if self._active_tab == "queue":
-                self.queue_panel.apply_theme(self._theme, self._accent, palette=look_pal)
-            else:
-                self.queue_panel.defer_theme(self._theme, self._accent, palette=look_pal)
-        except Exception:
-            log.exception("Queue panel theme update failed")
-        try:
-            if self._active_tab == "benchmark":
-                self.benchmark_panel.apply_theme(self._theme, self._accent, palette=look_pal)
-            else:
-                self.benchmark_panel.defer_theme(self._theme, self._accent, palette=look_pal)
-        except Exception:
-            log.exception("Benchmark panel theme update failed")
+        queue_panel = getattr(self, "queue_panel", None)
+        if queue_panel is not None:
+            try:
+                if self._active_tab == "queue":
+                    queue_panel.apply_theme(self._theme, self._accent, palette=look_pal)
+                else:
+                    queue_panel.defer_theme(self._theme, self._accent, palette=look_pal)
+            except Exception:
+                log.exception("Queue panel theme update failed")
+        benchmark_panel = getattr(self, "benchmark_panel", None)
+        if benchmark_panel is not None:
+            try:
+                if self._active_tab == "benchmark":
+                    benchmark_panel.apply_theme(self._theme, self._accent, palette=look_pal)
+                else:
+                    benchmark_panel.defer_theme(self._theme, self._accent, palette=look_pal)
+            except Exception:
+                log.exception("Benchmark panel theme update failed")
         for page in (
             getattr(self, "overview_panel", None),
             getattr(self, "managers_panel", None),
@@ -173,22 +174,21 @@ class AppearanceMixin:
                 continue
             try:
                 if page is getattr(self, "overview_panel", None):
-                    # Overview is built once and retinted in place, so it must
-                    # rebuild from the new palette when the card style or the
-                    # shell style changes.
-                    dirty = bool(getattr(page, "_palette_dirty", False))
-                    if structure_changed or dirty or page is active_page:
+                    if page is active_page:
+                        # Overview rebuilds from the palette when visible so
+                        # card and shell style changes appear at once.
                         page.apply_palette(c, rebuild=True)
                         page._palette_dirty = False
                     else:
+                        # Hidden Overview rebuilds from the new palette when
+                        # it is shown, or in idle time before that.
                         page._palette_dirty = True
                 elif page is active_page:
                     page.apply_palette(c)
                     page._palette_dirty = False
                 else:
-                    # Keep the old palette so the page can remap from it when
-                    # it is shown again; BasePage rebuilds and Overview
-                    # retints its static widgets.
+                    # Keep the old palette so the page rebuilds from it when
+                    # it is shown, or in idle time before that.
                     page._palette_dirty = True
             except Exception:
                 log.exception("Page theme update failed")
@@ -202,6 +202,10 @@ class AppearanceMixin:
                 pass
         # Re-apply wrap lengths for the new card insets and shell width.
         self._refresh_page_wraps()
+        # Rebuild built hidden pages in idle time, in the same order and with
+        # the same pauses as the start-up warm-up, so a visit after the switch
+        # does not pay the rebuild cost on click.
+        self._sync_theme_pending()
         save_prefs(
             self._theme,
             self._accent,
@@ -211,10 +215,12 @@ class AppearanceMixin:
             check_updates=self._updates_enabled,
         )
         if sync_queue_store:
-            try:
-                self.queue_panel.engine.update_settings({"theme": self._theme})
-            except Exception:
-                log.debug("Queue theme setting could not be updated", exc_info=True)
+            queue_panel = getattr(self, "queue_panel", None)
+            if queue_panel is not None:
+                try:
+                    queue_panel.engine.update_settings({"theme": self._theme})
+                except Exception:
+                    log.debug("Queue theme setting could not be updated", exc_info=True)
 
     def set_theme(self, mode: str) -> None:
         target = normalize_theme(mode)

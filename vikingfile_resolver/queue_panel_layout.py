@@ -14,7 +14,7 @@ import tkinter as tk
 
 import customtkinter as ctk
 
-from .download_managers import manager_display_name
+from .download_managers import get_manager, manager_display_name
 from .queue_display import (
     AUTO_MANAGER_LABEL,
     CONNECTION_OPTIONS,
@@ -34,6 +34,7 @@ from .queue_display import (
 )
 from .queue_models import (
     AUTO_MANAGER,
+    MANAGER_ORDER,
     PRIORITY_ORDER,
     ROUTING_PREFERENCES,
     QueueView,
@@ -520,13 +521,18 @@ class QueuePanelLayoutMixin:
         )
         self.delete_temp_check.pack(side="left")
 
+        connection_managers = ", ".join(
+            manager_display_name(manager_id)
+            for manager_id in MANAGER_ORDER
+            if get_manager(manager_id).capabilities.connections
+        ) or "no manager integration"
         settings_help = ctk.CTkLabel(
             inner,
             text=(
                 "Existing files are never overwritten: duplicate names get a number such as “file (1).bin”. "
-                "Partial files are kept on pause, failure and app close. Connections apply to aria2c, Motrix "
-                "and JDownloader 2 FolderWatch; IDM uses its own settings, and FDM and JDownloader LinkGrabber "
-                "do not accept a connection limit."
+                "Partial files are kept on pause, failure and app close. "
+                f"Connections apply to {connection_managers}; other managers use their own connection settings, "
+                "and FDM and JDownloader LinkGrabber do not accept a connection limit."
             ),
             font=ctk.CTkFont(family=UI_FONT, size=10),
             text_color=self.c["muted"],

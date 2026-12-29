@@ -147,17 +147,45 @@ def _run_self_test(output_path: str) -> int:
 
         if not hasattr(benchmark_panel, "BenchmarkPanel"):
             return False
-        if manager_ids() != ("fdm", "idm", "aria2", "jdownloader", "motrix"):
+        if manager_ids() != (
+            "fdm",
+            "idm",
+            "aria2",
+            "jdownloader",
+            "motrix",
+            "rayburst",
+            "abdm",
+            "gopeed",
+            "brisk",
+            "plexo",
+            "xdm",
+            "aria2next",
+            "varia",
+            "surge",
+            "cyberdrop",
+            "downthemall",
+        ):
             return False
         capabilities = {mid: get_manager(mid).capabilities for mid in manager_ids()}
         if not (capabilities["fdm"].handoff and not capabilities["fdm"].benchmark):
             return False
         if not all(
             capabilities[mid].benchmark
-            for mid in ("idm", "aria2", "jdownloader", "motrix")
+            for mid in ("idm", "aria2", "jdownloader", "motrix", "gopeed", "xdm", "aria2next")
         ):
             return False
-        if not (capabilities["aria2"].resume and capabilities["motrix"].resume):
+        if not all(
+            capabilities[mid].handoff and not capabilities[mid].benchmark
+            for mid in ("rayburst", "abdm", "brisk", "plexo", "varia", "surge", "cyberdrop")
+        ):
+            return False
+        if not (
+            capabilities["aria2"].resume
+            and capabilities["motrix"].resume
+            and capabilities["aria2next"].resume
+        ):
+            return False
+        if capabilities["downthemall"].handoff or capabilities["downthemall"].benchmark:
             return False
         try:
             sanitize_headers((("Cookie", "session=1"),))
@@ -220,7 +248,24 @@ def _run_self_test(output_path: str) -> int:
 
         if not hasattr(queue_panel, "QueuePanel") or not hasattr(queue_drivers, "create_queue_driver"):
             return False
-        if manager_ids() != ("fdm", "idm", "aria2", "jdownloader", "motrix"):
+        if manager_ids() != (
+            "fdm",
+            "idm",
+            "aria2",
+            "jdownloader",
+            "motrix",
+            "rayburst",
+            "abdm",
+            "gopeed",
+            "brisk",
+            "plexo",
+            "xdm",
+            "aria2next",
+            "varia",
+            "surge",
+            "cyberdrop",
+            "downthemall",
+        ):
             return False
         if classify_error("aria2c exited with code 6. network problem")[:2] != ("temporary", True):
             return False

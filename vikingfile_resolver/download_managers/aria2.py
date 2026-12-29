@@ -145,6 +145,7 @@ class Aria2Manager(DownloadManager):
         benchmark=True,
         resume=True,
         speed_limit=True,
+        queue_pause=True,
         note=(
             "aria2c command line: folder, filename, allowed HTTP headers, connection count "
             "and a per-download speed limit are passed. Resume is tested by stopping and "

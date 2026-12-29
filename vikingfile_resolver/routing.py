@@ -25,6 +25,7 @@ from .download_managers import ManagerInfo, manager_ids
 from .queue_models import (
     AUTO_MANAGER,
     ROUTING_PREFERENCES,
+    UNTRACKED_MANAGERS,
     HistoryEntry,
     QueueItem,
 )
@@ -148,7 +149,7 @@ def _weighted_average(speeds: Sequence[tuple[float, float]]) -> float | None:
 
 
 def _untracked(manager_id: str, info: object) -> bool:
-    if manager_id == "fdm":
+    if manager_id in UNTRACKED_MANAGERS:
         return True
     if manager_id == "jdownloader":
         executable = getattr(info, "executable", None)

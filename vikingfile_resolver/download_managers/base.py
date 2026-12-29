@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -72,6 +73,7 @@ class ManagerCapabilities:
     resume: bool = False
     live_verified: bool = True
     speed_limit: bool = False
+    queue_pause: bool = False
     note: str = ""
 
 
@@ -241,6 +243,26 @@ def ensure_directory(path: str | os.PathLike[str]) -> Path:
             code="bad_directory",
         )
     return directory
+
+
+def wait_for_tcp(
+    host: str,
+    port: int,
+    *,
+    timeout: float = 10.0,
+    interval: float = 0.2,
+) -> bool:
+    """Wait until a local TCP endpoint accepts a connection."""
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        try:
+            with socket.create_connection((host, int(port)), timeout=0.8):
+                return True
+        except (OSError, ValueError):
+            pass
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(max(0.05, interval))
 
 
 def find_existing_file(candidates: Iterable[str | os.PathLike[str]]) -> Path | None:

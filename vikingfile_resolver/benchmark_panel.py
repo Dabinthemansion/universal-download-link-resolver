@@ -101,8 +101,8 @@ MONO_FONT = FONT_MONO
 DISPLAY_FONT = FONT_DISPLAY
 
 MANAGER_COLORS = {
-    manager_id: _BASE[f"mgr_{manager_id}"]
-    for manager_id in ("fdm", "idm", "aria2", "jdownloader", "motrix")
+    manager_id: _BASE.get(f"mgr_{manager_id}", ACCENT)
+    for manager_id in manager_ids()
 }
 PHASE_LABELS = {
     "full": "full download",
@@ -232,13 +232,17 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._live_summaries: dict[str, ManagerSummary] = {}
         self._manager_infos: dict[str, ManagerInfo] = {}
         self._can_benchmark: dict[str, bool] = {}
+        self._can_handoff: dict[str, bool] = {
+            item.id: bool(item.capabilities.handoff) for item in all_managers()
+        }
         self._manager_ui_sig: tuple[object, ...] | None = None
         self._manager_names: dict[str, str] = {item.id: item.name for item in all_managers()}
+        handoff_managers = [item for item in all_managers() if item.capabilities.handoff]
         self._label_to_manager: dict[str, str] = {
-            item.name: item.id for item in all_managers()
+            item.name: item.id for item in handoff_managers
         }
         self._manager_to_label: dict[str, str] = {
-            item.id: item.name for item in all_managers()
+            item.id: item.name for item in handoff_managers
         }
         self._history_labels: dict[str, str] = {}
 
@@ -358,8 +362,8 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             "04 / DOWNLOAD MANAGERS",
             (
                 "Tick the managers to benchmark. Detection prefers a valid manual program path. "
-                "FDM is supported for URL handoff only; JDownloader 2 benchmarking needs its "
-                "FolderWatch add-on."
+                "Only managers with a documented unattended CLI or API can be benchmarked; "
+                "JDownloader 2 benchmarking needs its FolderWatch add-on."
             ),
         )
         self.refresh_managers_button = _secondary_button(
@@ -471,6 +475,10 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             )
             browse.grid(row=1, column=1, sticky="e", padx=(6, 0), pady=(1, 0))
             self.manager_browse_buttons[manager_id] = browse
+            if not self._can_handoff.get(manager_id, False):
+                # Copy-only managers (DownThemAll!) have no program to locate.
+                entry.configure(state="disabled")
+                browse.configure(state="disabled")
 
             capability = ctk.CTkLabel(
                 row,
@@ -549,7 +557,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         ).grid(row=0, column=0, sticky="w", pady=4)
         self.handoff_var = tk.StringVar(value="Free Download Manager")
         self.handoff_menu = _option_menu(
-            form, self.handoff_var, list(self._label_to_manager), self._on_handoff_changed, width=210
+            form, self.handoff_var, list(self._label_to_manager), self._on_handoff_changed, width=260
         )
         self.handoff_menu.grid(row=0, column=1, sticky="w", pady=4)
         self.handoff_button = _primary_button(
@@ -1189,6 +1197,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                     str(info.message or ""),
                     str(getattr(info, "source", "") or ""),
                     bool(info.capabilities.benchmark),
+                    bool(info.capabilities.handoff),
                     bool(info.capabilities.live_verified),
                     bool(info.capabilities.resume),
                     bool(info.capabilities.headers),
@@ -1228,12 +1237,23 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                 status_text = info.message
             if not info.capabilities.benchmark:
                 can_benchmark = False
-                status_text = "Handoff only · " + (
-                    "the documented CLI has no unattended benchmark interface."
-                )
+                if info.capabilities.handoff:
+                    if info.ready:
+                        status_text = (
+                            "Handoff only · the documented CLI has no unattended benchmark interface."
+                        )
+                    else:
+                        status_text = "Handoff only · " + (
+                            info.message or "the manager is not ready."
+                        )
+                else:
+                    status_text = "Copy only · " + (
+                        info.message or "no automatic handoff or benchmark interface."
+                    )
 
             capability_text = self._capability_text(info)
             self._can_benchmark[manager_id] = can_benchmark
+            self._can_handoff[manager_id] = bool(info.capabilities.handoff)
             self.manager_status_labels[manager_id].configure(
                 text=status_text,
                 text_color=self.c["success"]
@@ -1253,21 +1273,25 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                 if can_benchmark and not previous_can.get(manager_id, False):
                     desired = True
             var.set(bool(can_benchmark and desired))
+            editable = self._can_handoff.get(manager_id, False)
             entry = self.manager_path_entries[manager_id]
-            entry.configure(state="disabled" if self._running else "normal")
+            entry.configure(state="normal" if editable and not self._running else "disabled")
             browse = self.manager_browse_buttons[manager_id]
-            browse.configure(state="disabled" if self._running else "normal")
+            browse.configure(state="normal" if editable and not self._running else "disabled")
         self._update_handoff_button()
 
     def _capability_text(self, info: ManagerInfo) -> str:
         caps = info.capabilities
         parts: list[str] = []
-        parts.append("Benchmark" if caps.benchmark else "No benchmark")
-        if caps.benchmark:
-            parts.append("resume" if caps.resume else "no resume test")
-        parts.append("headers" if caps.headers else "no headers")
-        parts.append("folder" if caps.download_dir else "no folder")
-        parts.append("connection limit" if caps.connections else "no connection limit")
+        if not caps.handoff:
+            parts.append("Copy URL only (browser extension; no automatic handoff or benchmark)")
+        else:
+            parts.append("Benchmark" if caps.benchmark else "No benchmark")
+            if caps.benchmark:
+                parts.append("resume" if caps.resume else "no resume test")
+            parts.append("headers" if caps.headers else "no headers")
+            parts.append("folder" if caps.download_dir else "no folder")
+            parts.append("connection limit" if caps.connections else "no connection limit")
         if not caps.live_verified:
             parts.append("not live-tested")
         return "Capabilities: " + " · ".join(parts)
@@ -1673,11 +1697,12 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             self.manager_checkboxes[manager_id].configure(
                 state="normal" if (can and not running) else "disabled"
             )
+            editable = self._can_handoff.get(manager_id, False)
             self.manager_path_entries[manager_id].configure(
-                state="disabled" if running else "normal"
+                state="normal" if editable and not running else "disabled"
             )
             self.manager_browse_buttons[manager_id].configure(
-                state="disabled" if running else "normal"
+                state="normal" if editable and not running else "disabled"
             )
         self.refresh_managers_button.configure(state="disabled" if running else "normal")
         self.history_menu.configure(

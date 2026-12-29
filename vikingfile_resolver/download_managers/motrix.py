@@ -298,6 +298,7 @@ class MotrixManager(DownloadManager):
         connections=True,
         benchmark=True,
         resume=True,
+        queue_pause=True,
         note=(
             "Uses the documented motrix command-line tool (MDXP). Motrix desktop "
             "must be running and @motrix/cli installed. Folder, filename, allowed "

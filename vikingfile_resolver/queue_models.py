@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
+from .download_managers import get_manager, manager_ids
 from .download_managers.base import ManagerError, sanitize_filename
 
 QUEUE_STATUSES = (
@@ -30,14 +31,30 @@ PRIORITY_ORDER = ("High", "Normal", "Low")
 PRIORITY_RANK = {"High": 0, "Normal": 1, "Low": 2}
 AUTO_MANAGER = "auto"
 ROUTING_PREFERENCES = ("balanced", "speed", "resume")
-MANAGER_ORDER = ("fdm", "idm", "aria2", "jdownloader", "motrix")
+MANAGER_ORDER = tuple(
+    manager_id
+    for manager_id in manager_ids()
+    if get_manager(manager_id).capabilities.handoff
+)
 MANAGER_NAMES = {
-    "fdm": "Free Download Manager",
-    "idm": "Internet Download Manager",
-    "aria2": "aria2c",
-    "jdownloader": "JDownloader 2",
-    "motrix": "Motrix",
+    manager_id: get_manager(manager_id).name for manager_id in MANAGER_ORDER
 }
+# Managers whose external program receives the URL and never reports progress
+# or completion through this app. The queue keeps their planned output paths
+# reserved after a cancel or failure while the item stays listed.
+UNTRACKED_MANAGERS = frozenset(
+    {
+        "fdm",
+        "gopeed",
+        "abdm",
+        "rayburst",
+        "brisk",
+        "plexo",
+        "varia",
+        "surge",
+        "cyberdrop",
+    }
+)
 NOTIFICATION_KINDS = (
     "started",
     "completed",

@@ -50,7 +50,7 @@ def _info(
     executable = Path(f"C:/fake/{manager_id}.exe") if ready else None
     return ManagerInfo(
         id=manager_id,
-        name=NAMES[manager_id],
+        name=NAMES.get(manager_id, manager_id),
         capabilities=ManagerCapabilities(
             handoff=True,
             benchmark=benchmark,
@@ -526,9 +526,11 @@ class RoutingSettingsAndEngineTests(unittest.TestCase):
         self.assertFalse(any(note.startswith("Auto routing selected") for note in manual.notes))
 
     def test_engine_auto_falls_back_to_aria2_when_no_manager_is_ready(self) -> None:
+        from vikingfile_resolver.queue_models import MANAGER_ORDER
+
         infos = {
             manager_id: _info(manager_id, ready=False)
-            for manager_id in ("fdm", "idm", "aria2", "jdownloader", "motrix")
+            for manager_id in MANAGER_ORDER
         }
         store = self._store("none")
         engine = DownloadQueue(

@@ -83,12 +83,39 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
 
     SIDEBAR_WIDTH = 226
     CLIPBOARD_POLL_MS = 700
-    # Idle warm-up: after startup and after a resize stops, map the hidden
-    # pages one at a time so the first visit to a page does not pay its layout
-    # cost on click. The light pages go first after a short quiet spell; every
-    # other page needs a longer quiet spell and gets the rows its first show
-    # would build in a separate idle step.
+    # Every page of the window. Only the active page (Overview) is built
+    # before the window appears; the rest are built one at a time in idle time
+    # after it paints, then mapped and filled in the same warm-up pass.
+    PAGE_KEYS = (
+        "overview",
+        "resolver",
+        "batch",
+        "queue",
+        "tools",
+        "benchmark",
+        "analytics",
+        "managers",
+        "hosts",
+        "history",
+        "settings",
+    )
+    # Idle warm-up: after the window appears and after a resize stops, build,
+    # map and fill the hidden pages one step at a time so the first visit to a
+    # page does not pay their cost on click. Light pages go first after a short
+    # quiet spell; every other page needs a longer quiet spell.
     WARM_LIGHT_KEYS = ("history", "batch", "resolver")
+    WARM_PAGE_KEYS = (
+        "queue",
+        "resolver",
+        "history",
+        "batch",
+        "tools",
+        "benchmark",
+        "analytics",
+        "managers",
+        "hosts",
+        "settings",
+    )
     WARM_GAP_MS = 40
     WARM_RETRY_MS = 250
     WARM_IDLE_S = 0.7
@@ -115,7 +142,6 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._theme = theme
         self._accent = accent
         self._style = look_style(look)
-        self._shell_signature: tuple[object, object] | None = None
         set_active_look(look)
         self.palette: dict[str, str] = look_palette(look) if look != "classic" else palette_for(theme, accent)
         self._shell_dark = theme == "dark"
@@ -134,6 +160,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._resize_job: str | None = None
         self._page_resize_widths: dict[str, int] = {}
         self._log_has_content = False
+        self._pending_log_lines: list[str] = []
         self._log_queue: "queue.Queue[str]" = queue.Queue()
         self._completion_queue: "queue.Queue[tuple[ResolveResult | None, ResolverError | None, tuple[str, ...]]]" = queue.Queue()
 
@@ -148,6 +175,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._last_resize_at = 0.0
         self._warm_content_key: str | None = None
         self._warm_skipped: set[str] = set()
+        self._theme_pending: set[str] = set()
         self._nav_canvases: dict[str, tk.Canvas] = {}
         self.tab_buttons: dict[str, object] = self._nav_canvases
         self._nav_hover: str | None = None
@@ -307,7 +335,6 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self.nav_dock_slot = ctk.CTkFrame(self.main_host, fg_color=c["bg"], corner_radius=0)
 
         self._build_shell()
-        self._shell_signature = (self._style["shell"], bool(self._style["cards"]))
         self._build_clipboard_notice()
         self._build_update_notice()
 
@@ -316,6 +343,107 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self.tab_host.grid_columnconfigure(0, weight=1)
         self.tab_host.grid_rowconfigure(0, weight=1)
 
+        # Only the active page is built before the window appears. The other
+        # pages are built behind the window in idle time (see the warm-up
+        # below), so the window opens without waiting for every panel.
+        self._build_page("overview")
+        self._update_theme_button()
+        self._show_tab("overview", focus_entry=False)
+
+    def _build_page(self, key: str) -> object:
+        """Build one page on first use and return it."""
+        page = self._pages.get(key)
+        if page is not None:
+            return page
+        if key not in self.PAGE_KEYS:
+            raise KeyError(key)
+        if key == "tools" and "queue" not in self._pages:
+            # The Download Tools page reads speed limits and history from the
+            # queue engine while it builds its cards.
+            self._build_page("queue")
+        if key == "overview":
+            page = OverviewPanel(self.tab_host, app=self)
+            self.overview_panel = page
+        elif key == "resolver":
+            page = self._build_resolver_page()
+        elif key == "queue":
+            page = QueuePanel(
+                self.tab_host,
+                get_result=lambda: self._result,
+                on_unread_change=self._on_queue_unread,
+                on_theme_change=self._on_queue_theme_change,
+                accent=self._accent,
+            )
+            self.queue_panel = page
+            try:
+                page.apply_theme(self._theme, self._accent, palette=self._look_palette_arg())
+                if page.engine.settings.theme != self._theme:
+                    # The theme changed while this page was still unbuilt.
+                    page.engine.update_settings({"theme": self._theme})
+            except Exception:
+                log.exception("Queue panel initial theme failed")
+            if "resolver" in self._pages:
+                self._sync_resolver_queue_options()
+            overview = self._pages.get("overview")
+            if overview is not None:
+                try:
+                    overview._refresh_directories()
+                    if self._active_tab == "overview":
+                        overview._refresh(force=True)
+                except Exception:
+                    log.debug("Overview could not refresh after the queue built", exc_info=True)
+            history = self._pages.get("history")
+            if history is not None:
+                try:
+                    history.warm_up()
+                except Exception:
+                    log.debug("History page could not refresh after the queue built", exc_info=True)
+        elif key == "benchmark":
+            look_pal = self._look_palette_arg()
+            page = BenchmarkPanel(
+                self.tab_host,
+                get_result=lambda: self._result,
+                app=self,
+                theme=self._theme,
+                accent=self._accent,
+                palette=dict(look_pal) if look_pal is not None else None,
+            )
+            self.benchmark_panel = page
+            history = self._pages.get("history")
+            if history is not None:
+                try:
+                    history.warm_up()
+                except Exception:
+                    log.debug("History page could not refresh after the benchmark built", exc_info=True)
+        elif key == "managers":
+            page = ManagersPanel(self.tab_host, app=self)
+            self.managers_panel = page
+        elif key == "hosts":
+            page = HostsPanel(self.tab_host, app=self)
+            self.hosts_panel = page
+        elif key == "history":
+            page = HistoryPanel(self.tab_host, app=self)
+            self.history_panel = page
+        elif key == "analytics":
+            page = AnalyticsPanel(self.tab_host, app=self)
+            self.analytics_panel = page
+        elif key == "batch":
+            page = BatchInspectorPanel(self.tab_host, app=self, on_add_links=self._add_batch_links)
+            self.batch_inspector_panel = page
+        elif key == "tools":
+            page = DownloadToolsPanel(self.tab_host, app=self)
+            self.download_tools_panel = page
+        elif key == "settings":
+            page = SettingsPanel(self.tab_host, app=self)
+            self.settings_panel = page
+        else:  # pragma: no cover - PAGE_KEYS lists every page
+            raise KeyError(key)
+        self._pages[key] = page
+        return page
+
+    def _build_resolver_page(self) -> object:
+        """Build the Link Resolver page and set its initial state."""
+        c = self.palette
         self.content = ctk.CTkScrollableFrame(
             self.tab_host,
             fg_color=c["bg"],
@@ -323,72 +451,48 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             scrollbar_button_color=c["scroll"],
             scrollbar_button_hover_color=c["scroll_hover"],
         )
-
         self.resolver_root = ctk.CTkFrame(self.content, fg_color="transparent")
         self.resolver_root.pack(fill="x")
         self._build_resolver_tree()
-        look_pal = self._look_palette_arg()
-
-        self.queue_panel = QueuePanel(
-            self.tab_host,
-            get_result=lambda: self._result,
-            on_unread_change=self._on_queue_unread,
-            on_theme_change=self._on_queue_theme_change,
-            accent=self._accent,
-        )
-        try:
-            self.queue_panel.apply_theme(self._theme, self._accent, palette=look_pal)
-        except Exception:
-            log.exception("Queue panel initial theme failed")
-
-        self.benchmark_panel = BenchmarkPanel(
-            self.tab_host,
-            get_result=lambda: self._result,
-            app=self,
-            theme=self._theme,
-            accent=self._accent,
-            palette=dict(look_pal) if look_pal is not None else None,
-        )
-
-        self.overview_panel = OverviewPanel(self.tab_host, app=self)
-
-        self.managers_panel = ManagersPanel(self.tab_host, app=self)
-        self.hosts_panel = HostsPanel(self.tab_host, app=self)
-        self.history_panel = HistoryPanel(self.tab_host, app=self)
-        self.analytics_panel = AnalyticsPanel(self.tab_host, app=self)
-        self.batch_inspector_panel = BatchInspectorPanel(
-            self.tab_host, app=self, on_add_links=self._add_batch_links
-        )
-        self.download_tools_panel = DownloadToolsPanel(self.tab_host, app=self)
-        self.settings_panel = SettingsPanel(self.tab_host, app=self)
-
-        # Pages are mapped by _show_tab() when they are first shown. Shown
-        # pages stay mapped and stacked under the active page, so a switch
-        # only raises the chosen page instead of laying out every widget again.
-        self._pages = {
-            "overview": self.overview_panel,
-            "resolver": self.content,
-            "batch": self.batch_inspector_panel,
-            "queue": self.queue_panel,
-            "tools": self.download_tools_panel,
-            "benchmark": self.benchmark_panel,
-            "analytics": self.analytics_panel,
-            "managers": self.managers_panel,
-            "hosts": self.hosts_panel,
-            "history": self.history_panel,
-            "settings": self.settings_panel,
-        }
         self._sync_session_controls()
         self._set_action_buttons(False, False, False)
-        self._update_theme_button()
         self._resolver_needs_rebuild = False
-        self._show_tab("overview", focus_entry=False)
+        self._flush_pending_log_lines()
+        try:
+            self._apply_resolver_window_wraps(self._content_width())
+        except Exception:
+            log.debug("Resolver width could not be applied", exc_info=True)
+        return self.content
 
     # ----------------------------------------------------------- navigation
+    def _ensure_page(self, key: str) -> object:
+        """Return a page, building it now when the idle warm-up has not."""
+        page = self._pages.get(key)
+        if page is None:
+            page = self._build_page(key)
+            self._warm_skipped.discard(key)
+        return page
+
+    def pages_ready(self) -> bool:
+        """True when every page is built, mapped, warm and on the current theme."""
+        return (
+            all(key in self._pages for key in self.PAGE_KEYS)
+            and self._warm_content_key is None
+            and not self._theme_pending
+            and len(self._mapped_pages) == len(self._pages)
+        )
+
     def _show_tab(self, key: str, *, focus_entry: bool = True) -> None:
-        if key not in self._pages:
+        if key not in self.PAGE_KEYS:
             return
         self._last_user_activity = time.monotonic()
+        try:
+            target_page = self._ensure_page(key)
+        except Exception:
+            log.exception("Page build failed for %s", key)
+            return
+        # The page applies its own pending theme rebuild below.
+        self._theme_pending.discard(key)
         if self._warm_content_key == key:
             # The page builds its rows now, so skip the pending idle step.
             self._warm_content_key = None
@@ -406,7 +510,6 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
                     pass
             if previous == self._active_tab:
                 self._release_page_focus(previous, key)
-        target_page = self._pages.get(key)
         # Shown pages stay mapped and stacked. Raise the chosen page; map it
         # only on its first show or after a window resize unmapped it.
         try:
@@ -591,6 +694,29 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         """Run the next warm step once the given quiet time has passed."""
         self._defer_warm(max(self.WARM_GAP_MS, int(seconds * 1000) + 1))
 
+    def _sync_theme_pending(self) -> None:
+        """Queue hidden pages whose theme rebuild is still due for idle time."""
+        pending: set[str] = set()
+        for key, page in self._pages.items():
+            if key == self._active_tab:
+                continue
+            if key == "resolver":
+                needs_rebuild = bool(getattr(self, "_resolver_needs_rebuild", False))
+            elif key == "queue":
+                needs_rebuild = bool(getattr(page, "_theme_dirty", False))
+            elif key == "benchmark":
+                needs_rebuild = getattr(page, "_pending_theme", None) is not None
+            else:
+                needs_rebuild = bool(getattr(page, "_palette_dirty", False))
+            if needs_rebuild:
+                pending.add(key)
+        self._theme_pending = pending
+        if self._warm_content_key in pending:
+            # The page will rebuild for the new palette before its rows fill.
+            self._warm_content_key = None
+        if pending:
+            self._schedule_warm_pages(0)
+
     def _schedule_warm_pages(self, delay_ms: int = 0) -> None:
         """(Re)start the idle layout of the hidden pages."""
         if self._closing:
@@ -611,29 +737,125 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             return True
         if self._resolving or self._resize_job is not None:
             return True
-        for owner in (self.benchmark_panel, self.batch_inspector_panel):
-            if owner.is_busy():
+        for name in ("benchmark_panel", "batch_inspector_panel"):
+            owner = getattr(self, name, None)
+            if owner is not None and owner.is_busy():
                 return True
+        panel = getattr(self, "queue_panel", None)
+        engine = getattr(panel, "engine", None)
+        if engine is None:
+            return False
         try:
-            return bool(self.queue_panel.engine.snapshot().active_count)
+            return bool(engine.snapshot().active_count)
         except Exception:
             return False
 
     def _next_warm_page(self) -> str | None:
-        """First hidden page to map in idle time: light pages, then the rest."""
+        """First hidden page to prepare in idle time: light pages, then the rest."""
         active = self._active_tab
-        light = [key for key in self.WARM_LIGHT_KEYS if key in self._pages]
-        rest = [key for key in self._pages if key not in self.WARM_LIGHT_KEYS]
+        light = [key for key in self.WARM_LIGHT_KEYS if key in self.PAGE_KEYS]
+        rest = [key for key in self.WARM_PAGE_KEYS if key not in self.WARM_LIGHT_KEYS]
         for key in light + rest:
             if key == active or key in self._mapped_pages or key in self._warm_skipped:
                 continue
             return key
         return None
 
+    def _next_theme_page(self) -> str | None:
+        """Next hidden page whose rebuild for a new theme is still due."""
+        if not self._theme_pending:
+            return None
+        active = self._active_tab
+        light = [key for key in self.WARM_LIGHT_KEYS if key in self._theme_pending]
+        rest = [
+            key
+            for key in self.PAGE_KEYS
+            if key in self._theme_pending and key not in self.WARM_LIGHT_KEYS
+        ]
+        for key in light + rest:
+            if key == active or key not in self._pages:
+                self._theme_pending.discard(key)
+                continue
+            return key
+        return None
+
+    def _rebuild_hidden_page_theme(self, key: str) -> None:
+        """Rebuild one hidden page for the current palette, as _show_tab() would."""
+        self._theme_pending.discard(key)
+        page = self._pages.get(key)
+        if page is None or key == self._active_tab:
+            return
+        content_w = self._content_width()
+        if key == "resolver":
+            if not getattr(self, "_resolver_needs_rebuild", False):
+                return
+            self._resolver_needs_rebuild = False
+            try:
+                self._rebuild_resolver_content()
+            except Exception:
+                log.exception("Resolver rebuild failed")
+            return
+        if key == "queue":
+            try:
+                page.apply_theme(self._theme, self._accent, palette=self._look_palette_arg())
+            except Exception:
+                log.exception("Queue panel theme update failed")
+            return
+        if key == "benchmark":
+            if getattr(page, "_running", False):
+                # Keep the pending theme on the panel; on_show() applies it
+                # when the run ends.
+                self._theme_pending.add(key)
+                return
+            try:
+                page.apply_theme(self._theme, self._accent, palette=self._look_palette_arg())
+            except Exception:
+                log.exception("Benchmark panel theme update failed")
+            return
+        if not getattr(page, "_palette_dirty", False):
+            return
+        try:
+            if key == "overview":
+                # Overview rebuilds from the palette so card and shell style
+                # changes made while it was hidden appear here.
+                page.apply_palette(self.palette, rebuild=True)
+            else:
+                page.apply_palette(self.palette)
+            page._palette_dirty = False
+            # A rebuilt page has fresh labels, so re-apply the width.
+            self._resize_page(key, content_w, force=True)
+            if key != "overview" and callable(getattr(page, "warm_up", None)):
+                # Fill rows in the next idle step, as the first warm-up does.
+                self._warm_content_key = key
+        except Exception:
+            log.exception("Page theme update failed")
+
+    def _map_hidden_page(self, key: str, page: object) -> None:
+        """Size and map one hidden page under the active page."""
+        # Set wrapping while the page is still unmapped, then map it below the
+        # active page; lift() keeps the active page on top.
+        self._resize_page(key, self._content_width())
+        page.grid(row=0, column=0, sticky="nsew")
+        self._mapped_pages.add(key)
+        active_page = self._pages.get(self._active_tab)
+        if active_page is not None:
+            active_page.lift()
+        # Pages whose first show builds rows fill them in the next idle step.
+        if callable(getattr(page, "warm_up", None)):
+            self._warm_content_key = key
+
     def _warm_next_page(self) -> None:
-        """Map one hidden page, or fill its rows, in idle time."""
+        """Build one hidden page, map the next, or fill its rows, in idle time."""
         self._warm_job = None
         if self._closing:
+            return
+        try:
+            # Hidden pages start only after the window is mapped, even when a
+            # slow first frame lets the startup delay run out early.
+            if not self.winfo_ismapped():
+                self._defer_warm(self.WARM_RETRY_MS)
+                return
+        except (RuntimeError, tk.TclError):
             return
         now = time.monotonic()
         # Never start while a resize is still fresh, even if this timer ran
@@ -650,10 +872,16 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         if paused:
             self._defer_warm(self.WARM_RETRY_MS)
             return
-        # One step is either the second half of a page's warm-up (the rows its
-        # first show would build) or the map of the next hidden page.
+        # One step is the build of the next hidden page, its map, the
+        # rebuild of a hidden page for a new theme, or the second half of a
+        # page's warm-up (the rows its first show would build).
         content_key = self._warm_content_key
-        key = content_key if content_key is not None else self._next_warm_page()
+        theme_key: str | None = None
+        if content_key is not None:
+            key = content_key
+        else:
+            theme_key = self._next_theme_page()
+            key = theme_key if theme_key is not None else self._next_warm_page()
         if key is None:
             return
         # Pages other than the light ones block the event loop for longer, so
@@ -668,24 +896,18 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
                 warm_up = getattr(self._pages.get(key), "warm_up", None)
                 if callable(warm_up):
                     warm_up()
+            elif theme_key is not None:
+                self._rebuild_hidden_page_theme(theme_key)
+            elif key in self._pages:
+                self._map_hidden_page(key, self._pages[key])
             else:
-                page = self._pages.get(key)
+                # Build the page behind the window, then map it under the
+                # active page; the next idle step fills its rows.
+                page = self._build_page(key)
                 if page is not None:
-                    # Set wrapping while the page is still unmapped, then map
-                    # it below the active page; lift() keeps the active page on
-                    # top.
-                    self._resize_page(key, self._content_width())
-                    page.grid(row=0, column=0, sticky="nsew")
-                    self._mapped_pages.add(key)
-                    active_page = self._pages.get(self._active_tab)
-                    if active_page is not None:
-                        active_page.lift()
-                    # Pages whose first show builds rows fill them in the next
-                    # idle step.
-                    if callable(getattr(page, "warm_up", None)):
-                        self._warm_content_key = key
+                    self._map_hidden_page(key, page)
         except Exception:
-            if content_key is None:
+            if content_key is None and theme_key is None:
                 # Skip the page until the next resize so it is not retried on
                 # every tick; _show_tab() still maps it normally.
                 self._warm_skipped.add(key)
@@ -1882,8 +2104,9 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         if self.queue_manager_var.get() != choice:
             self.queue_manager_var.set(choice)
         try:
-            self.queue_panel.default_manager_var.set(choice)
-            self.queue_panel._on_default_manager_changed(choice)
+            panel = self._ensure_page("queue")
+            panel.default_manager_var.set(choice)
+            panel._on_default_manager_changed(choice)
         except Exception:
             log.exception("Could not update the queue manager from the resolver page")
 
@@ -1891,11 +2114,17 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         if self.queue_priority_var.get() != choice:
             self.queue_priority_var.set(choice)
         try:
-            self.queue_panel.default_priority_var.set(choice)
+            panel = self._ensure_page("queue")
+            panel.default_priority_var.set(choice)
         except Exception:
             pass
 
     def _choose_queue_destination(self) -> None:
+        try:
+            self._ensure_page("queue")
+        except Exception:
+            log.exception("Queue page could not be built for the destination dialog")
+            return
         try:
             current = self.queue_panel.engine.settings.download_dir
         except Exception:
@@ -1939,7 +2168,12 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
     def _add_to_queue(self) -> None:
         if self._result is None or not self._add_enabled:
             return
-        self.queue_panel._on_add_resolved(
+        try:
+            panel = self._ensure_page("queue")
+        except Exception:
+            log.exception("Queue page could not be built for the add action")
+            return
+        panel._on_add_resolved(
             manager_id=self._resolver_manager_choice(),
             priority=self.queue_priority_var.get(),
         )
@@ -1953,8 +2187,12 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             if result is not None and result.kind is ContentKind.FOLDER
             else None
         )
-        panel = getattr(self, "queue_panel", None)
-        if listing is None or panel is None:
+        if listing is None:
+            return
+        try:
+            panel = self._ensure_page("queue")
+        except Exception:
+            log.exception("Queue page could not be built for the folder add")
             return
         report = add_folder_to_queue(
             panel.engine,
@@ -1988,8 +2226,12 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             if result is not None and result.kind is ContentKind.FOLDER
             else None
         )
-        batch_panel = getattr(self, "batch_inspector_panel", None)
-        if listing is None or batch_panel is None:
+        if listing is None:
+            return
+        try:
+            batch_panel = self._ensure_page("batch")
+        except Exception:
+            log.exception("Batch Inspector page could not be built for the folder add")
             return
         links = folder_batch_links(listing)
         if not links:
@@ -2013,8 +2255,10 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
 
     def _add_batch_links(self, urls: list[str]) -> tuple[list[str], str]:
         """Add selected Batch Inspector links and return the URLs that were added."""
-        panel = getattr(self, "queue_panel", None)
-        if panel is None:
+        try:
+            panel = self._ensure_page("queue")
+        except Exception:
+            log.exception("Queue page could not be built for the batch add")
             return [], "The download queue is not ready."
         selected_manager = panel._selected_add_manager()
         priority = panel.default_priority_var.get()
@@ -2147,7 +2391,8 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
                 self._unmap_hidden_pages()
             retry_skipped = bool(self._warm_skipped)
             self._warm_skipped.clear()
-            if had_hidden or retry_skipped or self._warm_job is not None:
+            missing_pages = any(key not in self._pages for key in self.PAGE_KEYS)
+            if had_hidden or retry_skipped or missing_pages or self._warm_job is not None:
                 self._schedule_warm_pages(int(self.WARM_RESIZE_QUIET_S * 1000))
         if self._resize_job is not None:
             return
@@ -2252,6 +2497,31 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             self._start_resolve()
         return "break"
 
+    def _flush_pending_log_lines(self) -> None:
+        """Show log lines that arrived before the Resolver page was built."""
+        if not self._pending_log_lines:
+            return
+        log_box = getattr(self, "log_box", None)
+        if log_box is None:
+            return
+        try:
+            log_box.configure(state="normal")
+            if not self._log_has_content:
+                log_box.delete("1.0", "end")
+            else:
+                log_box.insert("end", "\n")
+            log_box.insert("end", "\n".join(self._pending_log_lines))
+            self._pending_log_lines = []
+            self._log_has_content = True
+            content = log_box.get("1.0", "end-1c").splitlines()
+            if len(content) > 260:
+                log_box.delete("1.0", "end")
+                log_box.insert("1.0", "\n".join(content[-260:]))
+            log_box.configure(state="disabled")
+            log_box.see("end")
+        except Exception:
+            log.debug("Pending log lines could not be shown", exc_info=True)
+
     def _poll_logs(self) -> None:
         if self._closing:
             return
@@ -2261,20 +2531,25 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
                 lines.append(self._log_queue.get_nowait())
         except queue.Empty:
             pass
-        if lines:
-            self.log_box.configure(state="normal")
+        log_box = getattr(self, "log_box", None)
+        if lines and log_box is None:
+            # The Resolver page is built after the window appears; hold its
+            # startup log lines until then.
+            self._pending_log_lines.extend(lines)
+        elif lines:
+            log_box.configure(state="normal")
             if not self._log_has_content:
-                self.log_box.delete("1.0", "end")
+                log_box.delete("1.0", "end")
             else:
-                self.log_box.insert("end", "\n")
-            self.log_box.insert("end", "\n".join(lines))
+                log_box.insert("end", "\n")
+            log_box.insert("end", "\n".join(lines))
             self._log_has_content = True
-            content = self.log_box.get("1.0", "end-1c").splitlines()
+            content = log_box.get("1.0", "end-1c").splitlines()
             if len(content) > 260:
-                self.log_box.delete("1.0", "end")
-                self.log_box.insert("1.0", "\n".join(content[-260:]))
-            self.log_box.configure(state="disabled")
-            self.log_box.see("end")
+                log_box.delete("1.0", "end")
+                log_box.insert("1.0", "\n".join(content[-260:]))
+            log_box.configure(state="disabled")
+            log_box.see("end")
 
         # Results arrive through a queue, so the worker thread never calls Tk.
         while True:
@@ -2849,9 +3124,14 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             except Exception:
                 pass
             return
+        # Show the page first: Link Resolver may not be built until now, and
+        # its link box exists only after the page is built.
+        self._show_tab("resolver", focus_entry=False)
+        if getattr(self, "url_var", None) is None:
+            log.error("Clipboard link could not be opened: Link Resolver is not available.")
+            return
         self._dismiss_clipboard_notice()
         self.url_var.set(link.url)
-        self._show_tab("resolver", focus_entry=False)
         log.info("Clipboard link opened in Link Resolver: %s", link.display)
         self._start_resolve()
 
@@ -2945,6 +3225,12 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
     def _start_resolve(self) -> None:
         if self._resolving:
             return
+        if "resolver" not in self._pages:
+            try:
+                self._ensure_page("resolver")
+            except Exception:
+                log.exception("Resolver page could not be built")
+                return
         self._focus_entry_on_return = False
         raw = self.url_var.get()
         if not raw or not raw.strip():
@@ -3110,7 +3396,9 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         )
         self._set_action_buttons(result.can_copy, result.can_open_fdm, can_queue)
         self._set_folder_actions(result.folder if is_folder else None)
-        self.benchmark_panel.on_resolved(result)
+        benchmark = getattr(self, "benchmark_panel", None)
+        if benchmark is not None:
+            benchmark.on_resolved(result)
         if hasattr(self, "queue_panel"):
             self.queue_panel.on_resolved(result)
 

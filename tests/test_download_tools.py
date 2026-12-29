@@ -575,6 +575,7 @@ class SpeedLimitTests(EngineHarness):
                 global_speed_limit_kib=2048,
                 manager_speed_limits_kib={
                     "aria2": 512,
+                    "aria2next": 256,
                     "motrix": -4,
                     "unknown": 100,
                     "fdm": True,
@@ -583,16 +584,20 @@ class SpeedLimitTests(EngineHarness):
             )
         )
         self.assertEqual(saved.global_speed_limit_kib, 2048)
-        self.assertEqual(saved.manager_speed_limits_kib, {"aria2": 512, "idm": 1048576})
+        self.assertEqual(
+            saved.manager_speed_limits_kib,
+            {"aria2": 512, "aria2next": 256, "idm": 1048576},
+        )
         engine = self.engine(
             settings=self.settings(
                 global_speed_limit_kib=1024,
-                manager_speed_limits_kib={"aria2": 512},
+                manager_speed_limits_kib={"aria2": 512, "aria2next": 256},
             )
         )
         view = engine.snapshot()
         view.settings.manager_speed_limits_kib["aria2"] = 1
         self.assertEqual(engine.snapshot().settings.manager_speed_limits_kib["aria2"], 512)
+        self.assertEqual(engine.snapshot().settings.manager_speed_limits_kib["aria2next"], 256)
         self.assertEqual(format_speed_limit_kib(0), "Unlimited")
         self.assertEqual(format_speed_limit_kib(512), "512 KiB/s")
         self.assertEqual(format_speed_limit_kib(2048), "2 MiB/s")
@@ -640,6 +645,7 @@ class SpeedLimitTests(EngineHarness):
         )
         with engine._lock:
             self.assertEqual(engine._speed_limit_for_new_locked("aria2"), 600)
+            self.assertEqual(engine._speed_limit_for_new_locked("aria2next"), 1000)
             self.assertEqual(engine._speed_limit_for_new_locked("motrix"), 0)
         engine.add_links(urls[:2], manager_id="aria2")
         engine.start()

@@ -1073,6 +1073,37 @@ class BenchmarkStoreTests(unittest.TestCase):
         self.assertIs(clamped["delete_files"], True)
         self.assertEqual(clamped["handoff_manager"], "motrix")
 
+    def test_settings_reject_copy_only_and_non_benchmark_managers(self) -> None:
+        saved = self.store.save_settings(
+            {
+                "manager_paths": {
+                    "downthemall": "C:/fake/dta.exe",
+                    "gopeed": " C:/fake/gopeed.exe ",
+                    "aria2": "C:/fake/aria2c.exe",
+                },
+                "handoff_manager": "downthemall",
+                "benchmark_managers": [
+                    "downthemall",
+                    "gopeed",
+                    "brisk",
+                    "aria2next",
+                    "aria2",
+                    "ARIA2",
+                ],
+            }
+        )
+        self.assertEqual(saved["handoff_manager"], "fdm")
+        # Gopeed and Aria2 Next have a benchmark driver; DowThemAll and Brisk do not.
+        self.assertEqual(saved["benchmark_managers"], ["gopeed", "aria2next", "aria2"])
+        self.assertEqual(
+            saved["manager_paths"],
+            {"gopeed": "C:/fake/gopeed.exe", "aria2": "C:/fake/aria2c.exe"},
+        )
+        # Handoff-only managers are valid handoff targets, but not benchmark targets.
+        allowed = self.store.save_settings({"handoff_manager": "gopeed"})
+        self.assertEqual(allowed["handoff_manager"], "gopeed")
+        self.assertIsNone(allowed["benchmark_managers"])
+
     def test_history_order_limit_and_corruption_handling(self) -> None:
         self.assertEqual(self.store.load_history(), [])
         sessions = [

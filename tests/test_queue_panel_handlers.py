@@ -421,10 +421,15 @@ class QueuePanelHandlersTests(unittest.TestCase):
         self.host._refresh_managers_ui()
         self.assertEqual(self.host._manager_infos, {"fdm": fdm, "aria2": aria2})
         self.assertEqual(self.host._manager_available, {"fdm": False, "aria2": True})
+        from vikingfile_resolver.queue_models import MANAGER_ORDER
+
+        missing_names = ", ".join(
+            manager_display_name(mid) for mid in MANAGER_ORDER if mid != "aria2"
+        )
         self.assertEqual(
             self.host.managers_status.options["text"],
-            "Ready: aria2c. Not found or not ready: Free Download Manager, Internet Download Manager "
-            "(untested), JDownloader 2, Motrix. Queue items for a missing manager fail with a note. "
+            f"Ready: aria2c. Not found or not ready: {missing_names}. "
+            "Queue items for a missing manager fail with a note. "
             "Program paths come from the Benchmark tab.",
         )
         self.assertEqual(
@@ -627,10 +632,13 @@ class QueuePanelHandlersTests(unittest.TestCase):
             self.host.add_status.options,
             {"text": "Manager detection refreshed.", "text_color": "#muted"},
         )
+        from vikingfile_resolver.queue_models import MANAGER_ORDER
+
+        missing_names = ", ".join(manager_display_name(mid) for mid in MANAGER_ORDER)
         self.assertEqual(
             self.host.managers_status.options["text"],
-            "Not found or not ready: Free Download Manager, Internet Download Manager (untested), "
-            "aria2c, JDownloader 2, Motrix. Queue items for a missing manager fail with a note. "
+            f"Not found or not ready: {missing_names}. "
+            "Queue items for a missing manager fail with a note. "
             "Program paths come from the Benchmark tab.",
         )
 

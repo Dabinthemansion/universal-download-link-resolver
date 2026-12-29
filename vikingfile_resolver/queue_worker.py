@@ -23,6 +23,7 @@ from .queue_errors import classify_error, friendly_kind
 from .queue_models import (
     MANAGER_NAMES,
     PRIORITY_RANK,
+    UNTRACKED_MANAGERS,
     QueueError,
     QueueItem,
     QueueSettings,
@@ -187,7 +188,10 @@ class QueueWorkerMixin(QueueActiveMixin):
                 continue
             if other.status in {"Waiting", "Resolving", "Downloading", "Paused", "Completed"}:
                 reserved.add(other.output_path)
-            elif other.manager_id in {"idm", "jdownloader", "fdm"} and other.status in {"Failed", "Cancelled"}:
+            elif (
+                other.manager_id in UNTRACKED_MANAGERS
+                or other.manager_id in {"idm", "jdownloader"}
+            ) and other.status in {"Failed", "Cancelled"}:
                 # These managers run outside the app and may still be writing
                 # or may have created the file later. Keep the planned path
                 # reserved while the item stays listed.
@@ -258,7 +262,7 @@ class QueueWorkerMixin(QueueActiveMixin):
             return manager_id == "aria2"
 
     def _speed_limit_for_new_locked(self, manager_id: str) -> int:
-        """Return the aria2c per-task limit in KiB/s for a new start.
+        """Return the per-task speed limit in KiB/s for a new start.
 
         A global limit is split across active limited downloads at start time;
         running downloads keep the limit they started with. Managers whose
@@ -345,9 +349,10 @@ class QueueWorkerMixin(QueueActiveMixin):
                         )
                     speed_limit_kib = self._speed_limit_for_new_locked(manager_id)
                     if speed_limit_kib > 0:
+                        limited_name = MANAGER_NAMES.get(manager_id, manager_id)
                         self._append_note(
                             current,
-                            f"Speed limit {format_speed_limit_kib(speed_limit_kib)} applied by aria2c when this download started.",
+                            f"Speed limit {format_speed_limit_kib(speed_limit_kib)} applied by {limited_name} when this download started.",
                         )
                     self._save_state_locked()
                 info = self._manager_info(manager_id)

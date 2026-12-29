@@ -1120,7 +1120,7 @@ class DownloadQueue(QueueWorkerMixin, QueueResolverMixin):
         """
         if not self.settings.delete_temp_on_cancel or not item.output_path:
             return
-        if item.manager_id not in {"aria2", "motrix"}:
+        if item.manager_id not in {"aria2", "aria2next", "xdm", "motrix"}:
             return
         if item.manager_id == "motrix" and item.manager_task_id:
             # A paused Motrix task still exists in Motrix; keep its partial file.

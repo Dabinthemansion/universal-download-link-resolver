@@ -1,10 +1,10 @@
 """Download-manager drivers used by the Smart Download Queue.
 
 Each driver wraps one documented manager interface. A driver reports only what
-that interface can really report: aria2c and Motrix have controllable tasks,
-IDM and JDownloader FolderWatch are tracked from the target file, and FDM or
-JDownloader's LinkGrabber fallback are handoff-only and never reported as
-completed by the queue.
+that interface can really report: aria2c, Aria2 Next and Motrix have controllable
+tasks, XDM, IDM and JDownloader FolderWatch are tracked from the target file,
+and FDM, JDownloader's LinkGrabber fallback and handoff-only managers are never
+reported as completed by the queue.
 """
 
 from __future__ import annotations
@@ -40,7 +40,9 @@ from .download_managers.motrix import (
     _raise_for_cli_code,
     parse_motrix_task_id,
 )
+from .download_managers.xdm import build_xdm_command
 from .fdm import FdmError, open_in_fdm
+from .queue_models import UNTRACKED_MANAGERS
 
 
 class QueueDriver:
@@ -172,22 +174,26 @@ class Aria2QueueDriver(ProcessBenchmarkDriver):
         output_path: Path,
         cwd: Path,
         env: Mapping[str, str] | None = None,
+        manager_id: str = "aria2",
+        program_label: str = "aria2c",
     ):
         super().__init__(
             command,
             output_path=output_path,
-            program_label="aria2c",
+            program_label=program_label,
             needs_process_exit=True,
             cwd=cwd,
             env=env,
         )
+        self.manager_id = manager_id
+        self._program_label = program_label
         self.add_note(
-            "aria2c is controlled by the queue: pause stops it safely, and resume uses --continue=true."
+            f"{program_label} is controlled by the queue: pause stops it safely, and resume uses --continue=true."
         )
 
     def poll(self) -> tuple[str, str | None]:
         if self.process is None:
-            return "failed", "aria2c is not running."
+            return "failed", f"{self._program_label} is not running."
         state, message = super().poll()
         if state == "exited":
             return "completed", None
@@ -204,7 +210,9 @@ class Aria2QueueDriver(ProcessBenchmarkDriver):
         if self.process is not None:
             try:
                 if self.process.poll() is None:  # type: ignore[union-attr]
-                    raise ManagerError("aria2c is already running.", code="already_started")
+                    raise ManagerError(
+                        f"{self._program_label} is already running.", code="already_started"
+                    )
             except ManagerError:
                 raise
             except Exception:
@@ -220,6 +228,103 @@ class Aria2QueueDriver(ProcessBenchmarkDriver):
         self._stop_process()
         self.process = None
         self._reader = None
+
+
+class XdmQueueDriver(ProcessBenchmarkDriver):
+    manager_id = "xdm"
+    tracks_progress = True
+    tracks_completion = True
+    supports_pause = False
+    supports_resume = False
+    supports_cancel = True
+    cleanup_on_cancel = True
+    requires_completion_state = False
+
+    def __init__(
+        self,
+        command: Sequence[str],
+        *,
+        output_path: Path,
+        cwd: Path,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        super().__init__(
+            command,
+            output_path=output_path,
+            program_label="XDM",
+            needs_process_exit=True,
+            cwd=cwd,
+            env=env,
+        )
+        self.add_note(
+            "XDM is not live-tested in this release. Queue tracking follows the target "
+            "file while the headless CLI runs and completes when it exits successfully."
+        )
+        self.add_note(
+            "XDM headless runs do not support pause or resume; cancel stops the process."
+        )
+
+    def poll(self) -> tuple[str, str | None]:
+        if self.process is None:
+            return "failed", "XDM is not running."
+        state, message = super().poll()
+        if state == "exited":
+            return "completed", None
+        return state, message
+
+
+class HandoffQueueDriver(QueueDriver):
+    """Untracked queue wrapper for a manager with a handoff-only interface."""
+
+    tracks_progress = False
+    tracks_completion = False
+    untracked = True
+    supports_pause = False
+    supports_resume = False
+    supports_cancel = False
+    cleanup_on_cancel = False
+    requires_completion_state = False
+
+    def __init__(
+        self,
+        manager_id: str,
+        executable: Path,
+        *,
+        url: str,
+        download_dir: Path,
+        filename: str,
+        connections: int = 4,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        super().__init__(None)
+        self.manager_id = manager_id
+        self._manager = get_manager(manager_id)
+        self._executable = Path(executable)
+        self._task = DownloadTask(
+            url=url,
+            download_dir=download_dir,
+            filename=filename or None,
+            connections=connections,
+        )
+        self._env = clean_child_environment(env)
+        self.add_note(
+            f"{self._manager.name} does not report progress or completion through this "
+            f"integration. Check {self._manager.name}, then select Mark done in the queue."
+        )
+
+    def start(self) -> None:
+        result = self._manager.send(self._task, executable=self._executable, env=self._env)
+        for note in getattr(result, "notes", ()):
+            self.add_note(note)
+
+    def poll(self) -> tuple[str, str | None]:
+        return "running", None
+
+    def cancel(self) -> None:
+        raise ManagerError(
+            f"{self._manager.name} handoff cannot be cancelled from this app.",
+            code="cancel_unsupported",
+        )
 
 
 # ------------------------------------------------------------------------- IDM
@@ -748,7 +853,7 @@ def create_queue_driver(
 ) -> QueueDriver:
     """Build the queue driver for *manager_id* using an existing executable."""
     key = (manager_id or "").strip().lower()
-    if key == "aria2":
+    if key in {"aria2", "aria2next"}:
         command = build_aria2_queue_command(
             executable,
             url,
@@ -757,7 +862,29 @@ def create_queue_driver(
             connections=connections,
             max_download_limit_kib=max_download_limit_kib,
         )
+        if key == "aria2next":
+            command = [
+                "--state-save-interval=1" if part == "--auto-save-interval=1" else part
+                for part in command
+            ]
         return Aria2QueueDriver(
+            command,
+            output_path=output_path,
+            cwd=Path(download_dir),
+            env=env,
+            manager_id=key,
+            program_label="aria2-next" if key == "aria2next" else "aria2c",
+        )
+    if key == "xdm":
+        command = build_xdm_command(
+            executable,
+            url,
+            download_dir=download_dir,
+            filename=filename,
+            connections=connections,
+            overwrite=False,
+        )
+        return XdmQueueDriver(
             command, output_path=output_path, cwd=Path(download_dir), env=env
         )
     if key == "idm":
@@ -792,6 +919,16 @@ def create_queue_driver(
         )
     if key == "fdm":
         return FdmQueueDriver(executable, url, env=env, use_registry=use_registry)
+    if key in UNTRACKED_MANAGERS and key != "fdm":
+        return HandoffQueueDriver(
+            key,
+            executable,
+            url=url,
+            download_dir=download_dir,
+            filename=filename,
+            connections=connections,
+            env=env,
+        )
     raise ManagerError(
         f"Unknown download manager: {manager_id}",
         code="manager_unavailable",

@@ -25,7 +25,7 @@ from .benchmark import (
     session_from_dict,
     session_to_dict,
 )
-from .download_managers import manager_ids
+from .download_managers import get_manager, manager_ids
 
 log = logging.getLogger(__name__)
 
@@ -51,17 +51,27 @@ def _choice(value: object, options: tuple[int, ...], default: int) -> int:
 def _sanitize_settings(raw: object) -> dict[str, object]:
     data = raw if isinstance(raw, dict) else {}
     valid_ids = set(_ids())
+    handoff_ids = {
+        manager_id
+        for manager_id in valid_ids
+        if get_manager(manager_id).capabilities.handoff
+    }
+    benchmark_ids = {
+        manager_id
+        for manager_id in valid_ids
+        if get_manager(manager_id).capabilities.benchmark
+    }
     paths: dict[str, str] = {}
     raw_paths = data.get("manager_paths")
     if isinstance(raw_paths, dict):
         for key, value in raw_paths.items():
             manager_id = str(key or "").strip().lower()
             text = str(value or "").strip() if isinstance(value, str) else ""
-            if manager_id in valid_ids and text:
+            if manager_id in handoff_ids and text:
                 paths[manager_id] = text
     download_dir = data.get("download_dir")
     handoff = str(data.get("handoff_manager") or "fdm").strip().lower()
-    if handoff not in valid_ids:
+    if handoff not in handoff_ids:
         handoff = "fdm"
     raw_selected = data.get("benchmark_managers")
     selected: list[str] | None
@@ -69,7 +79,7 @@ def _sanitize_settings(raw: object) -> dict[str, object]:
         selected = []
         for item in raw_selected:
             manager_id = str(item or "").strip().lower()
-            if manager_id in valid_ids and manager_id not in selected:
+            if manager_id in benchmark_ids and manager_id not in selected:
                 selected.append(manager_id)
     else:
         selected = None

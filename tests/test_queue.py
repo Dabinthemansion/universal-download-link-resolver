@@ -1447,6 +1447,40 @@ class QueueEngineTests(QueueTestCase):
         self.assertEqual(new_path.name, "shared (1).bin")
         self._wait_item(engine, second.id, "Completed")
 
+    def test_cancelled_new_untracked_manager_keeps_output_path_reserved(self) -> None:
+        factory = FakeFactory()
+        first_url = "https://cdn.test/gopeed-one.bin"
+        second_url = "https://cdn.test/gopeed-two.bin"
+        first_result = ready_result(
+            input_url="https://host.test/share/first", final_url=first_url, filename="shared.bin", size=300
+        )
+        second_result = ready_result(
+            input_url="https://host.test/share/second", final_url=second_url, filename="shared.bin", size=300
+        )
+        factory.sizes[first_url] = 300
+        factory.sizes[second_url] = 300
+        factory.block_urls.add(first_url)
+        engine, _ = self._engine(
+            lambda url, n: first_result,
+            factory,
+            settings=self._settings(max_simultaneous=2, max_per_host=2, auto_retry=False),
+        )
+        first = engine.add_resolved(first_result, manager_id="gopeed")
+        engine.start()
+        self._wait_item(engine, first.id, "Downloading")
+        old_path = Path(engine.get_item(first.id).output_path)
+        self.assertIsNone(engine.cancel_item(first.id))
+        cancelled = self._wait_item(engine, first.id, "Cancelled")
+        self.assertEqual(cancelled.output_path, str(old_path))
+        # Simulate Gopeed still writing the file after the queue cancel.
+        old_path.unlink(missing_ok=True)
+        second = engine.add_resolved(second_result, manager_id="gopeed")
+        self._wait_item(engine, second.id, "Downloading")
+        new_path = Path(engine.get_item(second.id).output_path)
+        self.assertNotEqual(os.path.normcase(str(new_path)), os.path.normcase(str(old_path)))
+        self.assertEqual(new_path.name, "shared (1).bin")
+        self._wait_item(engine, second.id, "Completed")
+
     def test_restart_restores_queue_and_interrupted_downloads(self) -> None:
         factory1 = FakeFactory()
         factory1.block_all = True
@@ -1623,6 +1657,27 @@ class QueueEngineTests(QueueTestCase):
             catalog.detect_managers(None, {"fdm": "C:/fdm.exe"})
             self.assertEqual(len(calls), 5)
             self.assertEqual(calls[4], {"fdm": "C:/fdm.exe"})
+
+    def test_catalog_manager_rows_detect_without_an_engine(self) -> None:
+        from types import SimpleNamespace
+        from vikingfile_resolver import catalog
+
+        info = SimpleNamespace(
+            id="aria2",
+            ready=True,
+            executable="C:/tools/aria2c.exe",
+            message="",
+            source="manual",
+            capabilities=get_manager("aria2").capabilities,
+        )
+        with mock.patch(
+            "vikingfile_resolver.download_managers.list_manager_info", return_value=[info]
+        ) as scan:
+            rows = catalog.manager_directory(object())
+            self.assertEqual(scan.call_count, 1)
+        row = next(item for item in rows if item["id"] == "aria2")
+        self.assertEqual(row["state"], "READY")
+        self.assertEqual(row["path"], "C:/tools/aria2c.exe")
 
     def test_benchmark_path_edit_reaches_the_engine_through_catalog(self) -> None:
         from types import SimpleNamespace

@@ -246,11 +246,14 @@ class AnalyticsPanel(BasePage):
         entries: list[Any] = []
         sessions: list[Any] = []
         view: Any = None
-        try:
-            view = self.app.queue_panel.engine.snapshot()
-            entries = list(getattr(view, "history", []) or [])
-        except Exception:
-            log.exception("Analytics page could not read the queue snapshot")
+        queue_panel = getattr(self.app, "queue_panel", None)
+        engine = getattr(queue_panel, "engine", None)
+        if engine is not None:
+            try:
+                view = engine.snapshot()
+                entries = list(getattr(view, "history", []) or [])
+            except Exception:
+                log.exception("Analytics page could not read the queue snapshot")
         panel_obj = getattr(self.app, "benchmark_panel", None)
         getter = getattr(panel_obj, "history_sessions", None)
         if callable(getter):
@@ -356,7 +359,9 @@ class AnalyticsPanel(BasePage):
         if now - self._last_live_poll >= 0.4:
             self._last_live_poll = now
             try:
-                view = self.app.queue_panel.engine.snapshot()
+                panel = getattr(self.app, "queue_panel", None)
+                engine = getattr(panel, "engine", None)
+                view = engine.snapshot() if engine is not None else None
             except Exception:
                 view = None
             self._update_live(view)
