@@ -17,6 +17,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -169,6 +170,7 @@ class FakeRunner:
         self.selftest_version = options.get("selftest_version", __version__)
         self.smoke_ok = options.get("smoke_ok", True)
         self.pyinstaller_writes_exe = options.get("pyinstaller_writes_exe", True)
+        self.pyinstaller_writes_internal = options.get("pyinstaller_writes_internal", True)
         self.fail_on = options.get("fail_on")
         self.archive_file_count = options.get("archive_file_count")
         self.archive_bytes = options.get("archive_bytes")
@@ -210,7 +212,8 @@ class FakeRunner:
                 dist = self.root / "dist" / release.APP_DIR_NAME
                 (dist / "_internal").mkdir(parents=True, exist_ok=True)
                 (dist / release.EXE_NAME).write_bytes(PACKAGE_BYTES)
-                (dist / "_internal" / "base_library.zip").write_bytes(b"internal")
+                if self.pyinstaller_writes_internal:
+                    (dist / "_internal" / "base_library.zip").write_bytes(b"internal")
             return subprocess.CompletedProcess(args, 0, stdout="PyInstaller done\n")
         return subprocess.CompletedProcess(args, 1, stdout=f"unexpected command: {args}\n")
 
@@ -1147,6 +1150,12 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("without creating the app folder dist/", str(caught.exception))
         self.assertNoPreparedRecords()
 
+        runner = FakeRunner(self.root, pyinstaller_writes_internal=False)
+        with self.assertRaises(release.ReleaseError) as caught:
+            release.prepare(self.root, TAG, date_text="2026-12-27", runner=runner)
+        self.assertIn("without creating the app folder dist/", str(caught.exception))
+        self.assertNoPreparedRecords()
+
         runner = FakeRunner(self.root, fail_on="git archive")
         with self.assertRaises(release.ReleaseError) as caught:
             release.prepare(self.root, TAG, date_text="2026-12-27", runner=runner)
@@ -1154,6 +1163,28 @@ class PrepareTests(unittest.TestCase):
         self.assertNoPreparedRecords()
         self.assertEqual((self.root / "README.md").read_bytes(), README_FIXTURE.encode("utf-8"))
         self.assertEqual((self.root / "docs" / "PRE_RELEASE_CHECKLIST.md").read_bytes(), CHECKLIST_FIXTURE.encode("utf-8"))
+
+    def test_prepare_cleans_up_partial_app_zip_when_packing_fails(self):
+        self.write_body()
+        runner = FakeRunner(self.root)
+
+        def broken_pack(source, target):
+            target.write_bytes(b"partial")
+            raise OSError("disk full")
+
+        with mock.patch.object(release, "pack_app_folder", side_effect=broken_pack):
+            with self.assertRaises(OSError) as caught:
+                release.prepare(self.root, TAG, date_text="2026-12-27", runner=runner)
+        self.assertIn("disk full", str(caught.exception))
+        self.assertNoPreparedRecords()
+
+    def test_pack_app_folder_rejects_an_empty_folder(self):
+        empty = self.root / "dist" / "empty"
+        empty.mkdir(parents=True)
+        with self.assertRaises(release.ReleaseError) as caught:
+            release.pack_app_folder(empty, self.root / "empty.zip")
+        self.assertIn("holds no files", str(caught.exception))
+        self.assertFalse((self.root / "empty.zip").exists())
 
     def test_main_reports_errors_and_validates_published_inputs(self):
         self.write_body()

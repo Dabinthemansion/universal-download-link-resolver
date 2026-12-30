@@ -27,9 +27,12 @@ optional. Inline placeholders: tag, version, tag_object, commit,
 short_commit, branch, date, date_iso, release_url, source_files, unit_tests,
 smoke_checks, self_test_checks, exe_name, exe_download_name, exe_size,
 exe_mib, exe_sha256, zip_name, zip_size, zip_mib, zip_sha256, sums_name,
-sums_size and sums_sha256. The publication placeholders release_id,
-published_at and published_date cannot be used in release notes; release
-notes are written before publication.
+sums_size and sums_sha256. For new releases, exe_name, exe_download_name,
+exe_size, exe_mib and exe_sha256 describe the application ZIP asset
+(Universal Download Link Resolver.zip); for older facts they still describe
+the single executable. The publication placeholders release_id, published_at
+and published_date cannot be used in release notes; release notes are written
+before publication.
 
 README.md keeps its CRLF line endings. The other records use LF.
 """
@@ -905,7 +908,7 @@ def write_records(root: Path, facts: dict) -> list[str]:
     if len(sums_bytes) != assets["sums"]["size"] or sha256_bytes(sums_bytes) != assets["sums"]["sha256"]:
         raise ReleaseError(
             "SHA256SUMS.txt does not match the facts in release.json. The recorded sums size or SHA-256 is "
-            "different; check the application ZIP and source ZIP hashes in release.json."
+            "different; check the app and source ZIP hashes in release.json."
         )
 
     for key in ("exe", "zip"):
@@ -1036,6 +1039,13 @@ def pack_app_folder(source: Path, target: Path) -> None:
             info.external_attr = 0o644 << 16
             with path.open("rb") as src, archive.open(info, "w") as dst:
                 shutil.copyfileobj(src, dst, 1024 * 1024)
+    try:
+        with zipfile.ZipFile(target) as archive:
+            bad = archive.testzip()
+    except zipfile.BadZipFile as exc:
+        raise ReleaseError(f"The application ZIP could not be read: {exc}") from exc
+    if bad is not None:
+        raise ReleaseError(f"The application ZIP failed its integrity check at {bad}.")
 
 
 def prepare(
@@ -1160,8 +1170,14 @@ def prepare(
         "PyInstaller",
     )
     app_folder = root / "dist" / APP_DIR_NAME
+    internal_folder = app_folder / "_internal"
     built_exe = app_folder / EXE_NAME
-    if not built_exe.is_file() or not (app_folder / "_internal").is_dir():
+    if (
+        not built_exe.is_file()
+        or built_exe.stat().st_size == 0
+        or not internal_folder.is_dir()
+        or not any(internal_folder.iterdir())
+    ):
         raise ReleaseError(f"PyInstaller finished without creating the app folder dist/{APP_DIR_NAME}/.")
 
     created_dir = not folder.exists()
@@ -1169,9 +1185,9 @@ def prepare(
     created_files: list[Path] = []
     try:
         exe_dest = folder / APP_ZIP_NAME
+        created_files.append(exe_dest)
         notice(f"Packing the application ZIP from dist/{APP_DIR_NAME}/ ...")
         pack_app_folder(app_folder, exe_dest)
-        created_files.append(exe_dest)
         zip_name = source_zip_name(version.text)
         zip_dest = folder / zip_name
         notice(f"Packing the source ZIP from tag {tag} ...")

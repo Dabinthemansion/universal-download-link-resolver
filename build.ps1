@@ -45,7 +45,12 @@ if (-not (Test-Path -LiteralPath $ExePath) -or -not (Test-Path -LiteralPath $Int
 # dist\ holds only the current one-folder app.
 $OldExePath = Join-Path $ProjectRoot "dist\Universal Download Link Resolver.exe"
 if (Test-Path -LiteralPath $OldExePath) {
-    Remove-Item -LiteralPath $OldExePath -Force -ErrorAction SilentlyContinue
+    try {
+        Remove-Item -LiteralPath $OldExePath -Force -ErrorAction Stop
+    }
+    catch {
+        Write-Warning ("Could not remove the old single-file build {0}. Close the running app and delete it yourself." -f $OldExePath)
+    }
 }
 
 $SizeBytes = (Get-ChildItem -LiteralPath $BuildFolder -Recurse -File | Measure-Object -Property Length -Sum).Sum
