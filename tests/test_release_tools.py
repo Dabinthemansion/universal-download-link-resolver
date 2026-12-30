@@ -31,7 +31,7 @@ TAG = "v2.2.0-pre.4"
 TAG_OBJECT = "1" * 40
 COMMIT = "2" * 40
 OTHER_COMMIT = "3" * 40
-EXE_BYTES = b"MZ fake release executable " + b"x" * 128
+PACKAGE_BYTES = b"MZ fake release executable " + b"x" * 128
 ZIP_BYTES = b"PK\x03\x04 fake source archive " + b"y" * 96
 PRE3_EXE_SHA = "fade91706142ff53a9998903141dad4333593136b38c9a79ea60bf0921da323d"
 PRE3_ZIP_SHA = "00ee6edbd7eec519ee20212e10c21102177e6f3733b5a3f510aa5d9854134743"
@@ -85,7 +85,7 @@ def make_facts(tag: str = TAG, **overrides) -> dict:
         "smoke_checks": 37,
         "self_test_checks": 9,
         "assets": {
-            "exe": {"name": release.EXE_NAME, "size": len(EXE_BYTES), "sha256": sha256(EXE_BYTES)},
+            "exe": {"name": release.APP_ZIP_NAME, "size": len(PACKAGE_BYTES), "sha256": sha256(PACKAGE_BYTES)},
             "zip": {
                 "name": release.source_zip_name(version),
                 "size": len(ZIP_BYTES),
@@ -144,7 +144,7 @@ def make_root(base: Path, *, readme: str = README_FIXTURE, checklist: str = CHEC
 def install_fake_assets(root: Path, facts: dict, body: str = BODY) -> Path:
     folder = root / "release" / facts["tag"]
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / release.EXE_NAME).write_bytes(EXE_BYTES)
+    (folder / facts["assets"]["exe"]["name"]).write_bytes(PACKAGE_BYTES)
     (folder / facts["assets"]["zip"]["name"]).write_bytes(ZIP_BYTES)
     (folder / release.NOTES_BODY_NAME).write_bytes(body.encode("utf-8"))
     return folder
@@ -207,9 +207,10 @@ class FakeRunner:
             return subprocess.CompletedProcess(args, 0, stdout="")
         if len(args) >= 3 and args[1:3] == ["-m", "PyInstaller"]:
             if self.pyinstaller_writes_exe:
-                dist = self.root / "dist"
-                dist.mkdir(parents=True, exist_ok=True)
-                (dist / release.EXE_NAME).write_bytes(EXE_BYTES)
+                dist = self.root / "dist" / release.APP_DIR_NAME
+                (dist / "_internal").mkdir(parents=True, exist_ok=True)
+                (dist / release.EXE_NAME).write_bytes(PACKAGE_BYTES)
+                (dist / "_internal" / "base_library.zip").write_bytes(b"internal")
             return subprocess.CompletedProcess(args, 0, stdout="PyInstaller done\n")
         return subprocess.CompletedProcess(args, 1, stdout=f"unexpected command: {args}\n")
 
@@ -451,8 +452,10 @@ class RecordTextTests(unittest.TestCase):
         self.assertIn(f'--notes-file "release/{TAG}/PRE_RELEASE_NOTES.md" \\', guide)
         self.assertIn("  --prerelease \\\n  --verify-tag", guide)
         self.assertIn("Universal Download Link Resolver.exe", guide)
+        self.assertIn("Universal Download Link Resolver.zip", guide)
+        self.assertIn('sha256sum "Universal.Download.Link.Resolver.zip"', guide)
         self.assertIn("1,234 bytes", guide)
-        self.assertIn(f"# Expected: {sha256(EXE_BYTES)}", guide)
+        self.assertIn(f"# Expected: {sha256(PACKAGE_BYTES)}", guide)
         self.assertIn(f"# Expected: {sha256(ZIP_BYTES)}", guide)
         self.assertIn(f"# Expected: {facts['assets']['sums']['sha256']}", guide)
         self.assertIn(f"tools/release.py published --tag {TAG} --release-id <release id>", guide)
@@ -576,10 +579,24 @@ class RecordTextTests(unittest.TestCase):
         }
         block = release.current_release_block(facts)
         self.assertTrue(block.startswith("The current GitHub pre-release is [Universal Download Link Resolver v2.2.0-pre.4]("))
-        self.assertIn("| `Universal.Download.Link.Resolver.exe` (label `Universal Download Link Resolver.exe`) |", block)
+        self.assertIn("| `Universal.Download.Link.Resolver.zip` (label `Universal Download Link Resolver.zip`) |", block)
         self.assertIn(f"| `universal-download-link-resolver-2.2.0-pre.4-source.zip` |", block)
         self.assertIn(f"| `SHA256SUMS.txt` | 225 bytes | `{facts['assets']['sums']['sha256']}` |", block)
+        self.assertIn("Unpack the ZIP and run `Universal Download Link Resolver.exe` from the folder.", block)
         self.assertIn("This is a pre-release, not a stable release. The executable is unsigned.", block)
+
+    def test_current_release_block_keeps_legacy_executable_wording(self):
+        facts = pre3_facts()
+        facts["published"] = {
+            "release_id": 555,
+            "published_at": "2026-12-27T10:00:00Z",
+            "published_date": "2026-12-27",
+        }
+        block = release.current_release_block(facts)
+        self.assertIn("| `Universal.Download.Link.Resolver.exe` (label `Universal Download Link Resolver.exe`) |", block)
+        self.assertIn(
+            "Rename the downloaded executable before you run `sha256sum -c SHA256SUMS.txt`", block
+        )
 
 
 class WriteRecordsTests(unittest.TestCase):
@@ -615,10 +632,10 @@ class WriteRecordsTests(unittest.TestCase):
         self.assertEqual(len(sums_bytes), 225)
         self.assertEqual(
             sums_bytes.decode("utf-8"),
-            f"{sha256(EXE_BYTES)}  Universal Download Link Resolver.exe\n"
+            f"{sha256(PACKAGE_BYTES)}  Universal Download Link Resolver.zip\n"
             f"{sha256(ZIP_BYTES)}  universal-download-link-resolver-2.2.0-pre.4-source.zip\n",
         )
-        exe_sha = sha256(EXE_BYTES)
+        exe_sha = sha256(PACKAGE_BYTES)
         zip_sha = sha256(ZIP_BYTES)
         sums_sha = sha256(sums_bytes)
         notes_sha = sha256(notes_bytes)
@@ -726,11 +743,11 @@ class WriteRecordsTests(unittest.TestCase):
         with self.assertRaises(release.ReleaseError) as caught:
             release.write_records(self.root, bad)
         self.assertIn("SHA256SUMS.txt does not match", str(caught.exception))
-        (folder / release.EXE_NAME).write_bytes(EXE_BYTES + b"changed")
+        (folder / release.APP_ZIP_NAME).write_bytes(PACKAGE_BYTES + b"changed")
         with self.assertRaises(release.ReleaseError) as caught:
             release.write_records(self.root, facts)
         self.assertIn("does not match release.json", str(caught.exception))
-        (folder / release.EXE_NAME).unlink()
+        (folder / release.APP_ZIP_NAME).unlink()
         with self.assertRaises(release.ReleaseError) as caught:
             release.write_records(self.root, facts)
         self.assertIn("Missing release asset", str(caught.exception))
@@ -752,6 +769,8 @@ class WriteRecordsTests(unittest.TestCase):
     def test_validate_facts_accepts_valid_and_rejects_corrupt_values(self):
         valid = make_facts()
         self.assertIs(release.validate_facts(valid), valid)
+        legacy = pre3_facts()
+        self.assertIs(release.validate_facts(legacy), legacy)
 
         def mutate(mutator):
             copy = json.loads(json.dumps(valid))
@@ -839,15 +858,22 @@ class PrepareTests(unittest.TestCase):
         self.assertEqual(facts["smoke_checks"], 3)
         self.assertEqual(facts["self_test_checks"], 4)
         self.assertIsNone(facts["published"])
-        self.assertEqual(facts["assets"]["exe"]["sha256"], sha256(EXE_BYTES))
+        package = folder / release.APP_ZIP_NAME
+        self.assertEqual(facts["assets"]["exe"]["name"], release.APP_ZIP_NAME)
+        self.assertEqual(facts["assets"]["exe"]["sha256"], sha256(package.read_bytes()))
+        self.assertEqual(facts["assets"]["exe"]["size"], package.stat().st_size)
+        with zipfile.ZipFile(package) as archive:
+            names = archive.namelist()
+            self.assertIn(f"{release.APP_DIR_NAME}/{release.EXE_NAME}", names)
+            self.assertIn(f"{release.APP_DIR_NAME}/_internal/base_library.zip", names)
+            self.assertEqual(archive.read(f"{release.APP_DIR_NAME}/{release.EXE_NAME}"), PACKAGE_BYTES)
         self.assertEqual(facts["assets"]["zip"]["sha256"], sha256(runner.zip_bytes))
         self.assertEqual(facts["assets"]["zip"]["size"], len(runner.zip_bytes))
         self.assertEqual(facts["assets"]["zip"]["name"], "universal-download-link-resolver-2.2.0-pre.4-source.zip")
         self.assertEqual(facts["assets"]["sums"]["size"], 225)
         on_disk = json.loads((folder / release.FACTS_NAME).read_text(encoding="utf-8"))
         self.assertEqual(on_disk, facts)
-        self.assertTrue((folder / release.EXE_NAME).is_file())
-        self.assertEqual((folder / release.EXE_NAME).read_bytes(), EXE_BYTES)
+        self.assertEqual((folder / release.APP_ZIP_NAME).read_bytes(), package.read_bytes())
         self.assertEqual((folder / release.SUMS_NAME).read_bytes(), release.render_sums(facts))
         self.assertIn(b"# Universal Download Link Resolver v2.2.0-pre.4\n", (folder / release.NOTES_NAME).read_bytes())
 
@@ -863,7 +889,7 @@ class PrepareTests(unittest.TestCase):
         self.assertIn(f"Prepared release {TAG} in release/{TAG}/", out.getvalue())
         self.assertIn("Checks: 12 unit tests, 3 UI smoke checks, 4 self-test checks", out.getvalue())
         self.assertIn(f"Running the unit tests for tag {TAG} ...", out.getvalue())
-        self.assertIn("Building the executable with PyInstaller ...", out.getvalue())
+        self.assertIn("Building the one-folder app with PyInstaller ...", out.getvalue())
         self.assertIn("Writing the release records ...", out.getvalue())
         folder = self.root / "release" / TAG
         facts = json.loads((folder / release.FACTS_NAME).read_text(encoding="utf-8"))
@@ -900,7 +926,7 @@ class PrepareTests(unittest.TestCase):
         guide = (folder / release.PUBLISH_GUIDE_NAME).read_text(encoding="utf-8")
         notes = (folder / release.NOTES_NAME).read_bytes()
         sums = (folder / release.SUMS_NAME).read_bytes()
-        exe_sha = sha256(EXE_BYTES)
+        exe_sha = sha256((folder / release.APP_ZIP_NAME).read_bytes())
         zip_sha = sha256(runner.zip_bytes)
         self.assertEqual(facts["published"], {"release_id": 555, "published_at": "2026-12-27T10:00:00Z", "published_date": "2026-12-27"})
         self.assertEqual(facts["assets"]["notes"]["sha256"], sha256(notes))
@@ -913,10 +939,10 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("## Release record `v2.2.0-pre.4` (published December 27, 2026)", checklist)
         self.assertIn("The current GitHub pre-release is [Universal Download Link Resolver v2.2.0-pre.4]", readme)
         self.assertIn("**Status: published on December 27, 2026 (2026-12-27T10:00:00Z).**", guide)
-        self.assertIn('sha256sum "Universal.Download.Link.Resolver.exe"', guide)
+        self.assertIn('sha256sum "Universal.Download.Link.Resolver.zip"', guide)
         self.assertEqual(
             sums.decode("utf-8"),
-            f"{exe_sha}  Universal Download Link Resolver.exe\n{zip_sha}  universal-download-link-resolver-2.2.0-pre.4-source.zip\n",
+            f"{exe_sha}  Universal Download Link Resolver.zip\n{zip_sha}  universal-download-link-resolver-2.2.0-pre.4-source.zip\n",
         )
         self.assertIn("Intro for v2.2.0-pre.4 on December 27, 2026 (2026-12-27)", notes.decode("utf-8"))
         self.assertIn("12 unit tests, 3 smoke checks, 4 self-test checks, 3 files", notes.decode("utf-8"))
@@ -1118,7 +1144,7 @@ class PrepareTests(unittest.TestCase):
         runner = FakeRunner(self.root, pyinstaller_writes_exe=False)
         with self.assertRaises(release.ReleaseError) as caught:
             release.prepare(self.root, TAG, date_text="2026-12-27", runner=runner)
-        self.assertIn("without creating dist/", str(caught.exception))
+        self.assertIn("without creating the app folder dist/", str(caught.exception))
         self.assertNoPreparedRecords()
 
         runner = FakeRunner(self.root, fail_on="git archive")

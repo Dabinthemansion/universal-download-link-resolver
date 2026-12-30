@@ -6,9 +6,10 @@ Commands:
     published --tag <tag> --release-id N --published-at YYYY-MM-DDTHH:MM:SSZ
 
 prepare checks the local git state, runs the unit tests, the UI smoke check
-and the source self-test, builds the executable with PyInstaller, packs the
-source ZIP from the tag with git archive, hashes both files and writes every
-release record from one facts file: release/<tag>/release.json.
+and the source self-test, builds the one-folder app with PyInstaller, packs it
+into an application ZIP, packs the source ZIP from the tag with git archive,
+hashes the files and writes every release record from one facts file:
+release/<tag>/release.json.
 
 The first prepare run without release/<tag>/NOTES_BODY.md writes a notes
 skeleton and stops. Edit the skeleton, then run prepare again.
@@ -57,7 +58,8 @@ from vikingfile_resolver.updates import RELEASES_REPO, parse_version  # noqa: E4
 
 SCHEMA = 1
 EXE_NAME = "Universal Download Link Resolver.exe"
-EXE_DOWNLOAD_NAME = "Universal.Download.Link.Resolver.exe"
+APP_DIR_NAME = "Universal Download Link Resolver"
+APP_ZIP_NAME = "Universal Download Link Resolver.zip"
 ZIP_PREFIX = "universal-download-link-resolver"
 SUMS_NAME = "SHA256SUMS.txt"
 NOTES_NAME = "PRE_RELEASE_NOTES.md"
@@ -196,6 +198,16 @@ def source_zip_name(version: str) -> str:
     return f"{ZIP_PREFIX}-{version}-source.zip"
 
 
+def asset_download_name(name: str) -> str:
+    """Return the GitHub asset name: spaces become dots."""
+    return name.replace(" ", ".")
+
+
+def package_is_zip(facts: dict) -> bool:
+    """True when the app asset is the one-folder ZIP instead of a legacy single executable."""
+    return facts["assets"]["exe"]["name"] == APP_ZIP_NAME
+
+
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -268,14 +280,15 @@ def download_table(facts: dict) -> str:
     exe = assets["exe"]
     zipped = assets["zip"]
     sums = assets["sums"]
+    kind = "application ZIP" if package_is_zip(facts) else "executable"
     lines = [
         "| File | Size | SHA-256 |",
         "| --- | --- | --- |",
-        f"| `{EXE_NAME}` (download name: `{EXE_DOWNLOAD_NAME}`) | {format_size(exe['size'])} bytes "
+        f"| `{exe['name']}` (download name: `{asset_download_name(exe['name'])}`) | {format_size(exe['size'])} bytes "
         f"({format_mib(exe['size'])}) | `{exe['sha256']}` |",
         f"| `{zipped['name']}` | {format_size(zipped['size'])} bytes ({format_mib(zipped['size'])}) | "
         f"`{zipped['sha256']}` |",
-        f"| `{SUMS_NAME}` | {format_size(sums['size'])} bytes | Text file with the SHA-256 of the executable "
+        f"| `{SUMS_NAME}` | {format_size(sums['size'])} bytes | Text file with the SHA-256 of the {kind} "
         "and the source ZIP |",
     ]
     return "\n".join(lines)
@@ -292,6 +305,7 @@ def source_section(facts: dict) -> str:
 def placeholder_values(facts: dict) -> dict[str, str]:
     assets = facts["assets"]
     exe = assets["exe"]
+    exe_download = asset_download_name(exe["name"])
     zipped = assets["zip"]
     sums = assets["sums"]
     date_iso = facts["date"]
@@ -309,8 +323,8 @@ def placeholder_values(facts: dict) -> dict[str, str]:
         "unit_tests": str(facts["unit_tests"]),
         "smoke_checks": str(facts["smoke_checks"]),
         "self_test_checks": str(facts["self_test_checks"]),
-        "exe_name": EXE_NAME,
-        "exe_download_name": EXE_DOWNLOAD_NAME,
+        "exe_name": exe["name"],
+        "exe_download_name": exe_download,
         "exe_size": format_size(exe["size"]),
         "exe_mib": format_mib(exe["size"]),
         "exe_sha256": exe["sha256"],
@@ -377,7 +391,7 @@ def notes_skeleton() -> str:
 def render_sums(facts: dict) -> bytes:
     assets = facts["assets"]
     lines = [
-        f"{assets['exe']['sha256']}  {EXE_NAME}",
+        f"{assets['exe']['sha256']}  {assets['exe']['name']}",
         f"{assets['zip']['sha256']}  {assets['zip']['name']}",
     ]
     return ("\n".join(lines) + "\n").encode("utf-8")
@@ -417,17 +431,21 @@ def validate_facts(facts: object) -> dict:
     if not isinstance(assets, dict):
         raise ReleaseError("release.json assets must be an object.")
     expected = {
-        "exe": EXE_NAME,
-        "zip": source_zip_name(parsed.text),
-        "sums": SUMS_NAME,
-        "notes": NOTES_NAME,
+        "exe": (EXE_NAME, APP_ZIP_NAME),
+        "zip": (source_zip_name(parsed.text),),
+        "sums": (SUMS_NAME,),
+        "notes": (NOTES_NAME,),
     }
-    for key, name in expected.items():
+    for key, names in expected.items():
         asset = assets.get(key)
         if not isinstance(asset, dict):
             raise ReleaseError(f"release.json assets.{key} must be an object.")
-        if asset.get("name") != name:
-            raise ReleaseError(f"release.json assets.{key}.name must be {name!r}.")
+        if asset.get("name") not in names:
+            if len(names) == 1:
+                raise ReleaseError(f"release.json assets.{key}.name must be {names[0]!r}.")
+            raise ReleaseError(
+                f"release.json assets.{key}.name must be {names[0]!r} or {names[1]!r}."
+            )
         if not _positive_int(asset.get("size")):
             raise ReleaseError(f"release.json assets.{key}.size must be a positive whole number.")
         digest = asset.get("sha256")
@@ -546,6 +564,7 @@ def tag_record_body(facts: dict) -> str:
     tag = facts["tag"]
     assets = facts["assets"]
     exe = assets["exe"]
+    exe_is_zip = package_is_zip(facts)
     zipped = assets["zip"]
     sums = assets["sums"]
     notes = assets["notes"]
@@ -568,7 +587,7 @@ def tag_record_body(facts: dict) -> str:
         f"The source archive holds the same {facts['source_files']:,} files as the tree at that tag."
     )
     lines.append(
-        f"- **Assets:** `{EXE_NAME}` (download name `{EXE_DOWNLOAD_NAME}`), {format_size(exe['size'])} bytes "
+        f"- **Assets:** `{exe['name']}` (download name `{asset_download_name(exe['name'])}`), {format_size(exe['size'])} bytes "
         f"({format_mib(exe['size'])}), SHA-256 `{exe['sha256']}`; `{zipped['name']}`, {format_size(zipped['size'])} bytes "
         f"({format_mib(zipped['size'])}), SHA-256 `{zipped['sha256']}`; `{SUMS_NAME}`, {format_size(sums['size'])} bytes, "
         f"SHA-256 `{sums['sha256']}`; `{NOTES_NAME}`, {format_size(notes['size'])} bytes, SHA-256 `{notes['sha256']}`."
@@ -577,8 +596,9 @@ def tag_record_body(facts: dict) -> str:
         f"- **Checks at preparation:** all **{facts['unit_tests']} unit tests** pass, `tools\\ui_smoke.py` passes all "
         f"**{facts['smoke_checks']} checks**, and the source `--self-test` passes all **{facts['self_test_checks']} checks**."
     )
+    held = "the application ZIP" if exe_is_zip else "the executable"
     lines.append(
-        f"- **Release folder:** `release/{tag}/` (ignored by git) holds the executable, source ZIP, notes "
+        f"- **Release folder:** `release/{tag}/` (ignored by git) holds {held}, source ZIP, notes "
         f"(`{NOTES_NAME}`), checksums (`{SUMS_NAME}`), `{FACTS_NAME}` facts and publish instructions (`{PUBLISH_GUIDE_NAME}`)."
     )
     return "\n".join(lines)
@@ -618,9 +638,23 @@ def current_release_block(facts: dict) -> str:
     published = facts["published"]
     assets = facts["assets"]
     exe = assets["exe"]
+    exe_is_zip = package_is_zip(facts)
     zipped = assets["zip"]
     sums = assets["sums"]
     published_date = format_date(published["published_date"])
+    download_name = asset_download_name(exe["name"])
+    if exe_is_zip:
+        download_note = (
+            "GitHub replaces spaces in asset names with dots, so the application ZIP downloads as "
+            f"`{download_name}`. `{SUMS_NAME}` lists the spaced name `{exe['name']}`. "
+            f"Unpack the ZIP and run `{EXE_NAME}` from the folder. "
+        )
+    else:
+        download_note = (
+            "GitHub replaces spaces in asset names with dots, so the executable downloads as "
+            f"`{download_name}`. `{SUMS_NAME}` lists the spaced name `{exe['name']}`. Rename the downloaded executable "
+            f"before you run `sha256sum -c {SUMS_NAME}`, or compare the hashes directly. "
+        )
     if prerelease:
         first = (
             f"The current GitHub pre-release is [Universal Download Link Resolver {tag}]({release_url(tag)}), "
@@ -642,14 +676,12 @@ def current_release_block(facts: dict) -> str:
         "",
         "| Asset | Size | SHA-256 |",
         "| --- | --- | --- |",
-        f"| `{EXE_DOWNLOAD_NAME}` (label `{EXE_NAME}`) | {format_size(exe['size'])} bytes ({format_mib(exe['size'])}) | "
+        f"| `{download_name}` (label `{exe['name']}`) | {format_size(exe['size'])} bytes ({format_mib(exe['size'])}) | "
         f"`{exe['sha256']}` |",
         f"| `{zipped['name']}` | {format_size(zipped['size'])} bytes ({format_mib(zipped['size'])}) | `{zipped['sha256']}` |",
         f"| `{SUMS_NAME}` | {format_size(sums['size'])} bytes | `{sums['sha256']}` |",
         "",
-        "GitHub replaces spaces in asset names with dots, so the executable downloads as "
-        f"`{EXE_DOWNLOAD_NAME}`. `{SUMS_NAME}` lists the spaced name `{EXE_NAME}`. Rename the downloaded executable "
-        f"before you run `sha256sum -c {SUMS_NAME}`, or compare the hashes directly. "
+        download_note
         + ("This is a pre-release, not a stable release. " if prerelease else "")
         + "The executable is unsigned.",
     ]
@@ -680,6 +712,8 @@ def render_publish_guide(facts: dict, root: Path) -> str:
     published = facts.get("published")
     assets = facts["assets"]
     exe = assets["exe"]
+    exe_is_zip = package_is_zip(facts)
+    exe_download = asset_download_name(exe["name"])
     zipped = assets["zip"]
     sums = assets["sums"]
     notes = assets["notes"]
@@ -740,11 +774,20 @@ def render_publish_guide(facts: dict, root: Path) -> str:
     lines.append("")
     lines.append(f"Files in `release/{tag}/`:")
     lines.append("")
-    lines.append(
-        f"- `{EXE_NAME}`: copied byte-for-byte from `dist/`; {format_size(exe['size'])} bytes ({format_mib(exe['size'])}), "
-        f"SHA-256 `{exe['sha256']}`. GitHub replaces spaces in asset names with dots, so it is uploaded as "
-        f"`{EXE_DOWNLOAD_NAME}` with label `{EXE_NAME}` and content type `application/octet-stream`."
-    )
+    if exe_is_zip:
+        lines.append(
+            f"- `{exe['name']}`: packed from `dist/{APP_DIR_NAME}/` after PyInstaller; "
+            f"{format_size(exe['size'])} bytes ({format_mib(exe['size'])}), SHA-256 `{exe['sha256']}`. "
+            f"Unpack the ZIP and run `{EXE_NAME}` from the folder. GitHub replaces spaces in asset names with dots, "
+            f"so it is uploaded as `{exe_download}` with label `{exe['name']}` and content type `application/zip`."
+        )
+    else:
+        lines.append(
+            f"- `{exe['name']}`: copied byte-for-byte from `dist/`; {format_size(exe['size'])} bytes "
+            f"({format_mib(exe['size'])}), SHA-256 `{exe['sha256']}`. GitHub replaces spaces in asset names with "
+            f"dots, so it is uploaded as `{exe_download}` with label `{exe['name']}` and content type "
+            "`application/octet-stream`."
+        )
     lines.append(
         f"- `{zip_name}`: made with `git archive --format=zip --prefix={ZIP_PREFIX}-{version}/` from tag `{tag}`; "
         f"{facts['source_files']:,} files; {format_size(zipped['size'])} bytes ({format_mib(zipped['size'])}), "
@@ -752,7 +795,7 @@ def render_publish_guide(facts: dict, root: Path) -> str:
     )
     lines.append(
         f"- `{SUMS_NAME}`: {format_size(sums['size'])} bytes, SHA-256 `{sums['sha256']}`; lists the spaced name "
-        f"`{EXE_NAME}` and the source ZIP name; content type `text/plain`."
+        f"`{exe['name']}` and the source ZIP name; content type `text/plain`."
     )
     lines.append(
         f"- `{NOTES_NAME}`: the release notes ({format_size(notes['size'])} bytes, SHA-256 `{notes['sha256']}`); "
@@ -768,10 +811,11 @@ def render_publish_guide(facts: dict, root: Path) -> str:
     )
     lines.append("")
     lines.append("```bash")
-    lines.append(f'EXE_DOTTED="$TEMP/{EXE_DOWNLOAD_NAME}"')
-    lines.append(f'cp "release/{tag}/{EXE_NAME}" "$EXE_DOTTED"')
+    dotted_var = "APP_DOTTED" if exe_is_zip else "EXE_DOTTED"
+    lines.append(f'{dotted_var}="$TEMP/{exe_download}"')
+    lines.append(f'cp "release/{tag}/{exe["name"]}" "${dotted_var}"')
     lines.append(f"gh release create {tag} \\")
-    lines.append('  "$EXE_DOTTED" \\')
+    lines.append(f'  "${dotted_var}" \\')
     lines.append(f'  "release/{tag}/{zip_name}" \\')
     lines.append(f'  "release/{tag}/{SUMS_NAME}" \\')
     lines.append(f"  --repo {RELEASES_REPO} \\")
@@ -780,24 +824,24 @@ def render_publish_guide(facts: dict, root: Path) -> str:
     if prerelease:
         lines.append("  --prerelease \\")
     lines.append("  --verify-tag")
-    lines.append('rm -f "$EXE_DOTTED"')
+    lines.append(f'rm -f "${dotted_var}"')
     lines.append("```")
     lines.append("")
-    if prerelease:
-        lines.append(
-            "Keep `--prerelease` so the release is not marked as latest or stable. GitHub replaces spaces in asset "
-            f"names with dots, so the executable asset is `{EXE_DOWNLOAD_NAME}`; its label shows `{EXE_NAME}`."
-        )
-    else:
-        lines.append(
-            "Do not pass `--prerelease` for a stable release. GitHub replaces spaces in asset names with dots, so "
-            f"the executable asset is `{EXE_DOWNLOAD_NAME}`; its label shows `{EXE_NAME}`."
-        )
+    kind_note = (
+        "Keep `--prerelease` so the release is not marked as latest or stable. "
+        if prerelease
+        else "Do not pass `--prerelease` for a stable release. "
+    )
+    asset_kind = "application ZIP" if exe_is_zip else "executable"
+    lines.append(
+        kind_note + f"GitHub replaces spaces in asset names with dots, so the {asset_kind} asset is "
+        f"`{exe_download}`; its label shows `{exe['name']}`."
+    )
     lines.append("")
     lines.append("## 4. Checks after upload")
     lines.append("")
     lines.append("```bash")
-    lines.append(f'sha256sum "{EXE_DOWNLOAD_NAME}"')
+    lines.append(f'sha256sum "{exe_download}"')
     lines.append(f"# Expected: {exe['sha256']}")
     lines.append("")
     lines.append(f"sha256sum {zip_name}")
@@ -807,9 +851,10 @@ def render_publish_guide(facts: dict, root: Path) -> str:
     lines.append(f"# Expected: {sums['sha256']}")
     lines.append("```")
     lines.append("")
+    downloaded_kind = "ZIP" if exe_is_zip else "executable"
     lines.append(
-        f"`{SUMS_NAME}` uses the spaced name `{EXE_NAME}`. To use `sha256sum -c {SUMS_NAME}`, rename the downloaded "
-        f"executable to `{EXE_NAME}` first; otherwise compare the hashes directly."
+        f"`{SUMS_NAME}` uses the spaced name `{exe['name']}`. To use `sha256sum -c {SUMS_NAME}`, rename the downloaded "
+        f"{downloaded_kind} to `{exe['name']}` first; otherwise compare the hashes directly."
     )
     lines.append("")
     lines.append("## 5. Record the publication")
@@ -860,7 +905,7 @@ def write_records(root: Path, facts: dict) -> list[str]:
     if len(sums_bytes) != assets["sums"]["size"] or sha256_bytes(sums_bytes) != assets["sums"]["sha256"]:
         raise ReleaseError(
             "SHA256SUMS.txt does not match the facts in release.json. The recorded sums size or SHA-256 is "
-            "different; check the executable and source ZIP hashes in release.json."
+            "different; check the application ZIP and source ZIP hashes in release.json."
         )
 
     for key in ("exe", "zip"):
@@ -974,6 +1019,23 @@ def count_zip_files(path: Path) -> int:
             return sum(1 for info in archive.infolist() if not info.is_dir())
     except (OSError, zipfile.BadZipFile) as exc:
         raise ReleaseError(f"The source ZIP could not be read: {exc}") from exc
+
+
+def pack_app_folder(source: Path, target: Path) -> None:
+    """Pack a built one-folder app into a ZIP with the app folder at its root."""
+    source = Path(source)
+    files = sorted(path for path in source.rglob("*") if path.is_file())
+    if not files:
+        raise ReleaseError(f"The application folder {source} holds no files to pack.")
+    stamp = (2026, 1, 1, 0, 0, 0)
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in files:
+            arcname = f"{source.name}/{path.relative_to(source).as_posix()}"
+            info = zipfile.ZipInfo(arcname, date_time=stamp)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            with path.open("rb") as src, archive.open(info, "w") as dst:
+                shutil.copyfileobj(src, dst, 1024 * 1024)
 
 
 def prepare(
@@ -1090,23 +1152,25 @@ def prepare(
             )
         self_test_checks = len(checks)
 
-    notice("Building the executable with PyInstaller ...")
+    notice("Building the one-folder app with PyInstaller ...")
     _checked(
         runner,
         [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", str(root / SPEC_NAME)],
         root,
         "PyInstaller",
     )
-    built_exe = root / "dist" / EXE_NAME
-    if not built_exe.is_file():
-        raise ReleaseError(f"PyInstaller finished without creating dist/{EXE_NAME}.")
+    app_folder = root / "dist" / APP_DIR_NAME
+    built_exe = app_folder / EXE_NAME
+    if not built_exe.is_file() or not (app_folder / "_internal").is_dir():
+        raise ReleaseError(f"PyInstaller finished without creating the app folder dist/{APP_DIR_NAME}/.")
 
     created_dir = not folder.exists()
     folder.mkdir(parents=True, exist_ok=True)
     created_files: list[Path] = []
     try:
-        exe_dest = folder / EXE_NAME
-        shutil.copyfile(built_exe, exe_dest)
+        exe_dest = folder / APP_ZIP_NAME
+        notice(f"Packing the application ZIP from dist/{APP_DIR_NAME}/ ...")
+        pack_app_folder(app_folder, exe_dest)
         created_files.append(exe_dest)
         zip_name = source_zip_name(version.text)
         zip_dest = folder / zip_name
@@ -1157,7 +1221,7 @@ def prepare(
             "smoke_checks": smoke_checks,
             "self_test_checks": self_test_checks,
             "assets": {
-                "exe": {"name": EXE_NAME, "size": exe_dest.stat().st_size, "sha256": sha256_file(exe_dest)},
+                "exe": {"name": APP_ZIP_NAME, "size": exe_dest.stat().st_size, "sha256": sha256_file(exe_dest)},
                 "zip": {"name": zip_name, "size": zip_dest.stat().st_size, "sha256": sha256_file(zip_dest)},
                 "sums": {"name": SUMS_NAME, "size": 0, "sha256": ""},
                 "notes": {"name": NOTES_NAME, "size": 0, "sha256": ""},
@@ -1281,7 +1345,7 @@ def main(argv: list[str] | None = None, *, root: Path | None = None, runner=None
                 f"  Checks: {facts['unit_tests']} unit tests, {facts['smoke_checks']} UI smoke checks, "
                 f"{facts['self_test_checks']} self-test checks"
             )
-            print(f"  {EXE_NAME}: {format_size(assets['exe']['size'])} bytes, SHA-256 {assets['exe']['sha256']}")
+            print(f"  {assets['exe']['name']}: {format_size(assets['exe']['size'])} bytes, SHA-256 {assets['exe']['sha256']}")
             print(
                 f"  {assets['zip']['name']}: {format_size(assets['zip']['size'])} bytes, "
                 f"SHA-256 {assets['zip']['sha256']}"

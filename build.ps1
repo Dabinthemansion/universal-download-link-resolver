@@ -1,4 +1,4 @@
-# Builds "dist\Universal Download Link Resolver.exe" from source.
+# Builds the one-folder app in "dist\Universal Download Link Resolver\" from source.
 # Run from any folder:
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File build.ps1
 
@@ -30,16 +30,26 @@ Write-Host "Running unit tests ..."
 & $VenvPython -m unittest discover -s tests
 if ($LASTEXITCODE -ne 0) { throw "Tests failed. The executable was not built." }
 
-Write-Host "Building the Windows executable ..."
+Write-Host "Building the Windows application ..."
 & $VenvPython -m PyInstaller --noconfirm --clean (Join-Path $ProjectRoot "Universal Download Link Resolver.spec")
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed. The executable was not built." }
 
-$ExePath = Join-Path $ProjectRoot "dist\Universal Download Link Resolver.exe"
-if (-not (Test-Path -LiteralPath $ExePath)) {
-    throw "The build finished without creating the executable."
+$BuildFolder = Join-Path $ProjectRoot "dist\Universal Download Link Resolver"
+$ExePath = Join-Path $BuildFolder "Universal Download Link Resolver.exe"
+$InternalFolder = Join-Path $BuildFolder "_internal"
+if (-not (Test-Path -LiteralPath $ExePath) -or -not (Test-Path -LiteralPath $InternalFolder)) {
+    throw "The build finished without creating the application folder."
 }
 
-$SizeMb = (Get-Item -LiteralPath $ExePath).Length / 1MB
+# The old one-file build wrote an executable directly into dist\. Remove it so
+# dist\ holds only the current one-folder app.
+$OldExePath = Join-Path $ProjectRoot "dist\Universal Download Link Resolver.exe"
+if (Test-Path -LiteralPath $OldExePath) {
+    Remove-Item -LiteralPath $OldExePath -Force -ErrorAction SilentlyContinue
+}
+
+$SizeBytes = (Get-ChildItem -LiteralPath $BuildFolder -Recurse -File | Measure-Object -Property Length -Sum).Sum
+$SizeMb = $SizeBytes / 1MB
 Write-Host ""
-Write-Host ("Built: {0}" -f $ExePath)
-Write-Host ("Size:  {0:N1} MB" -f $SizeMb)
+Write-Host (("Built: {0}" -f $ExePath))
+Write-Host (("Size:  {0:N1} MB in the folder" -f $SizeMb))

@@ -1,10 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for a single-file, windowed Windows executable."""
+"""PyInstaller spec for a one-folder, windowed Windows application.
+
+A one-folder build starts faster than a one-file build: the executable does
+not unpack the Python runtime and libraries on every launch.
+"""
 
 import sys
 from pathlib import Path
 
 ROOT = Path(SPECPATH)
+APP_NAME = "Universal Download Link Resolver"
 
 # Python 3.15 ships an abi3t compatibility DLL that cryptography's Rust binding
 # imports. PyInstaller does not discover it on its own, so bundle it when present.
@@ -33,10 +38,9 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
-    name="Universal Download Link Resolver",
+    exclude_binaries=True,
+    name=APP_NAME,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -51,4 +55,14 @@ exe = EXE(
     entitlements_file=None,
     icon=str(ROOT / "assets" / "app.ico"),
     version=str(ROOT / "assets" / "version_info.txt"),
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    upx_exclude=[],
+    name=APP_NAME,
 )

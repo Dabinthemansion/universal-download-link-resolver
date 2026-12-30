@@ -4,22 +4,22 @@ This guide is for new users of Universal Download Link Resolver 2.2.0 on Windows
 
 ## 1. Installation
 
-1. Download `Universal Download Link Resolver.exe` from the release page.
+1. Download `Universal Download Link Resolver.zip` from the release page and unpack it. (Releases up to `v2.2.0-pre.5` are a single `.exe` file instead.)
 2. Check the SHA-256 checksum against `SHA256SUMS.txt` on the release page:
 
    ```powershell
-   Get-FileHash ".\Universal Download Link Resolver.exe" -Algorithm SHA256
+   Get-FileHash ".\Universal Download Link Resolver.zip" -Algorithm SHA256
    ```
 
-3. Keep the `.exe` in any folder you can write to, for example `C:\Tools\Universal Download Link Resolver\`. It is a single-file app. It does not need Python, Node.js, or other files from the source project to start.
-4. Double-click the `.exe`. Windows can show a SmartScreen warning because the executable is unsigned. Select **More info > Run anyway** only if you trust the source and the checksum matches.
+3. Keep the unpacked folder, with `Universal Download Link Resolver.exe` and the `_internal` folder together, in any folder you can write to, for example `C:\Tools\Universal Download Link Resolver\`. The app does not need Python, Node.js, or other files from the source project to start. For an older single-file release, keep the `.exe` in any folder you can write to.
+4. Double-click `Universal Download Link Resolver.exe`. Windows can show a SmartScreen warning because the executable is unsigned. Select **More info > Run anyway** only if you trust the source and the checksum matches.
 5. The app is portable in one sense: there is no installer. It writes settings, queue data, benchmark history, and logs to:
 
    ```text
    %LOCALAPPDATA%\Universal Download Link Resolver\
    ```
 
-   To remove the app, delete the `.exe` and that folder. Downloaded files are stored in the folder you choose and are not removed.
+   To remove the app, delete its folder (or the single `.exe`) and that data folder. Downloaded files are stored in the folder you choose and are not removed.
 
 **Requirements:** Windows 11. The app is built and tested on Windows 11; it is not optimized for Windows 10. Download managers are optional. Install only the managers you want to use.
 
