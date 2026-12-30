@@ -44,6 +44,18 @@ class AppearanceMixin:
         """Palette passed to the queue and benchmark panels, or None for Classic."""
         return look_palette(self._look) if self._look != "classic" else None
 
+    def _appearance_skip_roots(self) -> list[object]:
+        """Pages that get the new mode without a redraw because they update later."""
+        roots: list[object] = []
+        for page_key, page in getattr(self, "_pages", {}).items():
+            if page_key == self._active_tab:
+                continue
+            if page_key == "overview" and not self._overview_rebuild_pending:
+                # A hidden Overview page is retinted unless its style changed.
+                continue
+            roots.append(page)
+        return roots
+
     def _apply_appearance(
         self,
         old_palette: dict[str, str],
@@ -79,22 +91,13 @@ class AppearanceMixin:
                     self.focus_set()
             except Exception:
                 pass
-            # Hidden pages below are rebuilt for the new palette in idle time
-            # (or on their next show). Do not redraw their old widgets for the
-            # mode change first: only the widgets that stay loaded need it.
-            rebuild_roots: list[object] = []
-            for page_key, page in getattr(self, "_pages", {}).items():
-                if page_key == self._active_tab:
-                    continue
-                if page_key == "benchmark":
-                    # A hidden Benchmark page is retinted, not rebuilt.
-                    continue
-                if page_key == "overview" and not self._overview_rebuild_pending:
-                    # A hidden Overview page is retinted unless its style changed.
-                    continue
-                rebuild_roots.append(page)
+            # Hidden pages below are rebuilt or retinted for the new palette in
+            # idle time (or on their next show). Do not redraw their old widgets
+            # for the mode change first: only the widgets that stay visible need
+            # it. The hidden Benchmark page is retinted with retint_tree(), so it
+            # also gets the new stored mode here without a redraw.
             try:
-                with skip_appearance_redraw(rebuild_roots):
+                with skip_appearance_redraw(self._appearance_skip_roots()):
                     ctk.set_appearance_mode(self._theme)
             except Exception:
                 pass
@@ -102,7 +105,8 @@ class AppearanceMixin:
         # Rebuild the shell chrome from the new palette. This also switches
         # the navigation shell (sidebar, rail or top dock) and the top bar
         # when the look changes. Hidden pages, and the hidden queue, benchmark
-        # and resolver views, are rebuilt for the new palette in idle time.
+        # and resolver views, are rebuilt or retinted for the new palette in
+        # idle time.
         try:
             self._build_shell()
         except Exception:

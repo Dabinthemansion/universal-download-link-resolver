@@ -282,6 +282,44 @@ class ThemePaletteTests(unittest.TestCase):
             self.assertEqual(normalize_accent(value), "ember")  # type: ignore[arg-type]
 
 
+class AppearanceSkipRootTests(unittest.TestCase):
+    def test_hidden_benchmark_page_is_skipped_during_mode_change(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver.appearance import AppearanceMixin
+
+        pages = {
+            "overview": object(),
+            "benchmark": object(),
+            "queue": object(),
+            "settings": object(),
+        }
+        fake = SimpleNamespace(
+            _pages=pages,
+            _active_tab="overview",
+            _overview_rebuild_pending=False,
+        )
+        roots = AppearanceMixin._appearance_skip_roots(fake)
+        self.assertIn(pages["benchmark"], roots)
+        self.assertIn(pages["queue"], roots)
+        self.assertIn(pages["settings"], roots)
+        self.assertNotIn(pages["overview"], roots)
+        # The visible page always redraws for the mode change.
+        fake._active_tab = "benchmark"
+        roots = AppearanceMixin._appearance_skip_roots(fake)
+        self.assertNotIn(pages["benchmark"], roots)
+        self.assertNotIn(pages["overview"], roots)
+        # A hidden Overview page is skipped when its rebuild is pending; the
+        # show or idle pass rebuilds it for the new palette.
+        fake._overview_rebuild_pending = True
+        self.assertIn(pages["overview"], AppearanceMixin._appearance_skip_roots(fake))
+        fake._active_tab = "queue"
+        roots = AppearanceMixin._appearance_skip_roots(fake)
+        self.assertNotIn(pages["queue"], roots)
+        self.assertIn(pages["benchmark"], roots)
+        self.assertIn(pages["overview"], roots)
+
+
 class LookPreferenceTests(unittest.TestCase):
     def setUp(self) -> None:
         self._temp = tempfile.TemporaryDirectory(prefix="vfr-look-prefs-")
