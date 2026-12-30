@@ -844,7 +844,7 @@ Live manager checks (December 30, 2026):
 - **Cyberdrop-DL 10.18.0:** detection now finds `%APPDATA%\Python\Python313\Scripts\cyberdrop-dl.exe`; the handoff launched the CLI, which skipped the local `127.0.0.1` test URL as an unsupported host (exit 0, `Unsupported: 1`). A supported-host download was not tested, so it stays labelled **Untested in this release**. The PyPI `cyberdrop-dl` 10.18.0 package failed on import; `cyberdrop-dl-patched` 10.18.0 runs.
 - **Varia 2026.11.16:** not verified. The latest release crashed on first run (`application_window` error), its local handoff listener fails with a `myapp` error, and its source does not handle `varia://` links (support is only in later Varia source). It stays labelled **Untested in this release**.
 - **Fixes from this pass:** Gopeed command no longer passes `--format json`; Gopeed auto-detection reports the desktop app as unusable and needs the CLI; Plexo is launched with its install folder as the working directory; Cyberdrop-DL detection finds the `%APPDATA%\Python\Python313\Scripts` user install. Automatic detection of Aria2 Next and Surge worked when the winget Links folder was on `PATH`.
-- **Limits:** the packaged executable was not rebuilt for this pass, and the UI smoke test was not rerun after the label changes. Benchmark and handoff checks ran from source. Handoff tests for Rayburst and Brisk needed a click in their own windows; Plexo and Cyberdrop-DL did not complete a download in this pass.
+- **Limits:** the packaged executable was not rebuilt in this pass; it was rebuilt afterward (see **Rebuilt executable (December 30, 2026, after commit `8b4b8ff`)**). The UI smoke test was not rerun right after the label changes. Benchmark and handoff checks ran from source. Handoff tests for Rayburst and Brisk needed a click in their own windows; Plexo and Cyberdrop-DL did not complete a download in this pass.
 
 Performance pass (December 30, 2026):
 
@@ -857,7 +857,7 @@ Performance pass (December 30, 2026):
   - Download-manager detection (`list_manager_info`): 70–100 ms before, 14–17 ms after.
   - Tab switches stay at 8–46 ms; idle CPU after the background warm-up is about 0.6% of one core.
 - **Not changed:** the first resize step is still about 445 ms, and the paced background warm-up still ends about 8 s after start.
-- **Checks:** 8 new tests (6 in `tests\test_tk_speedups.py` and 2 batch `PATH` lookup tests in `tests\test_download_managers.py`); all **555 unit tests** pass and the source `--self-test` passes all 9 checks. The packaged executable was not rebuilt.
+- **Checks:** 8 new tests (6 in `tests\test_tk_speedups.py` and 2 batch `PATH` lookup tests in `tests\test_download_managers.py`); all **555 unit tests** pass and the source `--self-test` passes all 9 checks. The packaged executable was rebuilt afterward; see **Rebuilt executable (December 30, 2026, after commit `8b4b8ff`)**.
 
 `tools/ui_smoke.py` passes all **41 checks**.
 
@@ -1044,6 +1044,10 @@ Queue panel handler mixin (December 27, 2026, after the `v2.2.0-pre.3` tag):
 Rebuilt executable (December 29, 2026, after the `v2.2.0-pre.5` tag):
 
 - **Rebuilt executable:** `dist\Universal Download Link Resolver.exe` is 20,895,632 bytes (19.9 MiB), SHA-256 `f950b5365bd40d88911d2d988e8db5ddcbc0eb692c8333b9262cc96334d1c510`. It was built from commit `5f6fc48` on `pre-release/v2.2.0` with PyInstaller 6.22.3 on Python 3.15.0 and includes the shared manager rules table and shared helpers across all sixteen download managers, the updated README manager tables and notes that mark untested, handoff-only and copy-only integrations, and all changes from `62a6b49`. All **545 unit tests** passed on `5f6fc48`, `tools\ui_smoke.py` passed all **41 checks**, and the packaged `--self-test` passed all **9 checks** (version 2.2.0, `frozen=true`) both in place and from a copied clean folder with a stripped environment. This rebuild changed `dist\` only; `release/` was not changed, and nothing was pushed; `origin/pre-release/v2.2.0` is still at `2e33811`.
+
+Rebuilt executable (December 30, 2026, after commit `8b4b8ff`):
+
+- **Rebuilt executable:** `dist\Universal Download Link Resolver.exe` is 20,909,390 bytes (19.9 MiB), SHA-256 `009cf0f47c19210881ff271c15d60d77addd7570ab379ae04af3aeb093994db2`. It was built from commit `8b4b8ff` on `pre-release/v2.2.0` with PyInstaller 6.22.3 on Python 3.15.0 and includes the performance pass (runtime CustomTkinter draw wrappers, fewer hidden-page repaints on theme changes, one shared `PATH` index for manager detection), the live download-manager check status updates and adapter fixes, and all changes from `5f6fc48`. The bundled `PYZ` archive holds `vikingfile_resolver.tk_speedups`. All **555 unit tests** passed on `8b4b8ff`, `tools\ui_smoke.py` passed all **41 checks**, and the packaged `--self-test` passed all **9 checks** (version 2.2.0, `frozen=true`) both in place and from a copied clean folder with a stripped environment (standard Windows variables only). This rebuild changed `dist\` only; `release/` was not changed, and nothing was pushed; `origin/pre-release/v2.2.0` is still at `2e33811`.
 
 <!-- release-record:v2.2.0-pre.4:start -->
 Release record `v2.2.0-pre.4` (published December 29, 2026):
