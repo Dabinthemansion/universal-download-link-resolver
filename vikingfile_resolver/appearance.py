@@ -1,8 +1,8 @@
 """Look, theme and accent switching for the main window.
 
-``AppearanceMixin`` changes the look, theme and accent, rebuilds the shell
-and retints or rebuilds every page from the new palette. It is mixed into
-``ui.App``; the look definitions themselves live in ``theme.py``.
+``AppearanceMixin`` changes the look, theme and accent, recolours or rebuilds
+the shell and retints or rebuilds every page from the new palette. It is
+mixed into ``ui.App``; the look definitions themselves live in ``theme.py``.
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ class AppearanceMixin:
         return look_palette(self._look) if self._look != "classic" else None
 
     def _appearance_skip_roots(self) -> list[object]:
-        """Pages that get the new mode without a redraw because their new palette follows."""
+        """Widgets that get the new mode without a redraw because their new palette follows."""
         roots: list[object] = []
         for page_key, page in getattr(self, "_pages", {}).items():
             # A hidden page updates later. The visible Benchmark page is the
@@ -57,6 +57,12 @@ class AppearanceMixin:
                 # A hidden Overview page is retinted unless its style changed.
                 continue
             roots.append(page)
+        # The shell chrome is rebuilt or recoloured right after the mode
+        # change, so it must not redraw for the mode first.
+        for attr in ("topbar", "_nav_host", "nav_dock_slot"):
+            widget = getattr(self, attr, None)
+            if widget is not None:
+                roots.append(widget)
         return roots
 
     def _apply_appearance(
@@ -107,15 +113,27 @@ class AppearanceMixin:
             except Exception:
                 pass
             self._ctk_mode = self._theme
-        # Rebuild the shell chrome from the new palette. This also switches
-        # the navigation shell (sidebar, rail or top dock) and the top bar
-        # when the look changes. Hidden pages, and the hidden queue, benchmark
-        # and resolver views, are rebuilt or retinted for the new palette in
-        # idle time.
-        try:
-            self._build_shell()
-        except Exception:
-            log.exception("Shell rebuild failed")
+        # Recolour the existing shell chrome when the look style did not
+        # change: a light/dark or accent switch keeps the same navigation and
+        # top bar widgets, so configuring them is cheaper than rebuilding
+        # them. A look change can alter the navigation shell (sidebar, rail or
+        # top dock), control radii and the top bar, so rebuild it.
+        shell_retinted = False
+        if style_changed or getattr(self, "topbar", None) is None:
+            try:
+                self._build_shell()
+            except Exception:
+                log.exception("Shell rebuild failed")
+        else:
+            try:
+                self._retint_shell(mapping)
+                shell_retinted = True
+            except Exception:
+                log.exception("Shell recolour failed")
+                try:
+                    self._build_shell()
+                except Exception:
+                    log.exception("Shell rebuild failed")
         for notice_name in ("clipboard_notice", "update_notice"):
             notice = getattr(self, notice_name, None)
             if notice is None:
@@ -141,11 +159,12 @@ class AppearanceMixin:
             self.configure(fg_color=c["bg"])
         except Exception:
             pass
-        for widget_name, role in (
-            ("main_host", "bg"),
-            ("tab_host", "bg"),
-            ("nav_dock_slot", "bg"),
-        ):
+        host_widgets = [("main_host", "bg"), ("tab_host", "bg")]
+        if not shell_retinted:
+            # A recoloured shell already has its new host colours; configuring
+            # these frames again would pass the background to every child.
+            host_widgets.append(("nav_dock_slot", "bg"))
+        for widget_name, role in host_widgets:
             widget = getattr(self, widget_name, None)
             if widget is not None:
                 try:
@@ -153,7 +172,7 @@ class AppearanceMixin:
                 except Exception:
                     pass
         nav_host = getattr(self, "_nav_host", None)
-        if nav_host is not None:
+        if nav_host is not None and not shell_retinted:
             try:
                 nav_host.configure(
                     fg_color=c["sidebar"] if self._style["shell"] == "sidebar" else c["bg"]

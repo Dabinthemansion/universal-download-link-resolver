@@ -1687,10 +1687,26 @@ def main() -> int:
         app.update()
         print("PASS Looks switch the shell and palette, keep the resolver link and return to Classic")
 
-        # A theme switch rebuilds hidden pages in idle time before they are shown.
+        # A theme switch recolours the classic shell in place and rebuilds hidden pages in idle time.
+        shell_before = (
+            app.topbar,
+            app.look_menu,
+            app.theme_toggle_button,
+            app._nav_canvases["overview"],
+        )
         app.toggle_theme()
         assert app._theme_pending, "hidden pages should wait for their idle rebuild"
         app.update()
+        assert (
+            app.topbar,
+            app.look_menu,
+            app.theme_toggle_button,
+            app._nav_canvases["overview"],
+        ) == shell_before, "theme toggle rebuilt the shell"
+        shell_palette = palette_for(app._theme, app._accent)
+        assert app.topbar.cget("fg_color").upper() == shell_palette["topbar"].upper()
+        assert app.look_menu.cget("fg_color").upper() == shell_palette["panel_alt"].upper()
+        assert app._nav_canvases["overview"].cget("bg").upper() == shell_palette["sidebar"].upper()
         assert app._active_tab == "overview"
         deadline = time.time() + 40.0
         while time.time() < deadline and (

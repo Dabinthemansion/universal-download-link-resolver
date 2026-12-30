@@ -22,6 +22,7 @@ from .theme import (
     LOOK_LABELS,
     RADIUS_CONTROL,
     draw_brand_mark,
+    retint_tree,
     rounded_rect,
 )
 from .ui_kit import ChangeGuard, glass_frame
@@ -122,6 +123,26 @@ class ShellMixin:
             self._build_nav_side(rail=shell == "rail")
         self._build_topbar()
         self._place_shell()
+        self._update_theme_button()
+        self._update_topbar()
+        self.after_idle(self._draw_all_nav)
+
+    def _retint_shell(self, mapping: dict[str, str]) -> None:
+        """Recolour the existing navigation and top bar in place.
+
+        Used when the look style did not change, so the same shell widgets can
+        stay. Canvas-drawn parts are redrawn; the navigation draw guards are
+        cleared because their signatures do not include colours.
+        """
+        for root in (
+            getattr(self, "topbar", None),
+            getattr(self, "_nav_host", None),
+            getattr(self, "nav_dock_slot", None),
+        ):
+            if root is not None:
+                retint_tree(root, mapping)
+        self._nav_guards = {}
+        self._draw_brand()
         self._update_theme_button()
         self._update_topbar()
         self.after_idle(self._draw_all_nav)
@@ -578,8 +599,8 @@ class ShellMixin:
                 width = 200
             height = 38
         progress = round(max(0.2, min(1.0, self._nav_progress.get(key, 1.0))), 3) if active else 0.0
-        # The shell is rebuilt on every palette or look change, which clears
-        # these guards. Skip the clear-and-redraw when nothing visible changed.
+        # Every palette or look change clears these guards, which do not
+        # include colours. Skip the clear-and-redraw when nothing visible changed.
         signature = (
             shell,
             width,

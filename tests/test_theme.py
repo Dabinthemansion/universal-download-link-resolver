@@ -331,6 +331,23 @@ class AppearanceSkipRootTests(unittest.TestCase):
         self.assertIn(pages["benchmark"], roots)
         self.assertIn(pages["overview"], roots)
 
+    def test_shell_chrome_is_skipped_during_mode_change(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver.appearance import AppearanceMixin
+
+        topbar, nav_host, dock_slot = object(), object(), object()
+        fake = SimpleNamespace(
+            _pages={},
+            _active_tab="overview",
+            _overview_rebuild_pending=False,
+            topbar=topbar,
+            _nav_host=nav_host,
+            nav_dock_slot=dock_slot,
+        )
+        roots = AppearanceMixin._appearance_skip_roots(fake)
+        self.assertEqual(roots, [topbar, nav_host, dock_slot])
+
     def test_running_benchmark_applies_pending_theme_on_show(self) -> None:
         from types import MethodType, SimpleNamespace
 
@@ -356,7 +373,7 @@ class AppearanceSkipRootTests(unittest.TestCase):
         self.assertIsNone(fake._pending_theme)
 
 
-class RetintTreeDrawTests(unittest.TestCase):
+class _TkRootTestCase(unittest.TestCase):
     """Draw real widgets with a hidden Tk root; skip when no display is available."""
 
     def setUp(self) -> None:
@@ -385,6 +402,8 @@ class RetintTreeDrawTests(unittest.TestCase):
         if not AppearanceModeTracker.app_list:
             AppearanceModeTracker.update_loop_running = False
 
+
+class RetintTreeDrawTests(_TkRootTestCase):
     def test_child_of_frame_draws_once_during_retint(self) -> None:
         import customtkinter as ctk
 
@@ -411,6 +430,67 @@ class RetintTreeDrawTests(unittest.TestCase):
         self.assertEqual(frame.cget("fg_color"), "#333333")
         self.assertEqual(label.cget("bg_color"), "#333333")
         self.assertEqual(label.cget("text_color"), "#444444")
+
+
+class ShellRetintTests(_TkRootTestCase):
+    def test_shell_recolour_keeps_widgets_and_clears_nav_guards(self) -> None:
+        from types import SimpleNamespace
+
+        import customtkinter as ctk
+
+        from vikingfile_resolver.shell import ShellMixin
+        from vikingfile_resolver.ui_kit import ChangeGuard
+
+        topbar = ctk.CTkFrame(self.root, fg_color="#111111")
+        label = ctk.CTkLabel(topbar, text="Hello", bg_color="#111111", text_color="#222222")
+        label.pack()
+        topbar.pack()
+        nav_host = ctk.CTkFrame(
+            self.root, fg_color="#333333", border_color="#444444", border_width=1
+        )
+        nav_host.pack()
+        dock_slot = ctk.CTkFrame(self.root, fg_color="#111111")
+        dock_slot.pack()
+        self.root.update()
+        calls = {"brand": 0, "nav": 0, "theme": 0, "topbar": 0}
+        jobs: list[object] = []
+        fake = SimpleNamespace(
+            topbar=topbar,
+            _nav_host=nav_host,
+            nav_dock_slot=dock_slot,
+            _nav_guards={"overview": ChangeGuard()},
+            _draw_brand=lambda: calls.__setitem__("brand", calls["brand"] + 1),
+            _update_theme_button=lambda: calls.__setitem__("theme", calls["theme"] + 1),
+            _update_topbar=lambda: calls.__setitem__("topbar", calls["topbar"] + 1),
+            after_idle=jobs.append,
+        )
+
+        def draw_all() -> None:
+            calls["nav"] += 1
+
+        fake._draw_all_nav = draw_all
+        ShellMixin._retint_shell(
+            fake,
+            {
+                "#111111": "#555555",
+                "#222222": "#666666",
+                "#333333": "#777777",
+                "#444444": "#888888",
+            },
+        )
+        self.root.update()
+        self.assertIs(fake.topbar, topbar)
+        self.assertEqual(topbar.cget("fg_color"), "#555555")
+        self.assertEqual(label.cget("bg_color"), "#555555")
+        self.assertEqual(label.cget("text_color"), "#666666")
+        self.assertEqual(nav_host.cget("fg_color"), "#777777")
+        self.assertEqual(nav_host.cget("border_color"), "#888888")
+        self.assertEqual(dock_slot.cget("fg_color"), "#555555")
+        self.assertEqual(fake._nav_guards, {})
+        self.assertEqual(calls, {"brand": 1, "nav": 0, "theme": 1, "topbar": 1})
+        self.assertEqual(jobs, [draw_all])
+        jobs[0]()  # type: ignore[operator]
+        self.assertEqual(calls["nav"], 1)
 
 
 class LookPreferenceTests(unittest.TestCase):
