@@ -45,10 +45,13 @@ class AppearanceMixin:
         return look_palette(self._look) if self._look != "classic" else None
 
     def _appearance_skip_roots(self) -> list[object]:
-        """Pages that get the new mode without a redraw because they update later."""
+        """Pages that get the new mode without a redraw because their new palette follows."""
         roots: list[object] = []
         for page_key, page in getattr(self, "_pages", {}).items():
-            if page_key == self._active_tab:
+            # A hidden page updates later. The visible Benchmark page is the
+            # one active page that skips the redraw: apply_theme() retints it
+            # right after the mode change.
+            if page_key == self._active_tab and page_key != "benchmark":
                 continue
             if page_key == "overview" and not self._overview_rebuild_pending:
                 # A hidden Overview page is retinted unless its style changed.
@@ -91,11 +94,13 @@ class AppearanceMixin:
                     self.focus_set()
             except Exception:
                 pass
-            # Hidden pages below are rebuilt or retinted for the new palette in
-            # idle time (or on their next show). Do not redraw their old widgets
-            # for the mode change first: only the widgets that stay visible need
-            # it. The hidden Benchmark page is retinted with retint_tree(), so it
-            # also gets the new stored mode here without a redraw.
+            # Pages below are rebuilt or retinted for the new palette next:
+            # hidden pages in idle time (or on their next show), and the
+            # visible Benchmark page in benchmark_panel.apply_theme() right
+            # after this mode change. Do not redraw their old widgets for the
+            # mode change first: the retint or rebuild does the work once. The
+            # Benchmark page is retinted with retint_tree(), so it also gets
+            # the new stored mode here without a redraw.
             try:
                 with skip_appearance_redraw(self._appearance_skip_roots()):
                     ctk.set_appearance_mode(self._theme)

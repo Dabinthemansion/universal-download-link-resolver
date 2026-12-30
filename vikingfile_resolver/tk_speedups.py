@@ -54,10 +54,11 @@ def _under_skipped_root(widget: object) -> bool:
 class skip_appearance_redraw:
     """Context manager: update the mode of widgets below these roots without redrawing.
 
-    Hidden pages that are about to be rebuilt for the new palette are marked
+    Hidden pages that are about to be rebuilt for the new palette, and a
+    visible Benchmark page that is about to be retinted for it, are marked
     with this manager during ``ctk.set_appearance_mode``. Their widgets get the
-    new stored mode, but the old widgets are not redrawn because the rebuild
-    creates fresh widgets in the new mode. This avoids redrawing a page twice.
+    new stored mode, but they are not redrawn because the rebuild or retint
+    that follows sets the new colors. This avoids redrawing a page twice.
     """
 
     def __init__(self, roots: object) -> None:

@@ -298,15 +298,37 @@ class AppearanceSkipRootTests(unittest.TestCase):
         self.assertIn(pages["benchmark"], roots)
         self.assertIn(pages["queue"], roots)
         self.assertNotIn(pages["overview"], roots)
-        # The active page redraws; a hidden Overview page is skipped only
+        # Another active page redraws; a hidden Overview page is skipped only
         # when its style rebuild is pending.
-        fake._active_tab = "benchmark"
+        fake._active_tab = "queue"
         roots = AppearanceMixin._appearance_skip_roots(fake)
-        self.assertNotIn(pages["benchmark"], roots)
-        self.assertIn(pages["queue"], roots)
+        self.assertNotIn(pages["queue"], roots)
+        self.assertIn(pages["benchmark"], roots)
         self.assertNotIn(pages["overview"], roots)
         fake._overview_rebuild_pending = True
         self.assertIn(pages["overview"], AppearanceMixin._appearance_skip_roots(fake))
+
+    def test_active_benchmark_page_is_skipped_during_mode_change(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver.appearance import AppearanceMixin
+
+        pages = {key: object() for key in ("overview", "benchmark", "queue")}
+        fake = SimpleNamespace(
+            _pages=pages,
+            _active_tab="benchmark",
+            _overview_rebuild_pending=False,
+        )
+        roots = AppearanceMixin._appearance_skip_roots(fake)
+        # apply_theme() retints the active Benchmark page right after the
+        # mode change, so its old widgets do not redraw for the mode first.
+        self.assertIn(pages["benchmark"], roots)
+        self.assertIn(pages["queue"], roots)
+        self.assertNotIn(pages["overview"], roots)
+        fake._overview_rebuild_pending = True
+        roots = AppearanceMixin._appearance_skip_roots(fake)
+        self.assertIn(pages["benchmark"], roots)
+        self.assertIn(pages["overview"], roots)
 
     def test_running_benchmark_applies_pending_theme_on_show(self) -> None:
         from types import MethodType, SimpleNamespace
