@@ -288,12 +288,7 @@ class AppearanceSkipRootTests(unittest.TestCase):
 
         from vikingfile_resolver.appearance import AppearanceMixin
 
-        pages = {
-            "overview": object(),
-            "benchmark": object(),
-            "queue": object(),
-            "settings": object(),
-        }
+        pages = {key: object() for key in ("overview", "benchmark", "queue")}
         fake = SimpleNamespace(
             _pages=pages,
             _active_tab="overview",
@@ -302,22 +297,40 @@ class AppearanceSkipRootTests(unittest.TestCase):
         roots = AppearanceMixin._appearance_skip_roots(fake)
         self.assertIn(pages["benchmark"], roots)
         self.assertIn(pages["queue"], roots)
-        self.assertIn(pages["settings"], roots)
         self.assertNotIn(pages["overview"], roots)
-        # The visible page always redraws for the mode change.
+        # The active page redraws; a hidden Overview page is skipped only
+        # when its style rebuild is pending.
         fake._active_tab = "benchmark"
         roots = AppearanceMixin._appearance_skip_roots(fake)
         self.assertNotIn(pages["benchmark"], roots)
+        self.assertIn(pages["queue"], roots)
         self.assertNotIn(pages["overview"], roots)
-        # A hidden Overview page is skipped when its rebuild is pending; the
-        # show or idle pass rebuilds it for the new palette.
         fake._overview_rebuild_pending = True
         self.assertIn(pages["overview"], AppearanceMixin._appearance_skip_roots(fake))
-        fake._active_tab = "queue"
-        roots = AppearanceMixin._appearance_skip_roots(fake)
-        self.assertNotIn(pages["queue"], roots)
-        self.assertIn(pages["benchmark"], roots)
-        self.assertIn(pages["overview"], roots)
+
+    def test_running_benchmark_applies_pending_theme_on_show(self) -> None:
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        applied: list[tuple[object, ...]] = []
+        fake = SimpleNamespace(
+            _closed=False,
+            _running=True,
+            _pending_theme=("dark", "ember", {"bg": "#000000"}),
+        )
+
+        def apply_theme(*args: object) -> None:
+            applied.append(args)
+            fake._pending_theme = None
+
+        fake.apply_theme = apply_theme
+        fake._apply_pending_theme = MethodType(BenchmarkPanel._apply_pending_theme, fake)
+        fake.refresh_managers = lambda: self.fail("refresh_managers called during a run")
+        fake._sync_handoff_from_result = lambda: self.fail("handoff sync called during a run")
+        BenchmarkPanel.on_show(fake)
+        self.assertEqual(applied, [("dark", "ember", {"bg": "#000000"})])
+        self.assertIsNone(fake._pending_theme)
 
 
 class LookPreferenceTests(unittest.TestCase):

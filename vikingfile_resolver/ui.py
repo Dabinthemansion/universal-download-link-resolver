@@ -817,8 +817,8 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             return
         if key == "benchmark":
             if getattr(page, "_running", False):
-                # Keep the pending theme on the panel; on_show() applies it
-                # when the run ends.
+                # Keep the pending theme on the panel; on_show() or the
+                # run-end handlers apply it.
                 self._theme_pending.add(key)
                 return
             try:

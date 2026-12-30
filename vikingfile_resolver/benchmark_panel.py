@@ -1903,6 +1903,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._render_dashboard()
         self._render_details()
         self._update_action_buttons()
+        self._apply_pending_theme()
 
     def _handle_runner_done(self, session: BenchmarkSession) -> None:
         self._running = False
@@ -1932,6 +1933,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             )
         self.graph_caption.configure(text="Live: finished")
         self.progress_bar.set(0.0 if session.cancelled and not session.fastest_ids else 1.0)
+        self._apply_pending_theme()
 
     # ------------------------------------------------------------------ display
     def _apply_session(
@@ -2631,16 +2633,24 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             return
         self._pending_theme = (theme, accent, dict(palette) if palette is not None else None)
 
-    def on_show(self) -> None:
-        if self._closed or self._running:
-            return
+    def _apply_pending_theme(self) -> None:
+        """Apply a deferred palette change now, if one is pending."""
         pending = getattr(self, "_pending_theme", None)
-        if pending is not None:
-            self._pending_theme = None
-            try:
-                self.apply_theme(*pending)
-            except Exception:
-                log.exception("Benchmark panel theme update failed")
+        if pending is None or self._closed:
+            return
+        try:
+            self.apply_theme(*pending)
+        except Exception:
+            log.exception("Benchmark panel theme update failed")
+
+    def on_show(self) -> None:
+        if self._closed:
+            return
+        # Apply the deferred palette even while a run is in progress; the
+        # run-end handlers apply it too if the page stayed hidden.
+        self._apply_pending_theme()
+        if self._running:
+            return
         self.refresh_managers()
         self._sync_handoff_from_result()
 
