@@ -556,7 +556,7 @@ def main() -> int:
         assert "Copy URL only" in panel.manager_capability_labels["downthemall"].cget("text")
         assert panel._can_handoff.get("downthemall") is False
         assert panel.manager_checkboxes["downthemall"].cget("state") == "disabled"
-        assert "not live-tested" in panel.manager_capability_labels["idm"].cget("text")
+        assert "not live-tested" not in panel.manager_capability_labels["idm"].cget("text")
         assert "downthemall" not in panel._label_to_manager.values()
         print("PASS Benchmark tab opens with all 16 manager rows and FDM marked handoff-only")
 
@@ -570,7 +570,7 @@ def main() -> int:
         assert panel.manager_checkboxes["idm"].cget("state") == "normal"
         assert panel.manager_vars["idm"].get() is True
         assert "manual path" in panel.manager_status_labels["idm"].cget("text")
-        assert "Untested in this release" in panel.manager_status_labels["idm"].cget("text")
+        assert "Untested in this release" not in panel.manager_status_labels["idm"].cget("text")
         assert panel._store.load_settings()["manager_paths"].get("idm") == str(fake_idm)
         panel.path_vars["idm"].set("")
         panel._apply_paths_from_entries(force_refresh=True)
@@ -836,7 +836,8 @@ def main() -> int:
         assert qpanel.default_manager_var.get() == "Auto (recommended)"
         assert len(qpanel.default_manager_menu.cget("values")) == len(MANAGER_ORDER) + 1
         assert "Auto (recommended)" in qpanel.default_manager_menu.cget("values")
-        assert "Internet Download Manager (untested)" in qpanel.default_manager_menu.cget("values")
+        assert "Internet Download Manager" in qpanel.default_manager_menu.cget("values")
+        assert "Internet Download Manager (untested)" not in qpanel.default_manager_menu.cget("values")
         assert qpanel.routing_pref_var.get() == "Balanced"
         assert "Auto routing" in qpanel.routing_hint.cget("text")
         assert "Program paths come from the Benchmark tab." in qpanel.managers_status.cget("text")

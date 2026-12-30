@@ -89,7 +89,9 @@ class VariaManager(DownloadManager):
             "single-instance port on 127.0.0.1:54682; the app starts Varia if needed. "
             "The optional filename is passed. Varia opens its add-download flow and uses its "
             "own folder and connection settings; HTTP headers, pause control and unattended "
-            "benchmarking are not available. Not live-tested in this release."
+            "benchmarking are not available. Not live-tested in this release: the latest "
+            "Varia release (2026.11.16) does not handle varia:// links, so this needs a "
+            "newer Varia build with varia:// support."
         ),
     )
 

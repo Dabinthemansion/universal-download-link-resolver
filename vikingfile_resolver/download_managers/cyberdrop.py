@@ -49,8 +49,15 @@ def _common_cyberdrop_paths(env: Mapping[str, str]) -> list[Path]:
         try:
             root = Path(appdata)
             if root.is_dir():
-                for scripts in sorted(root.glob("Python*/Scripts/cyberdrop-dl.exe")):
-                    candidates.append(scripts)
+                # pip --user on Windows installs to
+                # %APPDATA%\Python\Python3xx\Scripts and, on some setups,
+                # %APPDATA%\Python\Scripts.
+                for pattern in (
+                    "Python*/Scripts/cyberdrop-dl.exe",
+                    "Python/Python*/Scripts/cyberdrop-dl.exe",
+                ):
+                    for scripts in sorted(root.glob(pattern)):
+                        candidates.append(scripts)
         except OSError:
             pass
     return candidates
@@ -98,11 +105,13 @@ class CyberdropManager(DownloadManager):
         resume=False,
         live_verified=False,
         note=(
-            "Cyberdrop-DL CLI: cyberdrop-dl download --download-folder folder URL. It is a "
-            "site-specific bulk downloader for its supported hosts, not a general direct-link "
-            "manager. Only the URL and base output folder are passed; filename, HTTP headers, "
-            "connection limits and unattended benchmarking are not supported. Completion is "
-            "not reported to the queue. Not live-tested in this release."
+            "Cyberdrop-DL CLI (install cyberdrop-dl-patched, not cyberdrop-dl): "
+            "cyberdrop-dl download --download-folder folder URL. It is a site-specific bulk "
+            "downloader for its supported hosts, not a general direct-link manager. Only the "
+            "URL and base output folder are passed; filename, HTTP headers, connection limits "
+            "and unattended benchmarking are not supported. Completion is not reported to the "
+            "queue. Not live-tested for supported hosts: a local test link is skipped as an "
+            "unsupported host."
         ),
     )
 
@@ -132,8 +141,8 @@ class CyberdropManager(DownloadManager):
         )
         directory = ensure_directory(task.download_dir)
         notes = [
-            "Cyberdrop-DL is not live-tested in this release. It runs as a separate background batch process with its console output hidden; check the download folder for results and errors.",
-            "Cyberdrop-DL supports only its documented site list. The URL may be rejected if the host is not supported.",
+            "Cyberdrop-DL runs as a separate background batch process with its console output hidden; check the download folder for results and errors. It skips links to hosts it does not support.",
+            "Cyberdrop-DL supports only its documented site list; a supported-host download was not live-tested.",
             "Only the URL and base output folder were passed. Cyberdrop-DL chooses filenames and subfolders, uses its own headers and connection settings, and does not report completion to the queue.",
         ]
         return HandoffResult(

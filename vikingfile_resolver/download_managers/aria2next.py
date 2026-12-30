@@ -80,12 +80,12 @@ class Aria2NextManager(Aria2Manager):
         download_dir=True,
         connections=True,
         resume=True,
-        live_verified=False,
+        live_verified=True,
         note=(
             "Aria2 Next keeps aria2's command line and JSON-RPC interface. Folder, filename, "
             "allowed HTTP headers, connection count and per-download speed limit are passed. "
             "Resume is tested with --continue=true, --state-save-interval=1 and a trial "
-            "--state-dir. Not live-tested in this release."
+            "--state-dir. Live-tested with Aria2 Next 3.1.5 (full and resume runs)."
         ),
     )
 
@@ -122,7 +122,7 @@ class Aria2NextManager(Aria2Manager):
         directory = ensure_directory(task.download_dir)
         destination = directory / task.filename if task.filename else directory
         notes = [
-            "Aria2 Next is not live-tested in this release. Check Aria2 Next or the download folder for the result.",
+            "Check Aria2 Next or the download folder for the result.",
             "Aria2 Next runs in the background with aria2-compatible options. It may rename the file if a file with that name already exists.",
         ]
         if task.headers:
@@ -168,8 +168,5 @@ class Aria2NextManager(Aria2Manager):
         ]
         driver = _Aria2NextDriver(
             command, output_path=output_path, cwd=directory, env=env
-        )
-        driver.add_note(
-            "Aria2 Next is not live-tested in this release; benchmarking is covered only by tests with fake executables."
         )
         return driver

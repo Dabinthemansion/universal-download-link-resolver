@@ -11,6 +11,7 @@ import logging
 
 import customtkinter as ctk
 
+from .tk_speedups import skip_appearance_redraw
 from .theme import (
     RADIUS_CONTROL,
     build_retint_map,
@@ -50,7 +51,15 @@ class AppearanceMixin:
         sync_queue_store: bool = True,
     ) -> None:
         """Re-theme the shell and every page without touching functional state."""
-        self._style = look_style(self._look)
+        new_style = look_style(self._look)
+        style_changed = new_style != getattr(self, "_style", None)
+        self._style = new_style
+        # The Overview page only needs a full rebuild when the card and shell
+        # style changed. A plain theme or accent change retints its existing
+        # widgets. Remember a pending rebuild while the page is hidden.
+        self._overview_rebuild_pending = bool(
+            getattr(self, "_overview_rebuild_pending", False) or style_changed
+        )
         set_active_look(self._look)
         c = self._active_palette()
         look_pal = self._look_palette_arg()
@@ -70,8 +79,23 @@ class AppearanceMixin:
                     self.focus_set()
             except Exception:
                 pass
+            # Hidden pages below are rebuilt for the new palette in idle time
+            # (or on their next show). Do not redraw their old widgets for the
+            # mode change first: only the widgets that stay loaded need it.
+            rebuild_roots: list[object] = []
+            for page_key, page in getattr(self, "_pages", {}).items():
+                if page_key == self._active_tab:
+                    continue
+                if page_key == "benchmark":
+                    # A hidden Benchmark page is retinted, not rebuilt.
+                    continue
+                if page_key == "overview" and not self._overview_rebuild_pending:
+                    # A hidden Overview page is retinted unless its style changed.
+                    continue
+                rebuild_roots.append(page)
             try:
-                ctk.set_appearance_mode(self._theme)
+                with skip_appearance_redraw(rebuild_roots):
+                    ctk.set_appearance_mode(self._theme)
             except Exception:
                 pass
             self._ctk_mode = self._theme
@@ -175,13 +199,18 @@ class AppearanceMixin:
             try:
                 if page is getattr(self, "overview_panel", None):
                     if page is active_page:
-                        # Overview rebuilds from the palette when visible so
-                        # card and shell style changes appear at once.
-                        page.apply_palette(c, rebuild=True)
+                        # Overview rebuilds only when the look style changed.
+                        page.apply_palette(
+                            c,
+                            rebuild=bool(
+                                getattr(self, "_overview_rebuild_pending", False)
+                            ),
+                        )
                         page._palette_dirty = False
+                        self._overview_rebuild_pending = False
                     else:
-                        # Hidden Overview rebuilds from the new palette when
-                        # it is shown, or in idle time before that.
+                        # Hidden Overview takes the new palette when it is
+                        # shown, or in idle time before that.
                         page._palette_dirty = True
                 elif page is active_page:
                     page.apply_palette(c)

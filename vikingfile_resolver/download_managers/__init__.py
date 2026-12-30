@@ -28,6 +28,7 @@ from .base import (
     sanitize_error_text,
     sanitize_filename,
     sanitize_headers,
+    shared_path_scan,
     validate_download_url,
 )
 from .brisk import BriskManager
@@ -243,15 +244,16 @@ def list_manager_info(
 ) -> list[ManagerInfo]:
     """Detect every manager, applying per-manager manual paths."""
     paths = manual_paths or {}
-    return [
-        get_manager_info(
-            manager_id,
-            manual_path=paths.get(manager_id),
-            env=env,
-            use_registry=use_registry,
-        )
-        for manager_id in _ORDER
-    ]
+    with shared_path_scan(env):
+        return [
+            get_manager_info(
+                manager_id,
+                manual_path=paths.get(manager_id),
+                env=env,
+                use_registry=use_registry,
+            )
+            for manager_id in _ORDER
+        ]
 
 
 def send_with_manager(

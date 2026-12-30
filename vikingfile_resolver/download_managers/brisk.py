@@ -111,13 +111,13 @@ class BriskManager(DownloadManager):
         download_dir=False,
         connections=False,
         resume=False,
-        live_verified=False,
+        live_verified=True,
         note=(
             "Brisk receives the link, optional filename, Referer and User-Agent through its "
             "local browser-extension listener on 127.0.0.1:3020. Brisk uses its own folder, "
             "connection and other header settings, and must be running with the default "
             "extension port (the app starts Brisk when needed). Completion is not reported. "
-            "Not live-tested in this release."
+            "Live-tested with Brisk 2.5.0: add-download dialog and file download verified."
         ),
     )
 
@@ -183,7 +183,7 @@ class BriskManager(DownloadManager):
                 code="brisk_rejected",
             )
         notes = [
-            "Brisk is not live-tested in this release. Check Brisk for the download window or errors.",
+            "Check Brisk for the download window or errors.",
             "Brisk uses its own folder and connection settings; the app does not pass them. Completion is not reported to the queue.",
         ]
         if any(name not in {"Referer", "User-Agent"} for name, _value in task.headers):

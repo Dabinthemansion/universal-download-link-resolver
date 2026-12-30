@@ -49,6 +49,7 @@ from .queue_panel import QueuePanel
 from .queue_store import QueueStore
 from .resolver import ResolveOptions, Resolver, normalize_url, redact_url
 from .shell import ShellMixin
+from .tk_speedups import install_tk_speedups
 from .ui_kit import ChangeGuard, glass_frame, primary_button, secondary_button, section_header
 from .theme import (
     FONT_DISPLAY,
@@ -72,6 +73,11 @@ from .theme import (
 from .updates import ReleaseEntry, UpdateCheck, check_for_update
 
 log = logging.getLogger(__name__)
+
+# Remove the nested idle flushes of the CustomTkinter 6.0.0 widget draws before
+# any widget exists. This makes page builds, scrolling and theme switches
+# several times faster; see tk_speedups.py.
+install_tk_speedups()
 
 def _asset_path(*parts: str) -> Path:
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
@@ -176,6 +182,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._warm_content_key: str | None = None
         self._warm_skipped: set[str] = set()
         self._theme_pending: set[str] = set()
+        self._overview_rebuild_pending = False
         self._nav_canvases: dict[str, tk.Canvas] = {}
         self.tab_buttons: dict[str, object] = self._nav_canvases
         self._nav_hover: str | None = None
@@ -373,6 +380,8 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
                 on_unread_change=self._on_queue_unread,
                 on_theme_change=self._on_queue_theme_change,
                 accent=self._accent,
+                theme=self._theme,
+                palette=self._look_palette_arg(),
             )
             self.queue_panel = page
             try:
@@ -538,9 +547,14 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         if getattr(target_page, "_palette_dirty", False):
             try:
                 if target_page is getattr(self, "overview_panel", None):
-                    # Overview rebuilds from the palette so card and shell
-                    # style changes made while it was hidden appear here.
-                    target_page.apply_palette(self.palette, rebuild=True)
+                    # Overview rebuilds only when the look style changed;
+                    # a plain theme or accent change retints its static
+                    # chrome, which is much faster.
+                    target_page.apply_palette(
+                        self.palette,
+                        rebuild=bool(getattr(self, "_overview_rebuild_pending", False)),
+                    )
+                    self._overview_rebuild_pending = False
                 else:
                     target_page.apply_palette(self.palette)
                 target_page._palette_dirty = False
@@ -816,9 +830,13 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             return
         try:
             if key == "overview":
-                # Overview rebuilds from the palette so card and shell style
-                # changes made while it was hidden appear here.
-                page.apply_palette(self.palette, rebuild=True)
+                # Overview rebuilds only when the look style changed;
+                # a plain theme or accent change retints its static chrome.
+                page.apply_palette(
+                    self.palette,
+                    rebuild=bool(getattr(self, "_overview_rebuild_pending", False)),
+                )
+                self._overview_rebuild_pending = False
             else:
                 page.apply_palette(self.palette)
             page._palette_dirty = False

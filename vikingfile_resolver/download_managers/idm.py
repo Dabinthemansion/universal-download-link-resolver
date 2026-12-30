@@ -123,10 +123,6 @@ class _IdmDriver(ProcessBenchmarkDriver):
             env=env,
         )
         self.add_note(
-            "IDM is not live-tested in this release; its integration is covered only by "
-            "tests with fake executables."
-        )
-        self.add_note(
             "IDM controls the transfer in its own download queue. The command line "
             "does not accept HTTP headers or a connection limit; IDM's own settings apply."
         )
@@ -154,12 +150,12 @@ class IdmManager(DownloadManager):
         download_dir=True,
         connections=False,
         resume=False,
-        live_verified=False,
+        live_verified=True,
         note=(
-            "Not live-tested in this release: IDM is covered only by tests with fake "
-            "executables. Official CLI: idman /n /d URL /p folder /f name. Folder and "
-            "filename are passed; HTTP headers, cookies and connection limits are not "
-            "available through the CLI. Resume tests are skipped."
+            "Official CLI: idman /n /d URL /p folder /f name. Folder and filename are "
+            "passed; HTTP headers, cookies and connection limits are not available through "
+            "the CLI. Resume tests are skipped. Live-tested with a trial install of IDM "
+            "6.43.21.8 (benchmark and handoff)."
         ),
     )
 
@@ -205,7 +201,7 @@ class IdmManager(DownloadManager):
         directory = ensure_directory(task.download_dir)
         destination = directory / task.filename if task.filename else directory
         notes: list[str] = [
-            "IDM is not live-tested in this release. Check the download in IDM yourself.",
+            "Check the download in IDM yourself. IDM may show its Download complete dialog.",
             "IDM uses its own connection settings; the configured connection limit was not passed.",
         ]
         if task.headers:

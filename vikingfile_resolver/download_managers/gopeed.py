@@ -4,6 +4,8 @@ Gopeed's CLI accepts a download directory and a connection count. It does not
 accept a target filename, HTTP headers or a speed limit, so those are not
 claimed. The CLI exits when the transfer ends; benchmarking uses that contract,
 while queue handoffs stay untracked because Gopeed chooses the output name.
+The Gopeed desktop app is a separate Flutter program and is not a CLI; a
+Windows GUI-subsystem executable is reported as installed but not usable.
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from .base import (
     DownloadTask,
     HandoffResult,
     ManagerCapabilities,
+    ManagerDetection,
     ManagerError,
     ProcessBenchmarkDriver,
     ensure_directory,
@@ -56,6 +59,42 @@ def find_gopeed_executable(
     )
 
 
+def _pe_subsystem(path: Path) -> int | None:
+    """Return the Windows PE subsystem value, or None for non-PE files."""
+    try:
+        with open(path, "rb") as handle:
+            dos = handle.read(0x40)
+            if len(dos) != 0x40 or dos[:2] != b"MZ":
+                return None
+            pe_offset = int.from_bytes(dos[0x3C:0x40], "little")
+            if pe_offset <= 0:
+                return None
+            handle.seek(pe_offset)
+            pe = handle.read(94)
+    except (OSError, ValueError):
+        return None
+    if len(pe) < 94 or pe[:4] != b"PE\x00\x00":
+        return None
+    return int.from_bytes(pe[92:94], "little")
+
+
+def _is_gui_executable(path: Path) -> bool:
+    """Return True for a Windows GUI-subsystem program (not a console CLI)."""
+    return _pe_subsystem(path) == 2
+
+
+def _require_gopeed_cli(executable: Path) -> None:
+    if _is_gui_executable(executable):
+        raise ManagerError(
+            "The selected Gopeed program is the desktop app, not the Gopeed CLI.",
+            hint=(
+                "Use the Gopeed CLI build (or build cmd/gopeed from source), then set "
+                "its path or add it to PATH."
+            ),
+            code="gopeed_cli_required",
+        )
+
+
 def build_gopeed_command(
     executable: str | os.PathLike[str],
     url: str,
@@ -63,7 +102,7 @@ def build_gopeed_command(
     download_dir: str | os.PathLike[str],
     connections: int = 4,
 ) -> list[str]:
-    """Build a ``gopeed -D folder -C connections --format json URL`` command."""
+    """Build a ``gopeed -D folder -C connections URL`` command (CLI 2.0.0)."""
     checked_url = validate_download_url(url)
     directory = ensure_directory(download_dir)
     if (
@@ -78,8 +117,6 @@ def build_gopeed_command(
         str(directory),
         "-C",
         str(connections),
-        "--format",
-        "json",
         checked_url,
     ]
 
@@ -93,12 +130,13 @@ class GopeedManager(DownloadManager):
         download_dir=True,
         connections=True,
         resume=False,
-        live_verified=False,
+        live_verified=True,
         note=(
-            "Gopeed CLI: gopeed -D folder -C connections --format json URL. Folder "
+            "Gopeed CLI: gopeed -D folder -C connections URL (Gopeed CLI 2.0.0). Folder "
             "and connection count are passed; filename comes from the link or server. "
             "HTTP headers, speed limits and resume tests are not supported by the CLI. "
-            "Not live-tested in this release."
+            "This integration needs the Gopeed CLI build, not the Gopeed desktop app. "
+            "Live-tested with the Gopeed CLI 2.0.0 built from the official v2.0.0 source."
         ),
     )
 
@@ -110,6 +148,41 @@ class GopeedManager(DownloadManager):
     ) -> Path | None:
         return find_gopeed_executable(env=env, use_registry=use_registry)
 
+    def detection_detail(
+        self,
+        *,
+        env: Mapping[str, str] | None = None,
+        use_registry: bool = True,
+    ) -> ManagerDetection:
+        path = find_gopeed_executable(env=env, use_registry=use_registry)
+        if path is not None and _is_gui_executable(path):
+            return ManagerDetection(
+                path=path,
+                usable=False,
+                note=(
+                    "The Gopeed desktop app was found, but this integration needs the Gopeed "
+                    "CLI. Install the Gopeed CLI build and add gopeed.exe to PATH, or set "
+                    "the CLI path manually."
+                ),
+            )
+        return ManagerDetection(path=path)
+
+    def benchmark_setup_note(self, executable: Path | None) -> str:
+        if executable is not None and _is_gui_executable(Path(executable)):
+            return (
+                "The configured Gopeed program is the desktop app, not the Gopeed CLI. "
+                "Set the Gopeed CLI path to enable benchmarks."
+            )
+        return ""
+
+    def preflight_benchmark(
+        self,
+        executable: Path,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        _require_gopeed_cli(Path(executable))
+
     def send(
         self,
         task: DownloadTask,
@@ -117,6 +190,7 @@ class GopeedManager(DownloadManager):
         executable: Path,
         env: Mapping[str, str] | None = None,
     ) -> HandoffResult:
+        _require_gopeed_cli(executable)
         command = build_gopeed_command(
             executable,
             task.url,
@@ -131,7 +205,7 @@ class GopeedManager(DownloadManager):
         )
         directory = ensure_directory(task.download_dir)
         notes = [
-            "Gopeed is not live-tested in this release. Check Gopeed or the download folder for the result.",
+            "Check Gopeed or the download folder for the result.",
             "Gopeed chooses the output filename from the link or server response; the filename from this app was not passed.",
         ]
         if task.headers:
@@ -153,6 +227,7 @@ class GopeedManager(DownloadManager):
         output_path: Path,
         env: Mapping[str, str] | None = None,
     ) -> BenchmarkDriver:
+        _require_gopeed_cli(executable)
         directory = ensure_directory(output_path.parent)
         command = build_gopeed_command(
             executable,
@@ -167,9 +242,6 @@ class GopeedManager(DownloadManager):
             needs_process_exit=True,
             cwd=directory,
             env=env,
-        )
-        driver.add_note(
-            "Gopeed is not live-tested in this release; benchmarking is covered only by tests with fake executables."
         )
         driver.add_note(
             "Gopeed's CLI has no header or filename option. The benchmark uses the test URL's filename and no HTTP headers."

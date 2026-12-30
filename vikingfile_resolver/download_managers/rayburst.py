@@ -60,13 +60,13 @@ class RayburstManager(DownloadManager):
         download_dir=False,
         connections=False,
         resume=False,
-        live_verified=False,
+        live_verified=True,
         note=(
             "Rayburst receives the final URL as an external-input argument, which opens or "
             "wakes its add-download flow. Folder, filename, headers and connection limits use "
             "Rayburst's own settings; its extension API secret is never read or passed. "
             "Rayburst has no documented unattended CLI benchmark interface. "
-            "Not live-tested in this release."
+            "Live-tested with Rayburst 4.1.4: add-download window and file download verified."
         ),
     )
 
@@ -93,7 +93,7 @@ class RayburstManager(DownloadManager):
             hint="Check the Rayburst program path, or use Copy URL and add the link in Rayburst.",
         )
         notes = [
-            "Rayburst is not live-tested in this release. Confirm the download in Rayburst.",
+            "Confirm the download in Rayburst.",
             "Rayburst opens or wakes its add-download window. Folder, filename, HTTP headers and connection limits are taken from Rayburst's settings, not this app.",
         ]
         return HandoffResult(

@@ -291,3 +291,23 @@ Run from source on the committed code with local loopback files only. Motrix 2.7
 - **Checks at preparation:** all **512 unit tests** pass, `tools\ui_smoke.py` passes all **38 checks**, and the source `--self-test` passes all **9 checks**.
 - **Release folder:** `release/v2.2.0-pre.5/` (ignored by git) holds the executable, source ZIP, notes (`PRE_RELEASE_NOTES.md`), checksums (`SHA256SUMS.txt`), `release.json` facts and publish instructions (`GITHUB_PUBLISH.md`).
 <!-- release-record:v2.2.0-pre.5:end -->
+
+## Live download-manager checks (December 30, 2026)
+
+- Installed the previously untested managers on this Windows 11 computer and ran the app's engine from source against the built-in local benchmark server (4 MiB, 2 MiB/s, 2 connections, 2 repeats) and a local HTTP handoff server (1 MiB, SHA-256 checked).
+- Benchmarks: IDM 6.43.21.8 (trial) 2/2 runs verified; XDM 9.0.13 2/2 runs verified; Aria2 Next 3.1.5 2/2 full and 2/2 resume runs verified; Gopeed CLI 2.0.0 2/2 runs verified.
+- Handoff files verified by SHA-256: IDM, XDM, Gopeed CLI, AB Download Manager 1.12.0, Rayburst 4.1.4 (after **Create**), Brisk 2.5.0 (after **Download**) and Surge 0.13.1 (headless server; `surge ls` showed completed).
+- Plexo 1.0.0: the app started Plexo from its install folder and the bridge accepted and confirmed the link as a pending download. The file was not started or downloaded.
+- Cyberdrop-DL 10.18.0: detection and launch verified; the local test link was skipped as an unsupported host (exit 0, `Unsupported: 1`). A supported-host download was not tested; it stays labelled **Untested in this release**.
+- Varia 2026.11.16: not verified. The latest release crashed on first run (`application_window` error), its receive handler fails with a `myapp` error, and it does not handle `varia://` links; it stays labelled **Untested in this release**.
+- Fixes from this pass: the Gopeed command no longer passes `--format json` (rejected by CLI 2.0.0); Gopeed auto-detection reports the desktop app as unusable and needs the CLI; Plexo is started with its install folder as the working directory; Cyberdrop-DL detection finds `%APPDATA%\Python\Python313\Scripts\cyberdrop-dl.exe`; live-verified status and notes were updated for the managers that passed.
+- Limits: the packaged executable was not rebuilt, and `tools\ui_smoke.py` was not rerun after the label changes. IDM showed its **Download complete** dialog because IDM was already running, so `/q` was not passed. The PyPI `cyberdrop-dl` 10.18.0 package failed on import; `cyberdrop-dl-patched` 10.18.0 runs.
+
+## Performance pass (December 30, 2026)
+
+- Added `vikingfile_resolver/tk_speedups.py`: runtime wrappers for the installed CustomTkinter 6.0.0 draw methods stop nested `update_idletasks()` flushes in scrollbar, option-menu and appearance-mode draws, join scrollbar range changes into one idle redraw, skip equal scrollbar ranges, cancel queued scrollbar redraws across a destroyed page or window subtree, and stop the 30 ms system-theme poll loop while the app controls the theme (it restarts for system mode). Library files are not edited.
+- Theme changes now skip hidden pages that are rebuilt or retinted next, Overview needs a full rebuild only when the look style changes, and the queue panel builds once with the selected look palette.
+- Download-manager detection uses one shared `PATH` index (`shared_path_scan` and `which_from_env` in `download_managers/base.py`) with the same matches and order as `shutil.which`, including extension order, trailing-dot and dot-only `PATHEXT` entries, current-directory precedence and the `NoDefaultCurrentDirectoryInExePath` setting.
+- Measured from source with temporary data folders (Windows 11, Python 3.15.0): window mapped 1.4–1.6 s → 1.06–1.08 s; first build of all eleven pages 3.82–3.86 s → 1.08–1.34 s (Speed Benchmark 1.72 s → 0.31–0.51 s; Download Queue 0.86 s → 0.28–0.33 s; before runs used the existing queue history, after runs used a fresh temporary queue folder); theme switch immediate part 1519 ms → 351–376 ms; detection 70–100 ms → 14–17 ms; idle CPU after warm-up about 0.6% of one core.
+- Tests: 8 new tests (6 in `tests/test_tk_speedups.py`, 2 batch `PATH` lookup tests in `tests/test_download_managers.py`); all **555 unit tests** pass; the source `--self-test` passes all 9 checks. `tools/ui_smoke.py` passes all **41 checks**;
+- Limits: the packaged executable was not rebuilt; the first resize step (about 445 ms) and the paced background warm-up end (about 8 s after start) are unchanged. Timings vary with CPU load and queue size.

@@ -11,6 +11,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, ClassVar, Iterable, Mapping, NoReturn, Sequence
@@ -172,11 +173,13 @@ def launch_detached_process(
     error_message: str,
     hint: str,
     env: Mapping[str, str] | None = None,
+    cwd: str | os.PathLike[str] | None = None,
 ) -> None:
     """Start a hidden background child process for a URL handoff.
 
     On Windows the child gets its own process group so console control events
-    for this app do not stop it.
+    for this app do not stop it. ``cwd`` sets the working directory for
+    programs that must start from their own install folder.
     """
     flags = _creationflags_no_window()
     if os.name == "nt":
@@ -188,6 +191,7 @@ def launch_detached_process(
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             env=manager_environment(env),
+            cwd=cwd,
             close_fds=True,
             creationflags=flags,
         )
@@ -372,6 +376,122 @@ def registry_app_paths(exe_names: Sequence[str]) -> list[Path]:
     return found
 
 
+_PATH_SCAN = threading.local()
+_WINDOWS_DEFAULT_PATHEXT = getattr(shutil, "_WIN_DEFAULT_PATHEXT", ".COM;.EXE;.BAT;.CMD")
+
+
+class _PathScan:
+    """One-pass index of the file names in the directories on a PATH value.
+
+    ``shutil.which`` reads every PATH directory again for each executable
+    name. Detection asks for about 35 names, so the same directories are
+    listed dozens of times. This index lists each directory once and keeps the
+    directory order and extension order that ``shutil.which`` uses, so the
+    result is the same.
+    """
+
+    def __init__(self, path_value: str) -> None:
+        self.path_value = path_value
+        raw_extensions = (os.environ.get("PATHEXT") or _WINDOWS_DEFAULT_PATHEXT).split(
+            os.pathsep
+        )
+        # shutil.which drops empty entries and strips trailing dots, so ".EXE."
+        # becomes ".EXE" and "." becomes "" (a direct, extensionless match).
+        self._extensions = tuple(ext.rstrip(".") for ext in raw_extensions if ext)
+        self._extension_keys = tuple(ext.lower() for ext in self._extensions)
+        # An empty PATH entry means the current directory; keep the standard
+        # lookup for that rare case instead of indexing the working folder.
+        self._plain_lookup = any(not part for part in path_value.split(os.pathsep))
+        self._dirs: list[tuple[str, frozenset[str]]] = []
+        self._curdir_names: frozenset[str] | None = None
+        if self._plain_lookup:
+            return
+        seen: set[str] = set()
+        for directory in path_value.split(os.pathsep):
+            key = os.path.normcase(directory)
+            if key in seen:
+                continue
+            seen.add(key)
+            self._dirs.append((directory, self._scan_directory(directory)))
+
+    @staticmethod
+    def _scan_directory(directory: str) -> frozenset[str]:
+        names: set[str] = set()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    try:
+                        if not entry.is_dir():
+                            names.add(entry.name.lower())
+                    except OSError:
+                        continue
+        except OSError:
+            return frozenset()
+        return frozenset(names)
+
+    def _curdir(self) -> frozenset[str]:
+        if self._curdir_names is None:
+            self._curdir_names = self._scan_directory(os.curdir)
+        return self._curdir_names
+
+    def which(self, name: str) -> str | None:
+        if not isinstance(name, str) or not name:
+            return shutil.which(name, path=self.path_value)
+        if self._plain_lookup or os.path.dirname(name):
+            return shutil.which(name, path=self.path_value)
+        lower = name.lower()
+        if any(lower.endswith(ext) for ext in self._extension_keys):
+            candidates = ((lower, name),)
+        else:
+            candidates = tuple(
+                (lower + key, name + ext)
+                for key, ext in zip(self._extension_keys, self._extensions)
+            )
+        directories = self._dirs
+        if _win_path_needs_curdir(name):
+            # shutil.which puts the current directory in front of PATH for
+            # ordinary executable names on Windows unless the
+            # NoDefaultCurrentDirectoryInExePath setting says otherwise.
+            directories = [(os.curdir, self._curdir()), *directories]
+        for directory, names in directories:
+            for lookup, suffix in candidates:
+                if lookup in names:
+                    return os.path.join(directory, suffix)
+        return None
+
+
+def _win_path_needs_curdir(name: str) -> bool:
+    """Match the ``shutil.which`` rule for checking the current directory."""
+    helper = getattr(shutil, "_win_path_needs_curdir", None)
+    if helper is not None:
+        try:
+            return bool(helper(name, os.F_OK | os.X_OK))
+        except Exception:
+            pass
+    if "NoDefaultCurrentDirectoryInExePath" in os.environ:
+        return False
+    return not any(sep in name for sep in ("\\", "/"))
+
+
+@contextmanager
+def shared_path_scan(env: Mapping[str, str] | None):
+    """Share one PATH index across all manager detections of a batch."""
+    source = os.environ if env is None else env
+    path_value = source.get("PATH", "")
+    if os.name != "nt" or not path_value:
+        yield
+        return
+    previous = getattr(_PATH_SCAN, "active", None)
+    if previous is not None and previous.path_value == path_value:
+        yield
+        return
+    _PATH_SCAN.active = _PathScan(path_value)
+    try:
+        yield
+    finally:
+        _PATH_SCAN.active = previous
+
+
 def which_from_env(names: Sequence[str], env: Mapping[str, str] | None) -> list[Path]:
     """Find executables on PATH using a supplied environment."""
     source = os.environ if env is None else env
@@ -379,6 +499,19 @@ def which_from_env(names: Sequence[str], env: Mapping[str, str] | None) -> list[
     results: list[Path] = []
     if not path_value:
         return results
+    if os.name == "nt":
+        scan = getattr(_PATH_SCAN, "active", None)
+        if scan is None or scan.path_value != path_value:
+            scan = _PathScan(path_value) if len(names) > 2 else None
+        if scan is not None:
+            for name in names:
+                try:
+                    match = scan.which(name)
+                except (OSError, ValueError):
+                    match = None
+                if match:
+                    results.append(Path(match))
+            return results
     for name in names:
         try:
             match = shutil.which(name, path=path_value)

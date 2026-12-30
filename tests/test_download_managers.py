@@ -174,9 +174,9 @@ class BaseAndRegistryTests(unittest.TestCase):
         self.assertFalse(idm.resume)
         self.assertFalse(idm.headers)
         self.assertFalse(idm.connections)
-        self.assertFalse(idm.live_verified)
+        self.assertTrue(idm.live_verified)
         self.assertTrue(fdm.live_verified)
-        self.assertEqual(manager_display_name("idm"), "Internet Download Manager (untested)")
+        self.assertEqual(manager_display_name("idm"), "Internet Download Manager")
         self.assertEqual(manager_display_name("aria2"), "aria2c")
         self.assertEqual(manager_display_name("unknown"), "unknown")
         aria2 = get_manager("aria2").capabilities
@@ -190,10 +190,12 @@ class BaseAndRegistryTests(unittest.TestCase):
         self.assertTrue(motrix.download_dir and motrix.connections)
         gopeed = get_manager("gopeed").capabilities
         self.assertTrue(gopeed.handoff and gopeed.benchmark and gopeed.download_dir and gopeed.connections)
-        self.assertFalse(gopeed.headers or gopeed.resume or gopeed.live_verified)
+        self.assertFalse(gopeed.headers or gopeed.resume)
+        self.assertTrue(gopeed.live_verified)
         xdm = get_manager("xdm").capabilities
         self.assertTrue(xdm.handoff and xdm.benchmark and xdm.headers and xdm.download_dir and xdm.connections)
-        self.assertFalse(xdm.resume or xdm.live_verified)
+        self.assertFalse(xdm.resume)
+        self.assertTrue(xdm.live_verified)
         aria2next = get_manager("aria2next").capabilities
         self.assertTrue(
             aria2next.benchmark
@@ -202,8 +204,13 @@ class BaseAndRegistryTests(unittest.TestCase):
             and aria2next.speed_limit
             and aria2next.queue_pause
         )
-        self.assertFalse(aria2next.live_verified)
-        for manager_id in ("rayburst", "abdm", "brisk", "plexo", "varia", "surge", "cyberdrop"):
+        self.assertTrue(aria2next.live_verified)
+        for manager_id in ("rayburst", "abdm", "brisk", "plexo", "surge"):
+            caps = get_manager(manager_id).capabilities
+            self.assertTrue(caps.handoff, manager_id)
+            self.assertFalse(caps.benchmark, manager_id)
+            self.assertTrue(caps.live_verified, manager_id)
+        for manager_id in ("varia", "cyberdrop"):
             caps = get_manager(manager_id).capabilities
             self.assertTrue(caps.handoff, manager_id)
             self.assertFalse(caps.benchmark, manager_id)
@@ -211,7 +218,8 @@ class BaseAndRegistryTests(unittest.TestCase):
         downthemall = get_manager("downthemall").capabilities
         self.assertFalse(downthemall.handoff or downthemall.benchmark)
         self.assertEqual(manager_display_name("downthemall"), "DownThemAll!")
-        self.assertEqual(manager_display_name("gopeed"), "Gopeed (Go Speed) (untested)")
+        self.assertEqual(manager_display_name("gopeed"), "Gopeed (Go Speed)")
+        self.assertEqual(manager_display_name("varia"), "Varia (untested)")
 
     def test_measure_downloaded_bytes_uses_largest_target_or_part_file(self) -> None:
         target = self.root / "file.bin"
@@ -302,6 +310,124 @@ class BaseAndRegistryTests(unittest.TestCase):
         self.assertFalse(motrix.ready)
         self.assertIsNone(motrix.executable)
         self.assertIn("command-line tool", motrix.message)
+
+    def test_batch_path_lookup_matches_shutil_which(self) -> None:
+        import shutil
+
+        from vikingfile_resolver.download_managers import base as manager_base
+
+        if os.name != "nt":
+            self.skipTest("The one-pass PATH index is Windows-only")
+        first = self.root / "first"
+        second = self.root / "second"
+        first.mkdir()
+        second.mkdir()
+        _touch(first / "tool.exe")
+        _touch(second / "tool.com")
+        _touch(second / "tool.exe")
+        _touch(first / "other.com")
+        path_value = os.pathsep.join(
+            [str(first), str(self.root / "missing"), str(second), str(first)]
+        )
+        env = {"PATH": path_value}
+        names = ("tool", "tool.com", "tool.exe", "other", "missing")
+        expected = []
+        for name in names:
+            match = shutil.which(name, path=path_value)
+            if match:
+                expected.append(str(Path(match)))
+        with manager_base.shared_path_scan(env):
+            actual = [str(path) for path in manager_base.which_from_env(names, env)]
+        self.assertEqual(actual, expected)
+        self.assertEqual(len(actual), 4)
+        self.assertEqual(actual[0], str(first / "tool.EXE"))
+        self.assertEqual(actual[1], str(second / "tool.com"))
+        # Small calls outside a batch keep the standard lookup.
+        small = [str(path) for path in manager_base.which_from_env(names[:2], env)]
+        self.assertEqual(small, expected[:2])
+        # Explicit paths with a folder part bypass the index.
+        explicit = str(first / "other.com")
+        self.assertEqual(
+            [str(path) for path in manager_base.which_from_env((explicit,), env)],
+            [str(Path(shutil.which(explicit, path=path_value)))],
+        )
+        self.assertIsNone(getattr(manager_base._PATH_SCAN, "active", None))
+
+    def test_batch_path_lookup_current_directory_and_extensions(self) -> None:
+        import shutil
+
+        from vikingfile_resolver.download_managers import base as manager_base
+
+        if os.name != "nt":
+            self.skipTest("The one-pass PATH index is Windows-only")
+        path_dir = self.root / "pathdir"
+        cwd_dir = self.root / "cwd"
+        path_dir.mkdir()
+        cwd_dir.mkdir()
+        _touch(path_dir / "tool.exe")
+        _touch(cwd_dir / "tool.exe")
+        _touch(cwd_dir / "other.com")
+        _touch(cwd_dir / "plain")
+        env = {"PATH": str(path_dir)}
+        names = ("tool", "tool.exe", "other", "plain", "missing")
+
+        def shutil_matches() -> list[str]:
+            found = []
+            for name in names:
+                match = shutil.which(name, path=env["PATH"])
+                if match:
+                    found.append(str(Path(match)))
+            return found
+
+        def scan_matches(scan: object) -> list[str]:
+            found = []
+            for name in names:
+                match = scan.which(name)  # type: ignore[attr-defined]
+                if match:
+                    found.append(str(Path(match)))
+            return found
+
+        def same_file(left: str, right: Path) -> bool:
+            return os.path.normcase(os.path.abspath(left)) == os.path.normcase(str(right))
+
+        previous_cwd = os.getcwd()
+        os.chdir(cwd_dir)
+        try:
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("NoDefaultCurrentDirectoryInExePath", None)
+                expected = shutil_matches()
+                with manager_base.shared_path_scan(env):
+                    actual = [str(path) for path in manager_base.which_from_env(names, env)]
+                self.assertEqual(actual, expected)
+                self.assertTrue(same_file(actual[0], cwd_dir / "tool.exe"))
+                self.assertTrue(same_file(actual[1], cwd_dir / "tool.exe"))
+                self.assertTrue(same_file(actual[2], cwd_dir / "other.com"))
+                # A batch of more than two names without a shared scan gives
+                # the same answers as the shared scan.
+                fresh = [str(path) for path in manager_base.which_from_env(names, env)]
+                self.assertEqual(fresh, expected)
+                self.assertTrue(same_file(fresh[0], cwd_dir / "tool.exe"))
+
+                # With the documented setting on, the current directory is skipped.
+                os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+                expected = shutil_matches()
+                with manager_base.shared_path_scan(env):
+                    actual = [str(path) for path in manager_base.which_from_env(names, env)]
+                self.assertEqual(actual, expected)
+                self.assertEqual(len(actual), 2)
+                self.assertTrue(same_file(actual[0], path_dir / "tool.exe"))
+                self.assertTrue(same_file(actual[1], path_dir / "tool.exe"))
+                os.environ.pop("NoDefaultCurrentDirectoryInExePath", None)
+
+                # Trailing dots on PATHEXT entries are stripped; a dot-only
+                # PATHEXT finds extensionless files, as shutil.which does.
+                for pathext in (".EXE.;.COM.", ".COM;.EXE", "."):
+                    os.environ["PATHEXT"] = pathext
+                    scan = manager_base._PathScan(env["PATH"])
+                    self.assertEqual(scan_matches(scan), shutil_matches())
+        finally:
+            os.chdir(previous_cwd)
+        self.assertIsNone(getattr(manager_base._PATH_SCAN, "active", None))
 
     def test_headers_allowlist_rejects_secrets(self) -> None:
         headers = sanitize_headers(
@@ -647,7 +773,8 @@ class IdmAdapterTests(unittest.TestCase):
         self.assertNotIn("GOFILE_TOKEN", kwargs["env"])
         self.assertTrue(any("headers" in note for note in result.notes))
         self.assertTrue(any("connection limit" in note for note in result.notes))
-        self.assertTrue(any("not live-tested" in note for note in result.notes))
+        self.assertTrue(any("Download complete" in note for note in result.notes))
+        self.assertFalse(any("not live-tested" in note for note in result.notes))
         self.assertFalse(any("already running" in note for note in result.notes))
 
         calls.clear()
@@ -663,7 +790,7 @@ class IdmAdapterTests(unittest.TestCase):
             any("did not pass /q" in note for note in running_result.notes)
         )
 
-    def test_idm_queue_driver_notes_untested(self) -> None:
+    def test_idm_queue_driver_notes(self) -> None:
         from vikingfile_resolver.queue_drivers import IdmQueueDriver
 
         driver = IdmQueueDriver(
@@ -674,8 +801,9 @@ class IdmAdapterTests(unittest.TestCase):
             filename="out.bin",
         )
         notes = " ".join(driver.notes())
-        self.assertIn("not live-tested", notes)
+        self.assertNotIn("not live-tested", notes)
         self.assertIn("Pause, resume and cancel", notes)
+        self.assertIn("Check IDM for the finished file", notes)
 
     def test_benchmark_driver_leaves_running_idm_open_and_skips_resume(self) -> None:
         task = DownloadTask(url=self.url, download_dir=self.root / "dl", filename="test.bin")
@@ -692,7 +820,7 @@ class IdmAdapterTests(unittest.TestCase):
         self.assertNotIn("/q", driver.command)
         self.assertNotIn("GOFILE_TOKEN", driver.env)
         notes = " ".join(driver.notes())
-        self.assertIn("not live-tested", notes)
+        self.assertNotIn("not live-tested", notes)
         self.assertIn("already running", notes)
         self.assertIn("does not accept HTTP headers", notes)
         driver.cancel()
@@ -1425,7 +1553,61 @@ class NewManagerAdapterTests(unittest.TestCase):
             with self.subTest(manager_id=manager_id):
                 info = get_manager_info(manager_id, env=self.env, use_registry=False)
                 self.assertTrue(info.ready, manager_id)
-                self.assertIn("(untested)", manager_display_name(manager_id))
+                display = manager_display_name(manager_id)
+                if manager_id in {"varia", "cyberdrop"}:
+                    self.assertIn("(untested)", display)
+                else:
+                    self.assertNotIn("(untested)", display)
+
+    def test_cyberdrop_detects_python313_user_scripts_layout(self) -> None:
+        exe = _touch(
+            Path(self.env["APPDATA"]) / "Python" / "Python313" / "Scripts" / "cyberdrop-dl.exe"
+        )
+        env = {**self.env, "USERPROFILE": str(self.empty), "LOCALAPPDATA": str(self.empty)}
+        info = get_manager_info("cyberdrop", env=env, use_registry=False)
+        self.assertTrue(info.ready)
+        self.assertEqual(info.executable, exe)
+        self.assertEqual(info.source, "detected")
+
+    def test_gopeed_desktop_app_is_detected_but_not_usable(self) -> None:
+        def fake_pe(path: Path, subsystem: int) -> Path:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = bytearray(512)
+            data[0:2] = b"MZ"
+            data[0x3C:0x40] = (0x80).to_bytes(4, "little")
+            data[0x80:0x84] = b"PE\x00\x00"
+            data[0x80 + 92 : 0x80 + 94] = subsystem.to_bytes(2, "little")
+            path.write_bytes(bytes(data))
+            return path
+
+        gui = fake_pe(Path(self.env["LOCALAPPDATA"]) / "Programs" / "Gopeed" / "gopeed.exe", 2)
+        self.assertTrue(gopeed_module._is_gui_executable(gui))
+        info = get_manager_info("gopeed", env=self.env, use_registry=False)
+        self.assertTrue(info.installed)
+        self.assertFalse(info.ready)
+        self.assertIsNone(info.executable)
+        self.assertEqual(info.detected_path, gui)
+        self.assertIn("needs the Gopeed CLI", info.message)
+        cli = fake_pe(self.root / "cli" / "gopeed.exe", 3)
+        self.assertFalse(gopeed_module._is_gui_executable(cli))
+        cli_env = {**self.env, "PATH": str(cli.parent)}
+        cli_info = get_manager_info("gopeed", env=cli_env, use_registry=False)
+        self.assertTrue(cli_info.ready)
+        self.assertEqual(cli_info.executable, cli)
+        with self.assertRaises(ManagerError) as caught:
+            GopeedManager().send(self._task(), executable=gui)
+        self.assertEqual(caught.exception.code, "gopeed_cli_required")
+        with self.assertRaises(ManagerError) as benchmark_error:
+            GopeedManager().create_benchmark_driver(
+                self._task(filename="out.bin"), executable=gui, output_path=self.root / "dl" / "out.bin"
+            )
+        self.assertEqual(benchmark_error.exception.code, "gopeed_cli_required")
+        self.assertIn("Gopeed CLI", GopeedManager().benchmark_setup_note(gui))
+        self.assertEqual(GopeedManager().benchmark_setup_note(cli), "")
+        with self.assertRaises(ManagerError) as preflight_error:
+            GopeedManager().preflight_benchmark(gui)
+        self.assertEqual(preflight_error.exception.code, "gopeed_cli_required")
+        GopeedManager().preflight_benchmark(cli)
 
     def test_new_command_builders_and_validation(self) -> None:
         task = self._task()
@@ -1434,7 +1616,8 @@ class NewManagerAdapterTests(unittest.TestCase):
         self.assertEqual(gopeed[0], str(self.exe))
         self.assertEqual(gopeed[gopeed.index("-D") + 1], str(directory.resolve()))
         self.assertEqual(gopeed[gopeed.index("-C") + 1], "5")
-        self.assertEqual(gopeed[gopeed.index("--format") + 1], "json")
+        self.assertNotIn("--format", gopeed)
+        self.assertEqual(len(gopeed), 6)
         self.assertEqual(gopeed[-1], task.url)
         with self.assertRaises(ManagerError) as caught:
             build_gopeed_command(self.exe, task.url, download_dir=directory, connections=17)
@@ -1513,13 +1696,15 @@ class NewManagerAdapterTests(unittest.TestCase):
                 self.assertTrue(
                     any("Referer: https://example.com/" in part for part in command)
                 )
-            self.assertTrue(any("not live-tested" in note.lower() for note in result.notes))
+            self.assertFalse(any("not live-tested" in note.lower() for note in result.notes))
         # Gopeed does not accept a filename or headers.
         calls.clear()
         with mock.patch.object(subprocess, "Popen", fake_popen):
             result = GopeedManager().send(self._task(), executable=self.exe)
         command, _kwargs = calls[0]
         self.assertNotIn("-f", command)
+        self.assertNotIn("--format", command)
+        self.assertEqual(command[command.index("-C") + 1], "6")
         self.assertTrue(any("filename" in note.lower() for note in result.notes))
         self.assertTrue(any("headers" in note.lower() for note in result.notes))
 
@@ -1784,6 +1969,16 @@ class NewManagerAdapterTests(unittest.TestCase):
                 with self.assertRaises(ManagerError) as missing:
                     PlexoManager().send(task, executable=self.exe)
             self.assertEqual(missing.exception.code, "plexo_not_running")
+            launched: list[tuple[list[str], dict[str, object]]] = []
+            with mock.patch.object(
+                subprocess,
+                "Popen",
+                side_effect=lambda command, **kwargs: launched.append((command, kwargs)) or object(),
+            ):
+                plexo_module._launch_plexo(self.exe, {"PATH": "x", "GOFILE_TOKEN": "secret"})
+            self.assertEqual(launched[0][0], [str(self.exe)])
+            self.assertEqual(launched[0][1]["cwd"], self.exe.parent)
+            self.assertNotIn("GOFILE_TOKEN", launched[0][1]["env"])  # type: ignore[operator]
         finally:
             server.shutdown()
             server.server_close()

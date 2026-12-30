@@ -263,8 +263,8 @@ class XdmQueueDriver(ProcessBenchmarkDriver):
             env=env,
         )
         self.add_note(
-            "XDM is not live-tested in this release. Queue tracking follows the target "
-            "file while the headless CLI runs and completes when it exits successfully."
+            "Queue tracking follows the target file while the headless CLI runs and "
+            "completes when it exits successfully."
         )
         self.add_note(
             "XDM headless runs do not support pause or resume; cancel stops the process."
@@ -362,12 +362,9 @@ class IdmQueueDriver(QueueDriver):
         self.env = clean_child_environment(env)
         self._process: subprocess.Popen[bytes] | None = None
         self.add_note(
-            "IDM is not live-tested in this release. Its integration is covered only by tests "
-            "with fake executables. Check IDM for the finished file and any errors."
-        )
-        self.add_note(
             "IDM uses its own connection settings. The queue tracks the target file for progress "
-            "and completion. Pause, resume and cancel are not available through IDM's command line."
+            "and completion. Pause, resume and cancel are not available through IDM's command line. "
+            "Check IDM for the finished file and any errors."
         )
 
     def start(self) -> None:

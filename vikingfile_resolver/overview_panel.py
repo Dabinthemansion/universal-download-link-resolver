@@ -1063,18 +1063,28 @@ class OverviewPanel(ctk.CTkScrollableFrame):
         # so recolour the whole subtree from the old palette before refreshing
         # the dynamic rows and chart.
         mapping = build_retint_map(old, new)
+        retinted = False
         if mapping:
             try:
                 retint_tree(self, mapping)
+                retinted = True
             except Exception:
                 log.debug("Overview retint skipped", exc_info=True)
         self.c = new
         try:
-            self.configure(
-                fg_color=self.c["bg"],
-                scrollbar_button_color=self.c["scroll"],
-                scrollbar_button_hover_color=self.c["scroll_hover"],
-            )
+            # retint_tree() already changed the page background; setting it
+            # again would repeat the scroll frame's child bg cascade.
+            if retinted:
+                self.configure(
+                    scrollbar_button_color=self.c["scroll"],
+                    scrollbar_button_hover_color=self.c["scroll_hover"],
+                )
+            else:
+                self.configure(
+                    fg_color=self.c["bg"],
+                    scrollbar_button_color=self.c["scroll"],
+                    scrollbar_button_hover_color=self.c["scroll_hover"],
+                )
         except Exception:
             pass
         self._active_guard.reset()

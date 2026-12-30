@@ -94,13 +94,13 @@ class AbdmManager(DownloadManager):
         download_dir=True,
         connections=False,
         resume=False,
-        live_verified=False,
+        live_verified=True,
         note=(
             "AB Download Manager CLI: ABDownloadManagerCli download add http --link URL "
             "--folder folder --name name --start. The CLI starts the desktop app when needed. "
             "Folder and filename are passed; HTTP headers, connection limits, resume tests "
             "and unattended benchmarking are not supported through this integration. "
-            "Not live-tested in this release."
+            "Live-tested with AB Download Manager 1.12.0: handoff file verified."
         ),
     )
 
@@ -171,7 +171,7 @@ class AbdmManager(DownloadManager):
         destination = directory / task.filename if task.filename else directory
         task_id = sanitize_error_text((result.stdout or "").strip(), limit=80)
         notes = [
-            "AB Download Manager is not live-tested in this release. Check the AB Download Manager window for progress and errors.",
+            "Check the AB Download Manager window for progress and errors.",
             "AB Download Manager uses its own connection settings; the configured connection limit was not passed.",
         ]
         if task.headers:

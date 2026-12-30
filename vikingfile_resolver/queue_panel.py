@@ -15,7 +15,7 @@ pure view data and helpers in ``queue_display.py``.
 from __future__ import annotations
 
 import logging
-from typing import Callable
+from typing import Callable, Mapping
 
 import customtkinter as ctk
 
@@ -58,6 +58,8 @@ class QueuePanel(
         store: QueueStore | None = None,
         engine: DownloadQueue | None = None,
         accent: str = "ember",
+        theme: str | None = None,
+        palette: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__(
             master,
@@ -109,7 +111,13 @@ class QueuePanel(
             self._owns_engine = True
         settings = self.engine.settings
         self._theme = settings.theme if settings.theme in {"light", "dark"} else "light"
-        self.c = palette_for(self._theme, self._accent)
+        # Build directly in the window's current theme instead of building in
+        # the stored queue theme and rebuilding at once for the app theme.
+        if theme in {"light", "dark"}:
+            self._theme = theme
+        self.c = (
+            dict(palette) if palette is not None else palette_for(self._theme, self._accent)
+        )
         self.configure(
             fg_color=self.c["bg"],
             scrollbar_button_color=self.c["scroll"],

@@ -113,13 +113,13 @@ class XdmManager(DownloadManager):
         download_dir=True,
         connections=True,
         resume=False,
-        live_verified=False,
+        live_verified=True,
         note=(
             "XDM headless CLI: xdm-app --headless -o folder -f name -s connections "
             "-H \"Name: value\" URL. Folder, filename, allowed HTTP headers and connection "
             "count are passed. Headless runs are separate from the XDM desktop queue; "
             "interrupted runs restart from zero, so resume tests are skipped. "
-            "Not live-tested in this release."
+            "Live-tested with XDM 9.0.13."
         ),
     )
 
@@ -156,7 +156,7 @@ class XdmManager(DownloadManager):
         directory = ensure_directory(task.download_dir)
         destination = directory / task.filename if task.filename else directory
         notes = [
-            "XDM is not live-tested in this release. Check XDM headless output or the download folder for the result.",
+            "Check XDM headless output or the download folder for the result.",
             "XDM runs in headless mode, separate from its desktop window and download list. If a file with that name exists, XDM saves it with a new name.",
         ]
         if task.headers:
@@ -195,9 +195,6 @@ class XdmManager(DownloadManager):
             needs_process_exit=True,
             cwd=directory,
             env=env,
-        )
-        driver.add_note(
-            "XDM is not live-tested in this release; benchmarking is covered only by tests with fake executables."
         )
         driver.add_note(
             "XDM headless mode has no pause or resume command; it writes the target file and exits."

@@ -81,13 +81,14 @@ class SurgeManager(DownloadManager):
         download_dir=True,
         connections=False,
         resume=False,
-        live_verified=False,
+        live_verified=True,
         note=(
             "Surge CLI: surge add URL --output folder adds the link to an already-running "
-            "Surge TUI or headless server. Only the URL and download folder are passed; "
-            "Surge chooses the filename and uses its own header and connection settings. "
-            "Surge does not report completion to this app, so queue items stay untracked. "
-            "No unattended benchmark interface is supported. Not live-tested in this release."
+            "Surge TUI or headless server (surge server start). Only the URL and download "
+            "folder are passed; Surge chooses the filename and uses its own header and "
+            "connection settings. Surge does not report completion to this app, so queue "
+            "items stay untracked. No unattended benchmark interface is supported. "
+            "Live-tested with Surge 0.13.1 headless server."
         ),
     )
 
@@ -146,14 +147,14 @@ class SurgeManager(DownloadManager):
             raise ManagerError(
                 message,
                 hint=(
-                    "Start Surge's TUI or `surge server`, wait until its local server is "
+                    "Start Surge's TUI or `surge server start`, wait until its local server is "
                     "ready, then try again. `surge add` needs a running Surge instance."
                 ),
                 code="surge_command_failed",
             )
         directory = ensure_directory(task.download_dir)
         notes = [
-            "Surge is not live-tested in this release. Check Surge for progress and errors.",
+            "Surge needs its TUI or headless server running. Check Surge for progress and errors.",
             "Surge uses its own filename, header and connection settings; only the link and folder were passed. Completion is not reported to the queue.",
         ]
         return HandoffResult(

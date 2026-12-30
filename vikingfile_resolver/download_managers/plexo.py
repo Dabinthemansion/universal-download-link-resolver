@@ -122,9 +122,11 @@ def _ping(port: int) -> bool:
 
 
 def _launch_plexo(executable: Path, env: Mapping[str, str]) -> None:
+    # Plexo exits when it starts outside its own install folder.
     launch_detached_process(
         [str(executable)],
         env=env,
+        cwd=executable.parent,
         error_message="Plexo could not be started.",
         hint="Check the Plexo program path, or start Plexo yourself and try again.",
     )
@@ -153,13 +155,14 @@ class PlexoManager(DownloadManager):
         download_dir=False,
         connections=False,
         resume=False,
-        live_verified=False,
+        live_verified=True,
         note=(
             "Plexo receives the link and optional filename through its local browser bridge "
-            "on 127.0.0.1 ports 19288-19290 (the app starts Plexo if needed). Plexo lists "
-            "the link as a pending download for you to start. Folder, HTTP headers, "
-            "connection limits and completion reporting are not available. "
-            "Not live-tested in this release."
+            "on 127.0.0.1 ports 19288-19290 (the app starts Plexo from its install folder if "
+            "needed). Plexo lists the link as a pending download for you to start. Folder, "
+            "HTTP headers, connection limits and completion reporting are not available. "
+            "Live-tested with Plexo 1.0.0: bridge handoff accepted; the file downloads only "
+            "after you start it in Plexo."
         ),
     )
 
@@ -253,7 +256,7 @@ class PlexoManager(DownloadManager):
                 code="plexo_not_running",
             ) from exc
         notes = [
-            "Plexo is not live-tested in this release. Check Plexo's window for the pending link and start it there.",
+            "Plexo shows the link as a pending download; start it in Plexo's window to download the file.",
             "Only the link and optional filename were sent. Plexo uses its own folder, header and connection settings. Completion is not reported to the queue.",
         ]
         return HandoffResult(
