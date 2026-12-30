@@ -798,6 +798,54 @@ def _remap_value(value: object, mapping: dict[str, str]) -> object:
     return value
 
 
+def _configure_without_child_cascade(widget: object, updates: dict[str, object]) -> None:
+    """Configure a frame without its parent-to-child background pass.
+
+    retint_tree() recolours every widget in the subtree itself. A frame's
+    configure() also passes its new background colour to each child, so the
+    child would draw once for that pass and again for its own retint.
+    """
+    instance = getattr(widget, "__dict__", None)
+    saved = instance.get("winfo_children") if instance is not None else None
+    had_saved = instance is not None and "winfo_children" in instance
+    try:
+        setattr(widget, "winfo_children", lambda: [])
+    except Exception:
+        pass
+    try:
+        widget.configure(**updates)  # type: ignore[attr-defined]
+    finally:
+        if had_saved:
+            try:
+                setattr(widget, "winfo_children", saved)
+            except Exception:
+                pass
+        elif instance is not None:
+            try:
+                delattr(widget, "winfo_children")
+            except Exception:
+                pass
+
+
+def _apply_retint_updates(widget: object, updates: dict[str, object]) -> None:
+    """Apply colour updates; frames skip their child background cascade."""
+    quiet = isinstance(widget, (ctk.CTkFrame, ctk.CTkScrollableFrame))
+    try:
+        if quiet:
+            _configure_without_child_cascade(widget, updates)
+        else:
+            widget.configure(**updates)  # type: ignore[attr-defined]
+    except Exception:
+        for option, value in updates.items():
+            try:
+                if quiet:
+                    _configure_without_child_cascade(widget, {option: value})
+                else:
+                    widget.configure(**{option: value})  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
+
 def _retint_widget(widget: object, mapping: dict[str, str]) -> None:
     # CTkScrollableFrame keeps its real colour on the wrapper frame and the
     # inner tk.Frame inherits it when fg_color is configured.
@@ -808,7 +856,7 @@ def _retint_widget(widget: object, mapping: dict[str, str]) -> None:
                 current = parent_frame.cget("fg_color")
                 mapped = _remap_value(current, mapping)
                 if mapped != current:
-                    widget.configure(fg_color=mapped)
+                    _configure_without_child_cascade(widget, {"fg_color": mapped})
         except Exception:
             pass
         return
@@ -823,14 +871,7 @@ def _retint_widget(widget: object, mapping: dict[str, str]) -> None:
             if mapped != current:
                 updates[option] = mapped
         if updates:
-            try:
-                widget.configure(**updates)
-            except Exception:
-                for option, value in updates.items():
-                    try:
-                        widget.configure(**{option: value})
-                    except Exception:
-                        pass
+            _apply_retint_updates(widget, updates)
         if isinstance(widget, ctk.CTkScrollableFrame):
             parent_canvas = getattr(widget, "_parent_canvas", None)
             if parent_canvas is not None:

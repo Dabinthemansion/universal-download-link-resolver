@@ -6,6 +6,7 @@ import json
 import os
 import re
 import tempfile
+import tkinter as tk
 import unittest
 from unittest import mock
 
@@ -353,6 +354,63 @@ class AppearanceSkipRootTests(unittest.TestCase):
         BenchmarkPanel.on_show(fake)
         self.assertEqual(applied, [("dark", "ember", {"bg": "#000000"})])
         self.assertIsNone(fake._pending_theme)
+
+
+class RetintTreeDrawTests(unittest.TestCase):
+    """Draw real widgets with a hidden Tk root; skip when no display is available."""
+
+    def setUp(self) -> None:
+        try:
+            self.root = tk.Tk()
+            self.root.withdraw()
+        except tk.TclError as exc:  # pragma: no cover - depends on the display
+            self.skipTest(f"Tk is not available: {exc}")
+        from vikingfile_resolver.tk_speedups import install_tk_speedups
+
+        install_tk_speedups()
+
+    def tearDown(self) -> None:
+        from customtkinter.windows.widgets.appearance_mode.appearance_mode_tracker import (
+            AppearanceModeTracker,
+        )
+
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+        try:
+            AppearanceModeTracker.app_list.remove(self.root)
+        except ValueError:
+            pass
+        if not AppearanceModeTracker.app_list:
+            AppearanceModeTracker.update_loop_running = False
+
+    def test_child_of_frame_draws_once_during_retint(self) -> None:
+        import customtkinter as ctk
+
+        from vikingfile_resolver.theme import retint_tree
+
+        frame = ctk.CTkFrame(self.root, fg_color="#111111")
+        frame.pack()
+        label = ctk.CTkLabel(frame, text="Hello", bg_color="#111111", text_color="#222222")
+        label.pack()
+        self.root.update()
+        draws = {"frame": 0, "label": 0}
+        for name, widget in (("frame", frame), ("label", label)):
+            original_draw = widget._draw
+
+            def counting_draw(*args, _name=name, _original=original_draw, **kwargs):
+                draws[_name] += 1
+                return _original(*args, **kwargs)
+
+            widget._draw = counting_draw
+        retint_tree(frame, {"#111111": "#333333", "#222222": "#444444"})
+        self.root.update()
+        self.assertEqual(draws["frame"], 1)
+        self.assertEqual(draws["label"], 1)
+        self.assertEqual(frame.cget("fg_color"), "#333333")
+        self.assertEqual(label.cget("bg_color"), "#333333")
+        self.assertEqual(label.cget("text_color"), "#444444")
 
 
 class LookPreferenceTests(unittest.TestCase):

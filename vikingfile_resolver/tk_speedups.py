@@ -12,8 +12,10 @@ nested redraws and becomes several times slower than needed.
 drawing code) and hides the idle flush for the duration of the call, so the
 normal Tk idle loop paints the same result once. Scrollbar ``set()`` calls are
 also coalesced: a burst of scroll commands stores the newest range and draws
-the thumb once on the next idle turn. Calling ``install_tk_speedups()`` more
-than once is safe.
+the thumb once on the next idle turn. A rounded-rectangle draw with the same
+geometry as the last draw of that widget reuses the existing shape parts, so
+a color-only change does not rebuild the geometry. Calling
+``install_tk_speedups()`` more than once is safe.
 """
 
 from __future__ import annotations
@@ -101,17 +103,27 @@ def _import_appearance_tracker():
     return AppearanceModeTracker
 
 
+def _import_draw_engine():
+    try:
+        from customtkinter.windows.widgets.core_rendering.draw_engine import DrawEngine
+    except Exception:
+        return None
+    return DrawEngine
+
+
 def is_installed() -> bool:
     """True when the CustomTkinter speed fixes are active."""
     widgets = _import_customtkinter()
     tracker_cls = _import_appearance_tracker()
-    if widgets is None or tracker_cls is None:
+    draw_engine = _import_draw_engine()
+    if widgets is None or tracker_cls is None or draw_engine is None:
         return False
     ctk_optionmenu, ctk_scrollbar, _appearance_base, ctk_base = widgets
     return bool(
         getattr(ctk_optionmenu.CTkOptionMenu, "_ulr_fast_draw", False)
         and getattr(ctk_scrollbar.CTkScrollbar, "_ulr_fast_draw", False)
         and getattr(ctk_base.CTkBaseClass, "_ulr_fast_appearance", False)
+        and getattr(draw_engine, "_ulr_fast_rounded", False)
         and getattr(tracker_cls, "_ulr_fast", False)
         and getattr(tk.Misc, "_ulr_fast_destroy", False)
     )
@@ -238,6 +250,54 @@ def _install_appearance_patch(base_cls, appearance_base) -> None:
     base_cls._ulr_fast_appearance = True
 
 
+def _install_draw_engine_patch(draw_engine_cls) -> None:
+    """Reuse rounded-rectangle shape parts when the geometry did not change.
+
+    CustomTkinter's rounded-rectangle draw rebuilds the shape with many
+    canvas calls on every draw, also when only a color changed. The shape only
+    depends on the size, corner radius, border width and drawing method, so a
+    draw with the same values keeps the existing parts and returns False.
+    """
+    if draw_engine_cls is None or getattr(draw_engine_cls, "_ulr_fast_rounded", False):
+        return
+    original = draw_engine_cls.draw_rounded_rect_with_border
+    code = getattr(original, "__code__", None)
+    if code is None or "_DrawEngine__draw_rounded_rect_with_border_font_shapes" not in code.co_names:
+        draw_engine_cls._ulr_fast_rounded = True
+        return
+
+    def fast_rounded_rect(
+        self,
+        width,
+        height,
+        corner_radius,
+        border_width,
+        overwrite_preferred_drawing_method=None,
+    ):
+        method = overwrite_preferred_drawing_method
+        if method is None:
+            method = self.preferred_drawing_method
+        key = (
+            width,
+            height,
+            corner_radius,
+            border_width,
+            method,
+            self._round_width_to_even_numbers,
+            self._round_height_to_even_numbers,
+        )
+        if getattr(self, "_ulr_rounded_key", None) == key:
+            return False
+        result = original(
+            self, width, height, corner_radius, border_width, overwrite_preferred_drawing_method
+        )
+        self._ulr_rounded_key = key
+        return result
+
+    draw_engine_cls.draw_rounded_rect_with_border = fast_rounded_rect
+    draw_engine_cls._ulr_fast_rounded = True
+
+
 def _install_tracker_patch(tracker_cls) -> None:
     # CustomTkinter polls the system theme every 30 ms once the first widget
     # exists, even after the app has selected light or dark itself. When the
@@ -280,6 +340,7 @@ def install_tk_speedups() -> bool:
     _install_option_menu_patch(ctk_optionmenu.CTkOptionMenu)
     _install_scrollbar_patch(ctk_scrollbar.CTkScrollbar)
     _install_appearance_patch(ctk_base.CTkBaseClass, appearance_base)
+    _install_draw_engine_patch(_import_draw_engine())
     _install_destroy_patch()
     _install_tracker_patch(_import_appearance_tracker())
     return is_installed()

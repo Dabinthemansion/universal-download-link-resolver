@@ -74,10 +74,22 @@ class TkSpeedupWidgetTests(unittest.TestCase):
         tk_speedups.install_tk_speedups()
 
     def tearDown(self) -> None:
+        from customtkinter.windows.widgets.appearance_mode.appearance_mode_tracker import (
+            AppearanceModeTracker,
+        )
+
         try:
             self.root.destroy()
         except Exception:
             pass
+        # A destroyed test root must not leave the tracker poll flag set for
+        # the next test in this class.
+        try:
+            AppearanceModeTracker.app_list.remove(self.root)
+        except ValueError:
+            pass
+        if not AppearanceModeTracker.app_list:
+            AppearanceModeTracker.update_loop_running = False
 
     def test_scrollbar_set_coalesces_and_draws(self) -> None:
         import customtkinter as ctk
@@ -130,6 +142,38 @@ class TkSpeedupWidgetTests(unittest.TestCase):
         self.assertIsNone(nested._ulr_scroll_draw_job)
         after_info = [str(item) for item in self.root.tk.call("after", "info")]
         self.assertNotIn(str(nested_job), after_info)
+
+    def test_color_only_draw_reuses_rounded_rect_geometry(self) -> None:
+        import customtkinter as ctk
+
+        frame = ctk.CTkFrame(self.root, width=180, height=80, corner_radius=10, border_width=2)
+        frame.pack()
+        self.root.update()
+        canvas = frame._canvas
+        geometry_calls = 0
+        original_coords = canvas.coords
+
+        def counting_coords(*args, **kwargs):
+            nonlocal geometry_calls
+            geometry_calls += 1
+            return original_coords(*args, **kwargs)
+
+        canvas.coords = counting_coords
+        before_bounds = canvas.bbox("inner_parts")
+        frame.configure(fg_color="#112233")
+        self.root.update()
+        self.assertEqual(geometry_calls, 0)
+        self.assertEqual(canvas.itemcget("inner_parts", "fill"), "#112233")
+        self.assertEqual(canvas.bbox("inner_parts"), before_bounds)
+        # A real geometry change rebuilds the rounded rectangle.
+        frame.configure(corner_radius=18)
+        self.root.update()
+        self.assertGreater(geometry_calls, 0)
+        calls_after_radius = geometry_calls
+        frame.configure(fg_color="#445566")
+        self.root.update()
+        self.assertEqual(geometry_calls, calls_after_radius)
+        self.assertEqual(canvas.itemcget("inner_parts", "fill"), "#445566")
 
     def test_option_menu_and_appearance_switch_draw(self) -> None:
         import time
