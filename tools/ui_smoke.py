@@ -63,6 +63,30 @@ def pump_until_done(app: App, timeout: float = 20.0) -> None:
         time.sleep(0.03)
 
 
+def page_wrap_snapshot(app: App, skip: tuple[str, ...] = ()) -> dict[str, list[int]]:
+    """Return each page's tracked wraplength values for wrap checks."""
+    snapshot: dict[str, list[int]] = {}
+    for key, page in app._pages.items():
+        if key in skip:
+            continue
+        values: list[int] = []
+        for entry in getattr(page, "_wrap_labels", []):
+            label = entry[0] if isinstance(entry, tuple) else entry
+            try:
+                if label.winfo_exists():
+                    values.append(int(label.cget("wraplength")))
+            except Exception:
+                pass
+        for label in getattr(page, "_wrapping_labels", []):
+            try:
+                if label.winfo_exists():
+                    values.append(int(label.cget("wraplength")))
+            except Exception:
+                pass
+        snapshot[key] = values
+    return snapshot
+
+
 def real_window_check() -> None:
     """Check page stacking, Tab, resize and warm-up pausing on a fresh window."""
     window_root = Path(tempfile.mkdtemp(prefix="vfr_ui_smoke_window_"))
@@ -1694,8 +1718,29 @@ def main() -> int:
             app.theme_toggle_button,
             app._nav_canvases["overview"],
         )
-        app.toggle_theme()
+        hidden_wraps = page_wrap_snapshot(app, skip=("overview", "resolver"))
+        forced_wraps: list[str] = []
+        saved_resizers = []
+        for key in ("managers", "benchmark"):
+            page = app._pages[key]
+            original_resize = page.on_resize
+
+            def counted_resize(width: int, _key: str = key, _resize=original_resize) -> None:
+                forced_wraps.append(_key)
+                _resize(width)
+
+            page.on_resize = counted_resize
+            saved_resizers.append((page, original_resize))
+        try:
+            app.toggle_theme()
+        finally:
+            for page, original_resize in saved_resizers:
+                page.on_resize = original_resize
         assert app._theme_pending, "hidden pages should wait for their idle rebuild"
+        assert not forced_wraps, f"pure theme toggle forced wraps: {forced_wraps}"
+        assert hidden_wraps == page_wrap_snapshot(
+            app, skip=("overview", "resolver")
+        ), "pure theme toggle changed hidden page wraps"
         app.update()
         assert (
             app.topbar,

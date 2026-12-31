@@ -953,14 +953,25 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         on_resize(content_w)
         self._page_resize_widths[key] = content_w
 
-    def _refresh_page_wraps(self) -> None:
+    def _invalidate_page_resize(self, key: str) -> None:
+        """Drop a page's recorded width so the next wrap refresh resizes it once."""
+        self._page_resize_widths.pop(key, None)
+
+    def _refresh_page_wraps(self, *, force: bool = False) -> None:
+        """Apply wrap lengths to pages whose width or wrap is stale.
+
+        A page rebuilt or refreshed for a new palette has its recorded width
+        dropped, so it gets one resize here. A pure light/dark or accent
+        switch keeps the same page width and card insets, so other pages keep
+        their wraps.
+        """
         content_w = self._content_width()
         for key in getattr(self, "_pages", {}):
             if key == "resolver":
                 continue
             try:
                 # A look change can alter card insets without a width change.
-                self._resize_page(key, content_w, force=True)
+                self._resize_page(key, content_w, force=force)
             except Exception:
                 pass
 

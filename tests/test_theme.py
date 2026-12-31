@@ -212,11 +212,12 @@ class LookHelperTests(unittest.TestCase):
 
     def test_card_inset_matches_active_style(self) -> None:
         self.assertEqual(card_inset(), 0)
+        self.assertEqual(card_inset(look_style("classic")), 0)
         for look_id in LOOK_ORDER:
+            style = LOOKS[look_id]["style"]
+            self.assertEqual(card_inset(style), style["card_pad_x"] * 2, look_id)
             set_active_look(look_id)
-            self.assertEqual(
-                card_inset(), LOOKS[look_id]["style"]["card_pad_x"] * 2, look_id
-            )
+            self.assertEqual(card_inset(), style["card_pad_x"] * 2, look_id)
         set_active_look("classic")
         self.assertEqual(card_inset(), 0)
 
@@ -371,6 +372,169 @@ class AppearanceSkipRootTests(unittest.TestCase):
         BenchmarkPanel.on_show(fake)
         self.assertEqual(applied, [("dark", "ember", {"bg": "#000000"})])
         self.assertIsNone(fake._pending_theme)
+
+
+class PageWrapRefreshTests(unittest.TestCase):
+    def test_refresh_page_wraps_skips_current_width_unless_forced(self) -> None:
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver.ui import App
+
+        calls: dict[str, list[int]] = {}
+        pages = {
+            key: SimpleNamespace(
+                on_resize=lambda width, _key=key: calls.setdefault(_key, []).append(width)
+            )
+            for key in ("overview", "resolver", "benchmark", "managers")
+        }
+        fake = SimpleNamespace(
+            _pages=pages,
+            _page_resize_widths={"overview": 1000, "benchmark": 1000, "managers": 900},
+            _content_width=lambda: 1000,
+        )
+        fake._resize_page = MethodType(App._resize_page, fake)
+        App._refresh_page_wraps(fake)
+        # An unchanged width skips its resize; a stale width updates once.
+        self.assertEqual(calls, {"managers": [1000]})
+        self.assertEqual(fake._page_resize_widths["managers"], 1000)
+        self.assertNotIn("resolver", fake._page_resize_widths)
+        calls.clear()
+        App._refresh_page_wraps(fake, force=True)
+        self.assertEqual(
+            calls,
+            {"overview": [1000], "benchmark": [1000], "managers": [1000]},
+        )
+        self.assertNotIn("resolver", calls)
+
+
+class AppearanceWrapDispatchTests(unittest.TestCase):
+    def setUp(self) -> None:
+        set_active_look("classic")
+        self.addCleanup(set_active_look, "classic")
+
+    def _apply(
+        self,
+        *,
+        look: str,
+        old_look: str,
+        theme: str,
+        old_theme: str,
+        accent: str,
+        active: str = "managers",
+    ):
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver.appearance import AppearanceMixin
+        from vikingfile_resolver.ui import App
+
+        page = SimpleNamespace(
+            _palette_dirty=True,
+            apply_palette=lambda c, rebuild=False: None,
+            apply_theme=lambda theme, accent, palette=None: None,
+            on_show=lambda: None,
+        )
+        old_palette = (
+            look_palette(old_look)
+            if old_look != "classic"
+            else palette_for(old_theme, accent)
+        )
+        fake = SimpleNamespace(
+            _look=look,
+            _theme=theme,
+            _accent=accent,
+            _style=look_style(old_look),
+            _ctk_mode=theme,
+            _active_tab=active,
+            _pages={active: page},
+            _page_resize_widths={active: 1000, "hosts": 1000},
+            palette=old_palette,
+            managers_panel=page if active == "managers" else None,
+            overview_panel=page if active == "overview" else None,
+            hosts_panel=None,
+            history_panel=None,
+            analytics_panel=None,
+            batch_inspector_panel=None,
+            download_tools_panel=None,
+            settings_panel=None,
+            topbar=object(),
+            _clipboard_enabled=False,
+            _extensions_enabled=False,
+            _updates_enabled=False,
+            _result=None,
+            _overview_rebuild_pending=False,
+            calls=[],
+        )
+        if active == "queue":
+            fake.queue_panel = page
+        if active == "benchmark":
+            fake.benchmark_panel = page
+        fake._active_palette = MethodType(AppearanceMixin._active_palette, fake)
+        fake._look_palette_arg = MethodType(AppearanceMixin._look_palette_arg, fake)
+        fake._invalidate_page_resize = MethodType(App._invalidate_page_resize, fake)
+        fake.configure = lambda **kwargs: None
+        fake._draw_ext_tile = lambda result: None
+        fake._retint_shell = lambda mapping: None
+        fake._build_shell = lambda: None
+        fake._sync_theme_pending = lambda: None
+        fake._refresh_page_wraps = lambda **kwargs: fake.calls.append(kwargs)
+        with mock.patch("vikingfile_resolver.appearance.save_prefs"):
+            with mock.patch("vikingfile_resolver.appearance.set_active_look"):
+                AppearanceMixin._apply_appearance(fake, old_palette)
+        return fake
+
+    def test_theme_switch_skips_forced_wraps_and_resizes_rebuilt_page(self) -> None:
+        fake = self._apply(
+            look="classic", old_look="classic", theme="dark", old_theme="light", accent="ember"
+        )
+        self.assertEqual(fake.calls, [{"force": False}])
+        self.assertNotIn("managers", fake._page_resize_widths)
+        self.assertEqual(fake._page_resize_widths.get("hosts"), 1000)
+
+    def test_overview_retint_resizes_for_refreshed_labels(self) -> None:
+        fake = self._apply(
+            look="classic",
+            old_look="classic",
+            theme="dark",
+            old_theme="light",
+            accent="ember",
+            active="overview",
+        )
+        self.assertEqual(fake.calls, [{"force": False}])
+        self.assertNotIn("overview", fake._page_resize_widths)
+        self.assertEqual(fake._page_resize_widths.get("hosts"), 1000)
+
+    def test_queue_rebuild_resets_width_and_benchmark_retint_keeps_it(self) -> None:
+        queue_fake = self._apply(
+            look="classic",
+            old_look="classic",
+            theme="dark",
+            old_theme="light",
+            accent="ember",
+            active="queue",
+        )
+        self.assertEqual(queue_fake.calls, [{"force": False}])
+        self.assertNotIn("queue", queue_fake._page_resize_widths)
+        benchmark_fake = self._apply(
+            look="classic",
+            old_look="classic",
+            theme="dark",
+            old_theme="light",
+            accent="ember",
+            active="benchmark",
+        )
+        self.assertEqual(benchmark_fake.calls, [{"force": False}])
+        self.assertEqual(benchmark_fake._page_resize_widths.get("benchmark"), 1000)
+
+    def test_look_switch_forces_wraps_only_when_card_insets_change(self) -> None:
+        classic_to_look = self._apply(
+            look="ember", old_look="classic", theme="light", old_theme="light", accent="ember"
+        )
+        self.assertEqual(classic_to_look.calls, [{"force": True}])
+        look_to_look = self._apply(
+            look="tide", old_look="ember", theme="light", old_theme="light", accent="tide"
+        )
+        self.assertEqual(look_to_look.calls, [{"force": False}])
+        self.assertNotIn("managers", look_to_look._page_resize_widths)
 
 
 class _TkRootTestCase(unittest.TestCase):

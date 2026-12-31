@@ -15,6 +15,7 @@ from .tk_speedups import skip_appearance_redraw
 from .theme import (
     RADIUS_CONTROL,
     build_retint_map,
+    card_inset,
     look_accent,
     look_mode,
     look_palette,
@@ -72,8 +73,10 @@ class AppearanceMixin:
         sync_queue_store: bool = True,
     ) -> None:
         """Re-theme the shell and every page without touching functional state."""
+        old_style = getattr(self, "_style", None)
         new_style = look_style(self._look)
-        style_changed = new_style != getattr(self, "_style", None)
+        style_changed = new_style != old_style
+        insets_changed = old_style is not None and card_inset(old_style) != card_inset(new_style)
         self._style = new_style
         # The Overview page only needs a full rebuild when the card and shell
         # style changed. A plain theme or accent change retints its existing
@@ -198,6 +201,9 @@ class AppearanceMixin:
         if queue_panel is not None:
             try:
                 if self._active_tab == "queue":
+                    # The rebuilt queue has fresh labels and rows; reset the
+                    # width before the rebuild so a failed one still resizes.
+                    self._invalidate_page_resize("queue")
                     queue_panel.apply_theme(self._theme, self._accent, palette=look_pal)
                 else:
                     queue_panel.defer_theme(self._theme, self._accent, palette=look_pal)
@@ -212,28 +218,28 @@ class AppearanceMixin:
                     benchmark_panel.defer_theme(self._theme, self._accent, palette=look_pal)
             except Exception:
                 log.exception("Benchmark panel theme update failed")
-        for page in (
-            getattr(self, "overview_panel", None),
-            getattr(self, "managers_panel", None),
-            getattr(self, "hosts_panel", None),
-            getattr(self, "history_panel", None),
-            getattr(self, "analytics_panel", None),
-            getattr(self, "batch_inspector_panel", None),
-            getattr(self, "download_tools_panel", None),
-            getattr(self, "settings_panel", None),
-        ):
+        page_items = (
+            ("overview", getattr(self, "overview_panel", None)),
+            ("managers", getattr(self, "managers_panel", None)),
+            ("hosts", getattr(self, "hosts_panel", None)),
+            ("history", getattr(self, "history_panel", None)),
+            ("analytics", getattr(self, "analytics_panel", None)),
+            ("batch", getattr(self, "batch_inspector_panel", None)),
+            ("tools", getattr(self, "download_tools_panel", None)),
+            ("settings", getattr(self, "settings_panel", None)),
+        )
+        for key, page in page_items:
             if page is None:
                 continue
             try:
-                if page is getattr(self, "overview_panel", None):
+                if key == "overview":
                     if page is active_page:
                         # Overview rebuilds only when the look style changed.
-                        page.apply_palette(
-                            c,
-                            rebuild=bool(
-                                getattr(self, "_overview_rebuild_pending", False)
-                            ),
-                        )
+                        rebuild = bool(getattr(self, "_overview_rebuild_pending", False))
+                        # The refresh inside apply_palette can rebuild wrapped
+                        # labels, so reset the width first for one resize.
+                        self._invalidate_page_resize(key)
+                        page.apply_palette(c, rebuild=rebuild)
                         page._palette_dirty = False
                         self._overview_rebuild_pending = False
                     else:
@@ -241,6 +247,9 @@ class AppearanceMixin:
                         # shown, or in idle time before that.
                         page._palette_dirty = True
                 elif page is active_page:
+                    # The rebuilt page has fresh labels; reset the width
+                    # before the rebuild so a failed one still resizes.
+                    self._invalidate_page_resize(key)
                     page.apply_palette(c)
                     page._palette_dirty = False
                 else:
@@ -257,8 +266,11 @@ class AppearanceMixin:
                 active_page.on_show()
             except Exception:
                 pass
-        # Re-apply wrap lengths for the new card insets and shell width.
-        self._refresh_page_wraps()
+        # A pure light/dark or accent switch keeps the same card insets and
+        # page widths, so only pages rebuilt or refreshed above get their
+        # wraps again. Force every page only when a look change alters the
+        # card insets.
+        self._refresh_page_wraps(force=insets_changed)
         # Rebuild built hidden pages in idle time, in the same order and with
         # the same pauses as the start-up warm-up, so a visit after the switch
         # does not pay the rebuild cost on click.

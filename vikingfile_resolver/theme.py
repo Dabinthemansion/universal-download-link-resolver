@@ -712,9 +712,10 @@ def surface_color(c: Mapping[str, str]) -> str:
     return c["bg"]
 
 
-def card_inset() -> int:
+def card_inset(style: Mapping[str, object] | None = None) -> int:
     """Horizontal pixels a glass card takes from the page width (both sides)."""
-    style = active_style()
+    if style is None:
+        style = active_style()
     if style.get("cards"):
         return int(style.get("card_pad_x", 0) or 0) * 2
     return 0
