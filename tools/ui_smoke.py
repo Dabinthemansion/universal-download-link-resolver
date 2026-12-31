@@ -1784,7 +1784,12 @@ def main() -> int:
         app.update()
         print("PASS Looks switch the shell and palette, keep the resolver link and return to Classic")
 
-        # A theme switch recolours the classic shell in place and rebuilds hidden pages in idle time.
+        # A pure theme switch recolours the classic shell in place and leaves hidden retints until each page is shown.
+        deadline = time.time() + 40.0
+        while time.time() < deadline and not app.pages_ready():
+            app.update()
+            time.sleep(0.02)
+        assert app.pages_ready(), "pages were not ready before the pure theme switch"
         shell_before = (
             app.topbar,
             app.look_menu,
@@ -1802,6 +1807,17 @@ def main() -> int:
         settings_mark = settings_page._brand_mark
         resolver_content = app.content
         resolver_entry = app.url_entry
+        old_palette = dict(app.palette)
+        old_tile_bg = settings_page._theme_tiles["light"].cget("bg").upper()
+        old_entry_fg = resolver_entry.cget("fg_color").upper()
+        hidden_theme_calls: list[str] = []
+        original_hidden_theme = app._rebuild_hidden_page_theme
+
+        def counted_hidden_theme(key: str) -> None:
+            hidden_theme_calls.append(key)
+            original_hidden_theme(key)
+
+        app._rebuild_hidden_page_theme = counted_hidden_theme
         forced_wraps: list[str] = []
         saved_resizers = []
         for key in ("managers", "benchmark"):
@@ -1819,12 +1835,18 @@ def main() -> int:
         finally:
             for page, original_resize in saved_resizers:
                 page.on_resize = original_resize
-        assert app._theme_pending, "hidden pages should wait for their idle rebuild"
+        assert not app._theme_pending, "pure theme toggle queued idle theme work"
         assert not forced_wraps, f"pure theme toggle forced wraps: {forced_wraps}"
         assert hidden_wraps == page_wrap_snapshot(
             app, skip=("overview", "resolver")
         ), "pure theme toggle changed hidden page wraps"
         app.update()
+        time.sleep(0.1)
+        app.update()
+        app._rebuild_hidden_page_theme = original_hidden_theme
+        assert not hidden_theme_calls, (
+            f"pure theme toggle retinted hidden pages in idle time: {hidden_theme_calls}"
+        )
         assert (
             app.topbar,
             app.look_menu,
@@ -1836,46 +1858,67 @@ def main() -> int:
         assert app.look_menu.cget("fg_color").upper() == shell_palette["panel_alt"].upper()
         assert app._nav_canvases["overview"].cget("bg").upper() == shell_palette["sidebar"].upper()
         assert app._active_tab == "overview"
-        deadline = time.time() + 40.0
-        while time.time() < deadline and (
-            app._theme_pending or app._warm_content_key is not None
-        ):
-            app.update()
-            time.sleep(0.03)
-        assert not app._theme_pending, "idle theme rebuild did not finish"
-        assert app._active_tab == "overview"
-        assert app.queue_panel.c == app.palette and not app.queue_panel._theme_dirty
+        assert old_palette["bg"].upper() != app.palette["bg"].upper()
+        assert app.overview_panel.c == app.palette and not app.overview_panel._palette_dirty
         assert app.queue_panel.engine.settings.theme == app._theme
-        assert app.benchmark_panel.c == app.palette
-        assert getattr(app.benchmark_panel, "_pending_theme", None) is None
-        assert app.download_tools_panel.c == app.palette
-        assert not app.download_tools_panel._palette_dirty
+        assert settings_page._palette_dirty and settings_page.c == old_palette
+        assert managers_page._palette_dirty and managers_page.c == old_palette
+        assert app.queue_panel._theme_dirty
+        assert app.download_tools_panel._palette_dirty
+        assert getattr(app.benchmark_panel, "_pending_theme", None) is not None
+        assert app._resolver_needs_rebuild and app._resolver_old_palette == old_palette
+        assert settings_page._theme_tiles["light"].cget("bg").upper() == old_tile_bg
+        assert app.url_entry.cget("fg_color").upper() == old_entry_fg
+        assert not app.pages_ready(), "pages_ready should report deferred hidden pages"
+        for key in (
+            "managers",
+            "hosts",
+            "history",
+            "analytics",
+            "batch",
+            "tools",
+            "queue",
+            "benchmark",
+            "resolver",
+            "settings",
+        ):
+            app._show_tab(key, focus_entry=False)
+            app.update()
+            page = app._pages[key]
+            if key == "resolver":
+                assert app.url_entry.cget("fg_color").upper() == app.palette["input_bg"].upper()
+                assert not app._resolver_needs_rebuild
+            else:
+                assert page.c == app.palette, key
+                assert not app._page_theme_pending(key, page), key
         assert app.managers_panel is managers_page and managers_page.list_frame is managers_list, (
-            "pure theme toggle rebuilt the hidden Managers page instead of retinting it"
+            "first show rebuilt the hidden Managers page instead of retinting it"
         )
         assert app.queue_panel.status_strip is queue_strip, (
-            "pure theme toggle rebuilt the hidden Queue page instead of retinting it"
+            "first show rebuilt the hidden Queue page instead of retinting it"
         )
         assert app.settings_panel is settings_page, (
-            "pure theme toggle replaced the hidden Settings page"
+            "first show replaced the hidden Settings page"
         )
         assert (
             dict(settings_page._theme_tiles) == settings_theme_tiles
             and dict(settings_page._accent_tiles) == settings_accent_tiles
             and dict(settings_page._look_tiles) == settings_look_tiles
             and settings_page._brand_mark is settings_mark
-        ), "pure theme toggle rebuilt the hidden Settings page instead of retinting it"
+        ), "first show rebuilt the hidden Settings page instead of retinting it"
         assert all(
             canvas.cget("bg").upper() == app.palette["bg"].upper()
             for canvas in settings_theme_tiles.values()
         )
-        assert settings_page.c == app.palette and not settings_page._palette_dirty
         assert app.content is resolver_content and app.url_entry is resolver_entry, (
-            "pure theme toggle rebuilt the hidden Resolver page instead of retinting it"
+            "first show rebuilt the hidden Resolver page instead of retinting it"
         )
-        assert not app._resolver_needs_rebuild
         assert app.url_entry.cget("fg_color").upper() == app.palette["input_bg"].upper()
-        print("PASS Theme switch rebuilds hidden pages in idle time before a visit")
+        assert app.benchmark_panel.c == app.palette
+        assert getattr(app.benchmark_panel, "_pending_theme", None) is None
+        assert not app._resolver_needs_rebuild
+        assert app.pages_ready(), "pages were not current after their first show"
+        print("PASS Theme switch defers hidden page retints until each page is shown")
 
         # Provider extensions are off by default, confirm before loading, load on, and unload on off.
         from vikingfile_resolver.catalog import provider_directory

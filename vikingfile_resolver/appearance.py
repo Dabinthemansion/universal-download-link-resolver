@@ -32,6 +32,22 @@ from .theme import (
 log = logging.getLogger(__name__)
 
 
+def _mark_hidden_rebuilds(app, active_tab: str, style_changed: bool) -> None:
+    """Record hidden pages whose look rebuild must finish in idle time."""
+    hidden_rebuild = getattr(app, "_hidden_rebuild_pending", None)
+    if hidden_rebuild is None:
+        hidden_rebuild = set()
+        app._hidden_rebuild_pending = hidden_rebuild
+    hidden_rebuild.discard(active_tab)
+    if not style_changed:
+        return
+    # A look change still rebuilds hidden pages in idle time. A pure theme
+    # or accent switch leaves hidden retints until first show.
+    for key in getattr(app, "_pages", {}):
+        if key != active_tab:
+            hidden_rebuild.add(key)
+
+
 class AppearanceMixin:
     """Switch the look, theme or accent and re-theme the window."""
 
@@ -49,9 +65,10 @@ class AppearanceMixin:
         """Widgets that get the new mode without a redraw because their new palette follows."""
         roots: list[object] = []
         for page_key, page in getattr(self, "_pages", {}).items():
-            # A hidden page updates later. The visible Benchmark page is the
-            # one active page that skips the redraw: apply_theme() retints it
-            # right after the mode change.
+            # A hidden page updates later: on its first show for a pure
+            # switch, or in idle time for a look change. The visible
+            # Benchmark page is the one active page that skips the redraw:
+            # apply_theme() retints it right after the mode change.
             if page_key == self._active_tab and page_key != "benchmark":
                 continue
             if page_key == "overview" and not self._overview_rebuild_pending:
@@ -78,6 +95,8 @@ class AppearanceMixin:
         style_changed = new_style != old_style
         insets_changed = old_style is not None and card_inset(old_style) != card_inset(new_style)
         self._style = new_style
+        active_tab = getattr(self, "_active_tab", "")
+        _mark_hidden_rebuilds(self, active_tab, style_changed)
         # The Overview page only needs a full rebuild when the card and shell
         # style changed. A plain theme or accent change retints its existing
         # widgets. Remember a pending rebuild while the page is hidden.
@@ -104,9 +123,10 @@ class AppearanceMixin:
             except Exception:
                 pass
             # Pages below are rebuilt or retinted for the new palette next:
-            # hidden pages in idle time (or on their next show), and the
-            # visible Benchmark page in benchmark_panel.apply_theme() right
-            # after this mode change. Do not redraw their old widgets for the
+            # the visible page now, hidden pages on first show (a pure
+            # switch) or in idle time (a look change), and the visible
+            # Benchmark page in benchmark_panel.apply_theme() right after
+            # this mode change. Do not redraw their old widgets for the
             # mode change first: the retint or rebuild does the work once. The
             # Benchmark page is retinted with retint_tree(), so it also gets
             # the new stored mode here without a redraw.
@@ -296,11 +316,19 @@ class AppearanceMixin:
                         page.apply_palette(c, rebuild=False)
                     page._palette_dirty = False
                 else:
-                    # Keep the old palette so the page can rebuild or retint
-                    # from it when shown, or in idle time before that.
-                    page._palette_rebuild = style_changed or not bool(
+                    # Keep the old palette so the page can retint from it on
+                    # its first show, or rebuild from it in idle time after a
+                    # look change. Keep a pending look rebuild across later
+                    # pure switches.
+                    needs_rebuild = style_changed or not bool(
                         getattr(page, "_retint_on_theme", False)
                     )
+                    if getattr(page, "_palette_dirty", False):
+                        page._palette_rebuild = bool(
+                            getattr(page, "_palette_rebuild", False)
+                        ) or needs_rebuild
+                    else:
+                        page._palette_rebuild = needs_rebuild
                     page._palette_dirty = True
             except Exception:
                 log.exception("Page theme update failed")
@@ -317,9 +345,9 @@ class AppearanceMixin:
         # wraps again. Force every page only when a look change alters the
         # card insets.
         self._refresh_page_wraps(force=insets_changed)
-        # Rebuild built hidden pages in idle time, in the same order and with
-        # the same pauses as the start-up warm-up, so a visit after the switch
-        # does not pay the rebuild cost on click.
+        # Rebuild hidden look changes in idle time, in the same order and with
+        # the same pauses as the start-up warm-up. Pure theme and accent
+        # switches leave hidden pages to retint on their first show.
         self._sync_theme_pending()
         save_prefs(
             self._theme,

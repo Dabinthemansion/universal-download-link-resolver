@@ -184,6 +184,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._warm_content_key: str | None = None
         self._warm_skipped: set[str] = set()
         self._theme_pending: set[str] = set()
+        self._hidden_rebuild_pending: set[str] = set()
         self._overview_rebuild_pending = False
         self._nav_canvases: dict[str, tk.Canvas] = {}
         self.tab_buttons: dict[str, object] = self._nav_canvases
@@ -488,13 +489,29 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             self._warm_skipped.discard(key)
         return page
 
+    def _page_theme_pending(self, key: str, page: object) -> bool:
+        """True when a built page still has a theme update waiting."""
+        if key == "resolver":
+            return bool(getattr(self, "_resolver_needs_rebuild", False))
+        if key == "queue":
+            return bool(getattr(page, "_theme_dirty", False))
+        if key == "benchmark":
+            return getattr(page, "_pending_theme", None) is not None
+        return bool(getattr(page, "_palette_dirty", False))
+
     def pages_ready(self) -> bool:
         """True when every page is built, mapped, warm and on the current theme."""
-        return (
+        if not (
             all(key in self._pages for key in self.PAGE_KEYS)
             and self._warm_content_key is None
             and not self._theme_pending
             and len(self._mapped_pages) == len(self._pages)
+        ):
+            return False
+        active = self._active_tab
+        return not any(
+            key != active and self._page_theme_pending(key, page)
+            for key, page in self._pages.items()
         )
 
     def _show_tab(self, key: str, *, focus_entry: bool = True) -> None:
@@ -506,8 +523,11 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         except Exception:
             log.exception("Page build failed for %s", key)
             return
-        # The page applies its own pending theme rebuild below.
+        # The page applies its own pending theme update below.
         self._theme_pending.discard(key)
+        hidden_rebuild = getattr(self, "_hidden_rebuild_pending", None)
+        if hidden_rebuild is not None:
+            hidden_rebuild.discard(key)
         if self._warm_content_key == key:
             # The page builds its rows now, so skip the pending idle step.
             self._warm_content_key = None
@@ -723,20 +743,22 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._defer_warm(max(self.WARM_GAP_MS, int(seconds * 1000) + 1))
 
     def _sync_theme_pending(self) -> None:
-        """Queue hidden pages whose theme update is still due for idle time."""
+        """Queue hidden look rebuilds for idle time.
+
+        Pure theme and accent switches leave hidden pages dirty; each page
+        retints on its first show. Look changes still rebuild hidden pages in
+        idle time.
+        """
+        hidden_rebuild = getattr(self, "_hidden_rebuild_pending", None)
         pending: set[str] = set()
         for key, page in self._pages.items():
             if key == self._active_tab:
                 continue
-            if key == "resolver":
-                needs_rebuild = bool(getattr(self, "_resolver_needs_rebuild", False))
-            elif key == "queue":
-                needs_rebuild = bool(getattr(page, "_theme_dirty", False))
-            elif key == "benchmark":
-                needs_rebuild = getattr(page, "_pending_theme", None) is not None
-            else:
-                needs_rebuild = bool(getattr(page, "_palette_dirty", False))
-            if needs_rebuild:
+            if not self._page_theme_pending(key, page):
+                if hidden_rebuild is not None:
+                    hidden_rebuild.discard(key)
+                continue
+            if hidden_rebuild is not None and key in hidden_rebuild:
                 pending.add(key)
         self._theme_pending = pending
         if self._warm_content_key in pending:
@@ -808,8 +830,11 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         return None
 
     def _rebuild_hidden_page_theme(self, key: str) -> None:
-        """Apply the current palette to one hidden page, as _show_tab() would."""
+        """Apply the current palette to one hidden look rebuild, as _show_tab() would."""
         self._theme_pending.discard(key)
+        hidden_rebuild = getattr(self, "_hidden_rebuild_pending", None)
+        if hidden_rebuild is not None:
+            hidden_rebuild.discard(key)
         page = self._pages.get(key)
         if page is None or key == self._active_tab:
             return

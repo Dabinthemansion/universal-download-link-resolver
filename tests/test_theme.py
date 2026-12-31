@@ -758,7 +758,7 @@ class ResolverSettingsAppearanceTests(unittest.TestCase):
             _style=look_style(old_look),
             _ctk_mode=theme,
             _active_tab=active,
-            _pages={active: page},
+            _pages={active: page, **({} if active == "resolver" else {"resolver": object()})},
             _page_resize_widths={active: 1000, "hosts": 1000},
             palette=old_palette,
             managers_panel=None,
@@ -776,6 +776,7 @@ class ResolverSettingsAppearanceTests(unittest.TestCase):
             _updates_enabled=False,
             _result=None,
             _overview_rebuild_pending=False,
+            _hidden_rebuild_pending=set(),
             calls=[],
             resolver_calls=[],
             _resolver_needs_rebuild=False,
@@ -854,6 +855,7 @@ class ResolverSettingsAppearanceTests(unittest.TestCase):
         first_palette = dict(fake.palette)
         self.assertEqual(fake._resolver_old_palette, old)
         self.assertFalse(fake._resolver_palette_rebuild)
+        self.assertNotIn("resolver", fake._hidden_rebuild_pending)
         # A second pure switch keeps the palette on screen as the retint source.
         fake._theme = "dark"
         fake._accent = "moss"
@@ -874,6 +876,7 @@ class ResolverSettingsAppearanceTests(unittest.TestCase):
             with mock.patch("vikingfile_resolver.appearance.set_active_look"):
                 AppearanceMixin._apply_appearance(fake, second_palette)
         self.assertTrue(fake._resolver_palette_rebuild)
+        self.assertIn("resolver", fake._hidden_rebuild_pending)
         third_palette = dict(fake.palette)
         fake._look = "classic"
         fake._theme = "light"
@@ -884,6 +887,199 @@ class ResolverSettingsAppearanceTests(unittest.TestCase):
                 AppearanceMixin._apply_appearance(fake, third_palette)
         self.assertTrue(fake._resolver_palette_rebuild)
         self.assertTrue(fake._resolver_needs_rebuild)
+        self.assertIn("resolver", fake._hidden_rebuild_pending)
+        # A pure switch that stays in Classic keeps the pending look rebuild too.
+        fourth_palette = dict(fake.palette)
+        fake._theme = "dark"
+        fake._ctk_mode = "dark"
+        with mock.patch("vikingfile_resolver.appearance.save_prefs"):
+            with mock.patch("vikingfile_resolver.appearance.set_active_look"):
+                AppearanceMixin._apply_appearance(fake, fourth_palette)
+        self.assertTrue(fake._resolver_palette_rebuild)
+        self.assertTrue(fake._resolver_needs_rebuild)
+        self.assertEqual(fake._resolver_old_palette, old)
+        self.assertIn("resolver", fake._hidden_rebuild_pending)
+
+
+class HiddenThemeDeferralTests(unittest.TestCase):
+    def _sync_fake(self, pages: dict[str, object], hidden_rebuild: set[str], *, resolver_needs: bool = False):
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver.ui import App
+
+        calls: list[int] = []
+        fake = SimpleNamespace(
+            _pages=pages,
+            _active_tab="settings",
+            _hidden_rebuild_pending=set(hidden_rebuild),
+            _theme_pending=set(),
+            _warm_content_key=None,
+            _resolver_needs_rebuild=resolver_needs,
+            _schedule_warm_pages=lambda delay=0: calls.append(delay),
+        )
+        fake._page_theme_pending = MethodType(App._page_theme_pending, fake)
+        return fake, calls
+
+    def test_pure_retints_wait_for_show_and_look_rebuilds_stay_in_idle(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver.ui import App
+
+        pages = {
+            "managers": SimpleNamespace(_palette_dirty=True, _palette_rebuild=False),
+            "overview": SimpleNamespace(_palette_dirty=True),
+            "queue": SimpleNamespace(_theme_dirty=True, _theme_rebuild=False),
+            "benchmark": SimpleNamespace(_pending_theme=("light", "ember", None)),
+            "resolver": object(),
+        }
+        pure, pure_calls = self._sync_fake(pages, set(), resolver_needs=True)
+        App._sync_theme_pending(pure)
+        self.assertEqual(pure._theme_pending, set())
+        self.assertEqual(pure_calls, [])
+
+        look, look_calls = self._sync_fake(
+            pages,
+            {"managers", "overview", "queue", "benchmark", "resolver"},
+            resolver_needs=True,
+        )
+        App._sync_theme_pending(look)
+        self.assertEqual(
+            look._theme_pending,
+            {"managers", "overview", "queue", "benchmark", "resolver"},
+        )
+        self.assertEqual(look_calls, [0])
+
+        clean, clean_calls = self._sync_fake(
+            {"managers": SimpleNamespace(_palette_dirty=False)}, {"managers"}
+        )
+        App._sync_theme_pending(clean)
+        self.assertEqual(clean._theme_pending, set())
+        self.assertEqual(clean._hidden_rebuild_pending, set())
+        self.assertEqual(clean_calls, [])
+
+    def test_pages_ready_waits_for_a_deferred_hidden_retint(self) -> None:
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver.ui import App
+
+        pages = {
+            key: SimpleNamespace(_palette_dirty=False, _theme_dirty=False, _pending_theme=None)
+            for key in App.PAGE_KEYS
+        }
+        pages["managers"]._palette_dirty = True
+        fake = SimpleNamespace(
+            PAGE_KEYS=App.PAGE_KEYS,
+            _pages=pages,
+            _warm_content_key=None,
+            _theme_pending=set(),
+            _mapped_pages=set(pages),
+            _active_tab="overview",
+            _resolver_needs_rebuild=False,
+        )
+        fake._page_theme_pending = MethodType(App._page_theme_pending, fake)
+        self.assertFalse(App.pages_ready(fake))
+        pages["managers"]._palette_dirty = False
+        self.assertTrue(App.pages_ready(fake))
+
+    def test_hidden_page_pure_switch_defers_retint_and_look_keeps_rebuild(self) -> None:
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver.appearance import AppearanceMixin
+        from vikingfile_resolver.ui import App
+
+        active_calls: list[bool] = []
+        hidden_calls: list[bool] = []
+        active = SimpleNamespace(
+            _palette_dirty=False,
+            _palette_rebuild=False,
+            _retint_on_theme=True,
+            apply_palette=lambda c, rebuild=False: active_calls.append(rebuild),
+            on_show=lambda: None,
+        )
+        hidden = SimpleNamespace(
+            _palette_dirty=False,
+            _palette_rebuild=False,
+            _retint_on_theme=True,
+            apply_palette=lambda c, rebuild=False: hidden_calls.append(rebuild),
+            on_show=lambda: None,
+        )
+        old = palette_for("light", "ember")
+        fake = SimpleNamespace(
+            _look="classic",
+            _theme="dark",
+            _accent="ember",
+            _style=look_style("classic"),
+            _ctk_mode="light",
+            _active_tab="settings",
+            _pages={"settings": active, "managers": hidden},
+            _page_resize_widths={},
+            palette=old,
+            managers_panel=hidden,
+            overview_panel=None,
+            hosts_panel=None,
+            history_panel=None,
+            analytics_panel=None,
+            batch_inspector_panel=None,
+            download_tools_panel=None,
+            settings_panel=active,
+            topbar=object(),
+            _clipboard_enabled=False,
+            _extensions_enabled=False,
+            _updates_enabled=False,
+            _result=None,
+            _overview_rebuild_pending=False,
+            _hidden_rebuild_pending=set(),
+            calls=[],
+        )
+        fake._active_palette = MethodType(AppearanceMixin._active_palette, fake)
+        fake._look_palette_arg = MethodType(AppearanceMixin._look_palette_arg, fake)
+        fake._invalidate_page_resize = MethodType(App._invalidate_page_resize, fake)
+        fake.configure = lambda **kwargs: None
+        fake._draw_ext_tile = lambda result: None
+        fake._retint_shell = lambda mapping: None
+        fake._build_shell = lambda: None
+        fake._sync_theme_pending = lambda: None
+        fake._refresh_page_wraps = lambda **kwargs: fake.calls.append(kwargs)
+
+        def apply(old_palette: dict[str, str]) -> None:
+            with mock.patch("vikingfile_resolver.appearance.save_prefs"):
+                with mock.patch("vikingfile_resolver.appearance.set_active_look"):
+                    AppearanceMixin._apply_appearance(fake, old_palette)
+
+        apply(old)
+        self.assertEqual(active_calls, [False])
+        self.assertTrue(hidden._palette_dirty)
+        self.assertFalse(hidden._palette_rebuild)
+        self.assertEqual(hidden_calls, [])
+        self.assertNotIn("managers", fake._hidden_rebuild_pending)
+
+        second = dict(fake.palette)
+        fake._look = "ember"
+        fake._theme = look_mode("ember")
+        fake._accent = look_accent("ember")
+        fake._ctk_mode = fake._theme
+        apply(second)
+        self.assertTrue(hidden._palette_dirty)
+        self.assertTrue(hidden._palette_rebuild)
+        self.assertIn("managers", fake._hidden_rebuild_pending)
+
+        third = dict(fake.palette)
+        fake._look = "classic"
+        fake._theme = "dark"
+        fake._accent = "ember"
+        fake._ctk_mode = "dark"
+        apply(third)
+        self.assertTrue(hidden._palette_rebuild)
+        self.assertIn("managers", fake._hidden_rebuild_pending)
+
+        fourth = dict(fake.palette)
+        fake._theme = "light"
+        fake._accent = "moss"
+        fake._ctk_mode = "light"
+        apply(fourth)
+        self.assertTrue(hidden._palette_dirty)
+        self.assertTrue(hidden._palette_rebuild)
+        self.assertIn("managers", fake._hidden_rebuild_pending)
 
 
 class _TkRootTestCase(unittest.TestCase):
