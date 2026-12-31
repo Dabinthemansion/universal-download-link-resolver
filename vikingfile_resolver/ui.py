@@ -546,6 +546,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         content_w = self._content_width()
         if getattr(target_page, "_palette_dirty", False):
             try:
+                force_resize = True
                 if target_page is getattr(self, "overview_panel", None):
                     # Overview rebuilds only when the look style changed;
                     # a plain theme or accent change retints its static
@@ -556,10 +557,18 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
                     )
                     self._overview_rebuild_pending = False
                 else:
-                    target_page.apply_palette(self.palette)
+                    rebuild = bool(getattr(target_page, "_palette_rebuild", True)) or not bool(
+                        getattr(target_page, "_retint_on_theme", False)
+                    )
+                    if hasattr(target_page, "_palette_rebuild"):
+                        target_page.apply_palette(self.palette, rebuild=rebuild)
+                    else:
+                        target_page.apply_palette(self.palette)
+                    force_resize = rebuild
                 target_page._palette_dirty = False
-                # A rebuilt page has fresh labels, so re-apply the width.
-                self._resize_page(key, content_w, force=True)
+                # A rebuilt page has fresh labels; a retint keeps the width.
+                if force_resize:
+                    self._resize_page(key, content_w, force=True)
             except Exception:
                 log.exception("Page theme update failed")
         else:
@@ -709,7 +718,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._defer_warm(max(self.WARM_GAP_MS, int(seconds * 1000) + 1))
 
     def _sync_theme_pending(self) -> None:
-        """Queue hidden pages whose theme rebuild is still due for idle time."""
+        """Queue hidden pages whose theme update is still due for idle time."""
         pending: set[str] = set()
         for key, page in self._pages.items():
             if key == self._active_tab:
@@ -794,7 +803,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         return None
 
     def _rebuild_hidden_page_theme(self, key: str) -> None:
-        """Rebuild one hidden page for the current palette, as _show_tab() would."""
+        """Apply the current palette to one hidden page, as _show_tab() would."""
         self._theme_pending.discard(key)
         page = self._pages.get(key)
         if page is None or key == self._active_tab:
@@ -811,7 +820,18 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             return
         if key == "queue":
             try:
-                page.apply_theme(self._theme, self._accent, palette=self._look_palette_arg())
+                rebuild = bool(getattr(page, "_theme_rebuild", True)) or not bool(
+                    getattr(page, "_retint_on_theme", False)
+                )
+                if hasattr(page, "_retint_on_theme"):
+                    page.apply_theme(
+                        self._theme,
+                        self._accent,
+                        palette=self._look_palette_arg(),
+                        rebuild=rebuild,
+                    )
+                else:
+                    page.apply_theme(self._theme, self._accent, palette=self._look_palette_arg())
             except Exception:
                 log.exception("Queue panel theme update failed")
             return
@@ -829,6 +849,7 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         if not getattr(page, "_palette_dirty", False):
             return
         try:
+            needs_resize = True
             if key == "overview":
                 # Overview rebuilds only when the look style changed;
                 # a plain theme or accent change retints its static chrome.
@@ -838,13 +859,18 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
                 )
                 self._overview_rebuild_pending = False
             else:
-                page.apply_palette(self.palette)
+                rebuild = bool(getattr(page, "_palette_rebuild", True)) or not bool(
+                    getattr(page, "_retint_on_theme", False)
+                )
+                page.apply_palette(self.palette, rebuild=rebuild)
+                needs_resize = rebuild
             page._palette_dirty = False
-            # A rebuilt page has fresh labels, so re-apply the width.
-            self._resize_page(key, content_w, force=True)
-            if key != "overview" and callable(getattr(page, "warm_up", None)):
-                # Fill rows in the next idle step, as the first warm-up does.
-                self._warm_content_key = key
+            if needs_resize:
+                # A rebuilt page has fresh labels, so re-apply the width.
+                self._resize_page(key, content_w, force=True)
+                if key != "overview" and callable(getattr(page, "warm_up", None)):
+                    # Fill rows in the next idle step, as the first warm-up does.
+                    self._warm_content_key = key
         except Exception:
             log.exception("Page theme update failed")
 

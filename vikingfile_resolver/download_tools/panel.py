@@ -25,6 +25,8 @@ class DownloadToolsPanel(
 ):
     """Local tools for download management; no network probes run here."""
 
+    _retint_on_theme = True
+
     # ------------------------------------------------------------------ layout
     def _build_ui(self) -> None:
         self._speed_vars = {}

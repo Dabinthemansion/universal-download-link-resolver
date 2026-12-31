@@ -48,6 +48,8 @@ class QueuePanel(
 ):
     """Scrollable Queue tab for the main window."""
 
+    _retint_on_theme = True
+
     def __init__(
         self,
         master: object,

@@ -27,6 +27,7 @@ from .theme import (
     LOOKS,
     LOOK_LABELS,
     LOOK_ORDER,
+    build_retint_map,
     card_inset,
     display_font,
     draw_brand_mark,
@@ -38,6 +39,7 @@ from .theme import (
     normalize_look,
     normalize_theme,
     palette_for,
+    retint_tree,
     rounded_rect,
     surface_color,
     ui_data_dir,
@@ -99,12 +101,44 @@ class _BasePage(ctk.CTkScrollableFrame):
     def _panel(self, *, top_pad: int = 12) -> tuple[ctk.CTkFrame, ctk.CTkFrame]:
         return panel(self, self.c, top_pad=top_pad if top_pad else 8, inner_y=(8, 12))
 
-    def apply_palette(self, c: Mapping[str, str], *, defer: bool = False) -> None:
-        self.c = dict(c)
+    # Pure theme and accent switches only change colours. Pages with this
+    # flag retint their existing widgets in place; a look change rebuilds them.
+    _retint_on_theme = False
+
+    def apply_palette(
+        self, c: Mapping[str, str], *, defer: bool = False, rebuild: bool = True
+    ) -> None:
+        new = dict(c)
+        old = self.c
         if defer:
             # A hidden page is rebuilt only when the user opens it again.
+            self.c = new
             self._palette_dirty = True
             return
+        if not rebuild and self._retint_on_theme:
+            mapping = build_retint_map(old, new) if old != new else {}
+            retinted = True
+            if mapping:
+                try:
+                    retint_tree(self, mapping)
+                except Exception:
+                    retinted = False
+                    log.debug("Page retint failed; rebuilding", exc_info=True)
+            if retinted:
+                self.c = new
+                self._palette_dirty = False
+                try:
+                    self.configure(
+                        scrollbar_button_color=self.c["scroll"],
+                        scrollbar_button_hover_color=self.c["scroll_hover"],
+                    )
+                except Exception:
+                    pass
+                hook = getattr(self, "_after_palette_retint", None)
+                if callable(hook):
+                    hook()
+                return
+        self.c = new
         self._palette_dirty = False
         try:
             self.configure(
@@ -175,6 +209,8 @@ BasePage = _BasePage
 
 
 class ManagersPanel(_BasePage):
+    _retint_on_theme = True
+
     def __init__(self, master: object, *, app: Any) -> None:
         self._rows_sig: tuple[object, ...] | None = None
         super().__init__(master, app=app)
@@ -439,6 +475,8 @@ class ManagersPanel(_BasePage):
 # Supported hosts
 # --------------------------------------------------------------------------
 class HostsPanel(_BasePage):
+    _retint_on_theme = True
+
     def _build_ui(self) -> None:
         c = self.c
         rows = provider_directory()
@@ -635,6 +673,8 @@ class HostsPanel(_BasePage):
 # History
 # --------------------------------------------------------------------------
 class HistoryPanel(_BasePage):
+    _retint_on_theme = True
+
     def __init__(self, master: object, *, app: Any) -> None:
         self._history_guard = ChangeGuard()
         super().__init__(master, app=app)
@@ -885,6 +925,16 @@ class HistoryPanel(_BasePage):
     def _after_palette_rebuild(self) -> None:
         # The rebuilt page has empty frames; the next show fills them again.
         self._history_guard.reset()
+
+    def _after_palette_retint(self) -> None:
+        # Empty-state canvases draw their own palette colours, so redraw the
+        # small row frames after retinting the static chrome.
+        self._wrap_labels = [
+            (label, spec) for label, spec in self._wrap_labels if label.winfo_exists()
+        ]
+        self._wrap_fixed = [label for label in self._wrap_fixed if label.winfo_exists()]
+        self._history_guard.reset()
+        self.on_show()
 
     def warm_up(self) -> None:
         self.on_show()

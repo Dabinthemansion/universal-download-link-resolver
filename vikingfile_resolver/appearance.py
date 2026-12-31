@@ -200,13 +200,31 @@ class AppearanceMixin:
         queue_panel = getattr(self, "queue_panel", None)
         if queue_panel is not None:
             try:
-                if self._active_tab == "queue":
-                    # The rebuilt queue has fresh labels and rows; reset the
-                    # width before the rebuild so a failed one still resizes.
-                    self._invalidate_page_resize("queue")
-                    queue_panel.apply_theme(self._theme, self._accent, palette=look_pal)
+                if hasattr(queue_panel, "_retint_on_theme"):
+                    supports_retint = bool(getattr(queue_panel, "_retint_on_theme", False))
+                    queue_rebuild = style_changed or not supports_retint
                 else:
-                    queue_panel.defer_theme(self._theme, self._accent, palette=look_pal)
+                    queue_rebuild = True
+                if self._active_tab == "queue":
+                    if queue_rebuild:
+                        # The rebuilt queue has fresh labels and rows; reset
+                        # the width before the rebuild so a failed one still
+                        # resizes. A pure theme or accent switch retints and
+                        # keeps the width.
+                        self._invalidate_page_resize("queue")
+                    if hasattr(queue_panel, "_retint_on_theme"):
+                        queue_panel.apply_theme(
+                            self._theme, self._accent, palette=look_pal, rebuild=queue_rebuild
+                        )
+                    else:
+                        queue_panel.apply_theme(self._theme, self._accent, palette=look_pal)
+                elif hasattr(queue_panel, "defer_theme"):
+                    if hasattr(queue_panel, "_retint_on_theme"):
+                        queue_panel.defer_theme(
+                            self._theme, self._accent, palette=look_pal, rebuild=queue_rebuild
+                        )
+                    else:
+                        queue_panel.defer_theme(self._theme, self._accent, palette=look_pal)
             except Exception:
                 log.exception("Queue panel theme update failed")
         benchmark_panel = getattr(self, "benchmark_panel", None)
@@ -247,14 +265,25 @@ class AppearanceMixin:
                         # shown, or in idle time before that.
                         page._palette_dirty = True
                 elif page is active_page:
-                    # The rebuilt page has fresh labels; reset the width
-                    # before the rebuild so a failed one still resizes.
-                    self._invalidate_page_resize(key)
-                    page.apply_palette(c)
+                    supports_retint = bool(getattr(page, "_retint_on_theme", False))
+                    rebuild = style_changed or not supports_retint
+                    page._palette_rebuild = rebuild
+                    if rebuild:
+                        # The rebuilt page has fresh labels; reset the width
+                        # before the rebuild so a failed one still resizes.
+                        self._invalidate_page_resize(key)
+                        page.apply_palette(c, rebuild=True)
+                    else:
+                        # A pure theme or accent switch keeps the layout and
+                        # recolours the existing widgets in place.
+                        page.apply_palette(c, rebuild=False)
                     page._palette_dirty = False
                 else:
-                    # Keep the old palette so the page rebuilds from it when
-                    # it is shown, or in idle time before that.
+                    # Keep the old palette so the page can rebuild or retint
+                    # from it when shown, or in idle time before that.
+                    page._palette_rebuild = style_changed or not bool(
+                        getattr(page, "_retint_on_theme", False)
+                    )
                     page._palette_dirty = True
             except Exception:
                 log.exception("Page theme update failed")

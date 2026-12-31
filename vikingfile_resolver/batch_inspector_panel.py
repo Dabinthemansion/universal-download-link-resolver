@@ -44,6 +44,8 @@ STATUS_TONES = {
 class BatchInspectorPanel(BasePage):
     """Paste many links, inspect them in the background and add chosen links."""
 
+    _retint_on_theme = True
+
     def __init__(
         self,
         master: object,

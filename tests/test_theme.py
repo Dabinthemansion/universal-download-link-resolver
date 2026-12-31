@@ -421,16 +421,20 @@ class AppearanceWrapDispatchTests(unittest.TestCase):
         old_theme: str,
         accent: str,
         active: str = "managers",
+        retint: bool = False,
     ):
         from types import MethodType, SimpleNamespace
 
         from vikingfile_resolver.appearance import AppearanceMixin
         from vikingfile_resolver.ui import App
 
+        page_calls: list[bool] = []
         page = SimpleNamespace(
             _palette_dirty=True,
-            apply_palette=lambda c, rebuild=False: None,
-            apply_theme=lambda theme, accent, palette=None: None,
+            _retint_on_theme=retint,
+            apply_palette=lambda c, rebuild=False: page_calls.append(rebuild),
+            apply_theme=lambda theme, accent, palette=None, rebuild=True: None,
+            defer_theme=lambda theme, accent, palette=None, rebuild=True: None,
             on_show=lambda: None,
         )
         old_palette = (
@@ -480,6 +484,7 @@ class AppearanceWrapDispatchTests(unittest.TestCase):
         with mock.patch("vikingfile_resolver.appearance.save_prefs"):
             with mock.patch("vikingfile_resolver.appearance.set_active_look"):
                 AppearanceMixin._apply_appearance(fake, old_palette)
+        fake.page_calls = page_calls
         return fake
 
     def test_theme_switch_skips_forced_wraps_and_resizes_rebuilt_page(self) -> None:
@@ -525,6 +530,30 @@ class AppearanceWrapDispatchTests(unittest.TestCase):
         self.assertEqual(benchmark_fake.calls, [{"force": False}])
         self.assertEqual(benchmark_fake._page_resize_widths.get("benchmark"), 1000)
 
+    def test_queue_pure_switch_retints_and_keeps_width(self) -> None:
+        pure = self._apply(
+            look="classic",
+            old_look="classic",
+            theme="dark",
+            old_theme="light",
+            accent="ember",
+            active="queue",
+            retint=True,
+        )
+        self.assertEqual(pure.calls, [{"force": False}])
+        self.assertEqual(pure._page_resize_widths.get("queue"), 1000)
+        look = self._apply(
+            look="ember",
+            old_look="classic",
+            theme="light",
+            old_theme="light",
+            accent="ember",
+            active="queue",
+            retint=True,
+        )
+        self.assertEqual(look.calls, [{"force": True}])
+        self.assertNotIn("queue", look._page_resize_widths)
+
     def test_look_switch_forces_wraps_only_when_card_insets_change(self) -> None:
         classic_to_look = self._apply(
             look="ember", old_look="classic", theme="light", old_theme="light", accent="ember"
@@ -535,6 +564,95 @@ class AppearanceWrapDispatchTests(unittest.TestCase):
         )
         self.assertEqual(look_to_look.calls, [{"force": False}])
         self.assertNotIn("managers", look_to_look._page_resize_widths)
+
+    def test_pure_switch_retints_retint_page_and_keeps_its_width(self) -> None:
+        fake = self._apply(
+            look="classic",
+            old_look="classic",
+            theme="dark",
+            old_theme="light",
+            accent="ember",
+            retint=True,
+        )
+        self.assertEqual(fake.page_calls, [False])
+        self.assertEqual(fake._page_resize_widths.get("managers"), 1000)
+        self.assertFalse(fake.managers_panel._palette_rebuild)
+        self.assertEqual(fake.calls, [{"force": False}])
+
+    def test_look_switch_rebuilds_retint_page_and_resets_its_width(self) -> None:
+        fake = self._apply(
+            look="ember",
+            old_look="classic",
+            theme="light",
+            old_theme="light",
+            accent="ember",
+            retint=True,
+        )
+        self.assertEqual(fake.page_calls, [True])
+        self.assertTrue(fake.managers_panel._palette_rebuild)
+        self.assertNotIn("managers", fake._page_resize_widths)
+        self.assertEqual(fake.calls, [{"force": True}])
+
+
+class HiddenThemeRetintTests(unittest.TestCase):
+    def _rebuild(
+        self, *, rebuild: bool
+    ) -> tuple[SimpleNamespace, list[bool], list[tuple[str, int, bool]], dict[str, object]]:
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver.ui import App
+
+        calls: list[bool] = []
+        resized: list[tuple[str, int, bool]] = []
+        warmed = {"value": None}
+
+        def warm_up() -> None:
+            warmed["value"] = "done"
+
+        page = SimpleNamespace(
+            _palette_dirty=True,
+            _palette_rebuild=rebuild,
+            _retint_on_theme=True,
+            apply_palette=lambda c, rebuild=True: calls.append(rebuild),
+            warm_up=warm_up,
+        )
+        fake = SimpleNamespace(
+            _theme_pending={"managers"},
+            _pages={"managers": page},
+            _active_tab="benchmark",
+            _content_width=lambda: 1000,
+            _resize_page=lambda key, width, force=False: resized.append((key, width, force)),
+            _warm_content_key=None,
+            _overview_rebuild_pending=False,
+            _resolver_needs_rebuild=False,
+            palette={"bg": "#FFFFFF"},
+            _theme="light",
+            _accent="ember",
+            _look_palette_arg=lambda: None,
+            _rebuild_resolver_content=lambda: None,
+            _warm_skipped=set(),
+        )
+        fake._rebuild_hidden_page_theme = MethodType(App._rebuild_hidden_page_theme, fake)
+        return fake, calls, resized, warmed
+
+    def test_hidden_pure_theme_rebuild_retints_without_resize_or_warm(self) -> None:
+        fake, calls, resized, warmed = self._rebuild(rebuild=False)
+        fake._rebuild_hidden_page_theme("managers")
+        self.assertEqual(calls, [False])
+        self.assertEqual(resized, [])
+        self.assertIsNone(fake._warm_content_key)
+        self.assertEqual(warmed["value"], None)
+        self.assertFalse(fake._pages["managers"]._palette_dirty)
+        self.assertEqual(fake._theme_pending, set())
+
+    def test_hidden_look_rebuild_still_resizes_and_warms(self) -> None:
+        fake, calls, resized, warmed = self._rebuild(rebuild=True)
+        fake._rebuild_hidden_page_theme("managers")
+        self.assertEqual(calls, [True])
+        self.assertEqual(resized, [("managers", 1000, True)])
+        self.assertEqual(fake._warm_content_key, "managers")
+        self.assertEqual(warmed["value"], None)
+        self.assertFalse(fake._pages["managers"]._palette_dirty)
 
 
 class _TkRootTestCase(unittest.TestCase):
@@ -565,6 +683,144 @@ class _TkRootTestCase(unittest.TestCase):
             pass
         if not AppearanceModeTracker.app_list:
             AppearanceModeTracker.update_loop_running = False
+
+
+class QueueThemeRetintTests(unittest.TestCase):
+    def _fake_queue(self):
+        from types import SimpleNamespace
+
+        palette = palette_for("light", "ember")
+        queue = SimpleNamespace(
+            _retint_on_theme=True,
+            _theme="light",
+            _accent="ember",
+            c=palette,
+            _theme_dirty=False,
+            _theme_rebuild=False,
+            _theme_old_palette=None,
+            configured=[],
+            drawn=[],
+            rebuilt=[],
+        )
+        queue.configure = lambda **kwargs: queue.configured.append(kwargs)
+        queue._draw_status_strip = lambda: queue.drawn.append(True)
+        queue._rebuild_for_theme = lambda: queue.rebuilt.append(True)
+        return queue
+
+    def test_pure_switch_retints_queue_and_clears_dirty_state(self) -> None:
+        from vikingfile_resolver.queue_panel_lifecycle import QueuePanelLifecycleMixin
+
+        queue = self._fake_queue()
+        old_palette = dict(queue.c)
+        new_palette = palette_for("dark", "ember")
+        calls: list[tuple[object, dict[str, str]]] = []
+        with mock.patch(
+            "vikingfile_resolver.queue_panel_lifecycle.retint_tree",
+            side_effect=lambda widget, mapping: calls.append((widget, mapping)),
+        ):
+            QueuePanelLifecycleMixin.apply_theme(
+                queue, "dark", "ember", palette=new_palette, rebuild=False
+            )
+        self.assertIs(calls[0][0], queue)
+        self.assertEqual(calls[0][1], build_retint_map(old_palette, new_palette))
+        self.assertEqual(queue.c, new_palette)
+        self.assertEqual(queue._theme, "dark")
+        self.assertEqual(queue.rebuilt, [])
+        self.assertEqual(queue.drawn, [True])
+        self.assertEqual(queue.configured[0]["scrollbar_button_color"], new_palette["scroll"])
+        self.assertEqual(
+            queue.configured[0]["scrollbar_button_hover_color"], new_palette["scroll_hover"]
+        )
+
+    def test_deferred_pure_switch_maps_from_widget_palette_and_look_rebuilds(self) -> None:
+        from vikingfile_resolver.queue_panel_lifecycle import QueuePanelLifecycleMixin
+
+        queue = self._fake_queue()
+        old_palette = dict(queue.c)
+        light = palette_for("dark", "ember")
+        QueuePanelLifecycleMixin.defer_theme(queue, "dark", "ember", palette=light, rebuild=False)
+        self.assertTrue(queue._theme_dirty)
+        self.assertEqual(queue.c, light)
+        self.assertEqual(queue._theme_old_palette, old_palette)
+        QueuePanelLifecycleMixin.defer_theme(queue, "light", "ember", palette=old_palette, rebuild=False)
+        self.assertEqual(queue._theme_old_palette, old_palette)
+        calls: list[dict[str, str]] = []
+        with mock.patch(
+            "vikingfile_resolver.queue_panel_lifecycle.retint_tree",
+            side_effect=lambda widget, mapping: calls.append(mapping),
+        ):
+            QueuePanelLifecycleMixin.apply_theme(
+                queue, "light", "ember", palette=old_palette, rebuild=False
+            )
+        self.assertEqual(calls, [])
+        self.assertFalse(queue._theme_dirty)
+        self.assertIsNone(queue._theme_old_palette)
+        look_palette_dict = look_palette("ember")
+        queue._rebuild_for_theme = lambda: queue.rebuilt.append(True)
+        with mock.patch("vikingfile_resolver.queue_panel_lifecycle.retint_tree") as retint:
+            QueuePanelLifecycleMixin.apply_theme(
+                queue, "light", "ember", palette=look_palette_dict, rebuild=True
+            )
+        retint.assert_not_called()
+        self.assertEqual(queue.rebuilt, [True])
+        self.assertEqual(queue.c, look_palette_dict)
+
+
+class InfoPageRetintTests(_TkRootTestCase):
+    def _make_panel(self, *, retint: bool):
+        import customtkinter as ctk
+
+        from vikingfile_resolver.info_panels import BasePage
+
+        class Panel(BasePage):
+            _retint_on_theme = retint
+
+            def _build_ui(self) -> None:
+                self.label = ctk.CTkLabel(
+                    self,
+                    text="Hello",
+                    text_color=self.c["text"],
+                    fg_color=self.c["panel"],
+                )
+                self.label.pack()
+
+        class FakeApp:
+            palette = palette_for("dark", "ember")
+
+        panel = Panel(self.root, app=FakeApp())
+        panel.pack()
+        self.root.update()
+        return panel
+
+    def test_pure_theme_retints_existing_widgets_in_place(self) -> None:
+        new = palette_for("light", "ember")
+        panel = self._make_panel(retint=True)
+        label = panel.label
+        hook_calls: list[str] = []
+        panel._after_palette_retint = lambda: hook_calls.append("retint")
+        self.root.update()
+        panel.apply_palette(new, rebuild=False)
+        self.root.update()
+        self.assertIs(panel.label, label)
+        self.assertEqual(label.cget("text_color").upper(), new["text"].upper())
+        self.assertEqual(label.cget("fg_color").upper(), new["panel"].upper())
+        self.assertEqual(panel.c, new)
+        self.assertFalse(panel._palette_dirty)
+        self.assertEqual(hook_calls, ["retint"])
+
+    def test_rebuild_and_plain_pages_still_rebuild(self) -> None:
+        panel = self._make_panel(retint=True)
+        label = panel.label
+        panel.apply_palette(palette_for("light", "ember"), rebuild=True)
+        self.root.update()
+        self.assertIsNot(panel.label, label)
+        plain = self._make_panel(retint=False)
+        plain_label = plain.label
+        plain.apply_palette(palette_for("light", "ember"), rebuild=False)
+        self.root.update()
+        self.assertIsNot(plain.label, plain_label)
+        self.assertEqual(plain.c, palette_for("light", "ember"))
+        self.assertFalse(plain._palette_dirty)
 
 
 class RetintTreeDrawTests(_TkRootTestCase):

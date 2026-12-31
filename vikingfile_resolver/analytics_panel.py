@@ -49,6 +49,8 @@ def _percent_text(value: float | None) -> str:
 class AnalyticsPanel(BasePage):
     """Shows only values recorded by the benchmark runner and queue history."""
 
+    _retint_on_theme = True
+
     def _build_ui(self) -> None:
         c = self.c
 

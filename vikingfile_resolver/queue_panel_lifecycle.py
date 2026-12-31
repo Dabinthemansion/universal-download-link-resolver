@@ -20,7 +20,7 @@ from .queue_models import (
     format_speed,
     overall_progress_display,
 )
-from .theme import normalize_accent, palette_for
+from .theme import build_retint_map, normalize_accent, palette_for, retint_tree
 from .ui_kit import collect_tk_garbage
 
 log = logging.getLogger("vikingfile_resolver.queue_panel")
@@ -209,8 +209,12 @@ class QueuePanelLifecycleMixin:
             return
         self._visible = True
         if getattr(self, "_theme_dirty", False):
-            self._theme_dirty = False
-            self._rebuild_for_theme()
+            self.apply_theme(
+                self._theme,
+                self._accent,
+                palette=dict(self.c),
+                rebuild=bool(getattr(self, "_theme_rebuild", True)),
+            )
         if self._on_theme_change is not None:
             try:
                 self._on_theme_change(self.is_dark)
@@ -257,11 +261,15 @@ class QueuePanelLifecycleMixin:
         theme: str,
         accent: str = "ember",
         palette: Mapping[str, str] | None = None,
+        *,
+        rebuild: bool = True,
     ) -> None:
         """Switch palette without firing the app callback (used by the shell).
 
         ``palette`` is the full role map of an active design look. When it is
-        omitted, the Classic palette for the theme and accent is used.
+        omitted, the Classic palette for the theme and accent is used. A pure
+        theme or accent switch retints the existing widgets; a look change
+        rebuilds the page.
         """
         target_theme = "dark" if str(theme).lower() == "dark" else "light"
         target_accent = normalize_accent(accent)
@@ -275,10 +283,38 @@ class QueuePanelLifecycleMixin:
             and not getattr(self, "_theme_dirty", False)
         ):
             return
+        old_palette = getattr(self, "_theme_old_palette", None) or self.c
         self._theme = target_theme
         self._accent = target_accent
-        self.c = target_palette
         self._theme_dirty = False
+        self._theme_rebuild = False
+        if not rebuild and getattr(self, "_retint_on_theme", False):
+            mapping = (
+                build_retint_map(old_palette, target_palette)
+                if old_palette != target_palette
+                else {}
+            )
+            retinted = True
+            if mapping:
+                try:
+                    retint_tree(self, mapping)
+                except Exception:
+                    retinted = False
+                    log.debug("Queue retint failed; rebuilding", exc_info=True)
+            if retinted:
+                self.c = target_palette
+                self._theme_old_palette = None
+                try:
+                    self.configure(
+                        scrollbar_button_color=self.c["scroll"],
+                        scrollbar_button_hover_color=self.c["scroll_hover"],
+                    )
+                except Exception:
+                    pass
+                self._draw_status_strip()
+                return
+        self.c = target_palette
+        self._theme_old_palette = None
         self._rebuild_for_theme()
 
     def defer_theme(
@@ -286,8 +322,10 @@ class QueuePanelLifecycleMixin:
         theme: str,
         accent: str = "ember",
         palette: Mapping[str, str] | None = None,
+        *,
+        rebuild: bool = True,
     ) -> None:
-        """Record a palette change for the hidden panel; rebuild on next show."""
+        """Record a palette change for the hidden panel; apply on next show."""
         target_theme = "dark" if str(theme).lower() == "dark" else "light"
         target_accent = normalize_accent(accent)
         target_palette = (
@@ -299,10 +337,13 @@ class QueuePanelLifecycleMixin:
             and target_palette == self.c
         ):
             return
+        if getattr(self, "_theme_old_palette", None) is None:
+            self._theme_old_palette = dict(self.c)
         self._theme = target_theme
         self._accent = target_accent
         self.c = target_palette
         self._theme_dirty = True
+        self._theme_rebuild = bool(getattr(self, "_theme_rebuild", False) or rebuild)
 
     def _toggle_theme(self) -> None:
         new_theme = "light" if self._theme == "dark" else "dark"

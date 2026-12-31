@@ -995,6 +995,27 @@ def main() -> int:
         qpanel.poll(force=True)
         assert qpanel._theme == "light" and app._shell_dark is False
         assert len(qpanel._row_widgets) == row_count
+        # An app-level theme switch retints the active Queue tab in place and keeps its rows.
+        row_ids = list(qpanel._row_widgets)
+        row_frame = qpanel._row_widgets[row_ids[0]]["frame"]
+        app.toggle_theme()
+        app.update()
+        from vikingfile_resolver.theme import palette_for
+        new_palette = palette_for(app._theme, app._accent)
+        assert qpanel.c == new_palette and not qpanel._theme_dirty
+        assert list(qpanel._row_widgets) == row_ids
+        assert qpanel._row_widgets[row_ids[0]]["frame"] is row_frame, (
+            "pure app theme switch rebuilt Queue rows instead of retinting them"
+        )
+        assert (
+            qpanel._row_widgets[row_ids[0]]["file"].cget("text_color").upper()
+            == new_palette["text_muted"].upper()
+        )
+        assert qpanel.status_strip.cget("bg").upper() == new_palette["bg"].upper()
+        app.toggle_theme()
+        app.update()
+        assert qpanel.c == palette_for(app._theme, app._accent) and not qpanel._theme_dirty
+        assert list(qpanel._row_widgets) == row_ids
         print("PASS Queue tab light and dark themes preserve queue rows")
 
         # Restart a completed download: a new unique filename is used and the old file stays.
@@ -1719,6 +1740,9 @@ def main() -> int:
             app._nav_canvases["overview"],
         )
         hidden_wraps = page_wrap_snapshot(app, skip=("overview", "resolver"))
+        managers_page = app.managers_panel
+        managers_list = managers_page.list_frame
+        queue_strip = app.queue_panel.status_strip
         forced_wraps: list[str] = []
         saved_resizers = []
         for key in ("managers", "benchmark"):
@@ -1767,6 +1791,12 @@ def main() -> int:
         assert getattr(app.benchmark_panel, "_pending_theme", None) is None
         assert app.download_tools_panel.c == app.palette
         assert not app.download_tools_panel._palette_dirty
+        assert app.managers_panel is managers_page and managers_page.list_frame is managers_list, (
+            "pure theme toggle rebuilt the hidden Managers page instead of retinting it"
+        )
+        assert app.queue_panel.status_strip is queue_strip, (
+            "pure theme toggle rebuilt the hidden Queue page instead of retinting it"
+        )
         print("PASS Theme switch rebuilds hidden pages in idle time before a visit")
 
         # Provider extensions are off by default, confirm before loading, load on, and unload on off.
