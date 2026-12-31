@@ -655,6 +655,237 @@ class HiddenThemeRetintTests(unittest.TestCase):
         self.assertFalse(fake._pages["managers"]._palette_dirty)
 
 
+class ResolverThemeDispatchTests(unittest.TestCase):
+    def test_pending_pure_switch_retints_and_look_change_rebuilds(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver.ui import App
+
+        old = palette_for("dark", "ember")
+        new = palette_for("light", "moss")
+        calls: list[tuple[object, ...]] = []
+        fake = SimpleNamespace(
+            palette=new,
+            _resolver_palette_rebuild=False,
+            _resolver_old_palette=old,
+            _resolver_needs_rebuild=True,
+        )
+        fake._retint_resolver_content = lambda mapping: calls.append(("retint", mapping)) or True
+        fake._rebuild_resolver_content = lambda: calls.append(("rebuild",))
+        App._apply_resolver_theme(fake)
+        self.assertEqual(calls, [("retint", build_retint_map(old, new))])
+        self.assertFalse(fake._resolver_needs_rebuild)
+        self.assertFalse(fake._resolver_palette_rebuild)
+        self.assertIsNone(fake._resolver_old_palette)
+
+        # A failed retint falls back to a rebuild.
+        calls.clear()
+        fake._resolver_palette_rebuild = False
+        fake._resolver_old_palette = old
+        fake._resolver_needs_rebuild = True
+        fake._retint_resolver_content = lambda mapping: calls.append(("retint", mapping)) or False
+        App._apply_resolver_theme(fake)
+        self.assertEqual(calls, [("retint", build_retint_map(old, new)), ("rebuild",)])
+        self.assertFalse(fake._resolver_needs_rebuild)
+
+        # A look change rebuilds without a retint.
+        calls.clear()
+        fake._resolver_palette_rebuild = True
+        fake._resolver_old_palette = old
+        fake._resolver_needs_rebuild = True
+        App._apply_resolver_theme(fake)
+        self.assertEqual(calls, [("rebuild",)])
+        self.assertFalse(fake._resolver_needs_rebuild)
+
+    def test_hidden_resolver_idle_step_uses_pending_theme_helper(self) -> None:
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver.ui import App
+
+        fake = SimpleNamespace(
+            _theme_pending={"resolver"},
+            _pages={"resolver": object()},
+            _active_tab="settings",
+            _resolver_needs_rebuild=True,
+            _content_width=lambda: 1000,
+            calls=[],
+        )
+        fake._apply_resolver_theme = lambda: fake.calls.append("apply")
+        App._rebuild_hidden_page_theme(fake, "resolver")
+        self.assertEqual(fake.calls, ["apply"])
+        self.assertEqual(fake._theme_pending, set())
+
+
+class ResolverSettingsAppearanceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        set_active_look("classic")
+        self.addCleanup(set_active_look, "classic")
+
+    def _apply(
+        self,
+        *,
+        active: str,
+        look: str = "classic",
+        old_look: str = "classic",
+        theme: str = "light",
+        old_theme: str = "dark",
+        accent: str = "moss",
+        old_accent: str = "ember",
+        retint: bool = True,
+        resolver_retint: bool = True,
+    ):
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver.appearance import AppearanceMixin
+        from vikingfile_resolver.ui import App
+
+        old_palette = (
+            look_palette(old_look)
+            if old_look != "classic"
+            else palette_for(old_theme, old_accent)
+        )
+        page_calls: list[bool] = []
+        page = SimpleNamespace(
+            _palette_dirty=True,
+            _retint_on_theme=retint,
+            apply_palette=lambda c, rebuild=False: page_calls.append(rebuild),
+            on_show=lambda: None,
+        )
+        fake = SimpleNamespace(
+            _look=look,
+            _theme=theme,
+            _accent=accent,
+            _style=look_style(old_look),
+            _ctk_mode=theme,
+            _active_tab=active,
+            _pages={active: page},
+            _page_resize_widths={active: 1000, "hosts": 1000},
+            palette=old_palette,
+            managers_panel=None,
+            overview_panel=None,
+            hosts_panel=None,
+            history_panel=None,
+            analytics_panel=None,
+            batch_inspector_panel=None,
+            download_tools_panel=None,
+            settings_panel=page if active == "settings" else None,
+            topbar=object(),
+            content=object(),
+            _clipboard_enabled=False,
+            _extensions_enabled=False,
+            _updates_enabled=False,
+            _result=None,
+            _overview_rebuild_pending=False,
+            calls=[],
+            resolver_calls=[],
+            _resolver_needs_rebuild=False,
+            _resolver_palette_rebuild=False,
+            _resolver_old_palette=None,
+        )
+        fake._retint_resolver_content = (
+            lambda mapping: fake.resolver_calls.append(("retint", mapping)) or resolver_retint
+        )
+        fake._rebuild_resolver_content = lambda: fake.resolver_calls.append(("rebuild",))
+        fake._active_palette = MethodType(AppearanceMixin._active_palette, fake)
+        fake._look_palette_arg = MethodType(AppearanceMixin._look_palette_arg, fake)
+        fake._invalidate_page_resize = MethodType(App._invalidate_page_resize, fake)
+        fake.configure = lambda **kwargs: None
+        fake._draw_ext_tile = lambda result: None
+        fake._retint_shell = lambda mapping: None
+        fake._build_shell = lambda: None
+        fake._sync_theme_pending = lambda: None
+        fake._refresh_page_wraps = lambda **kwargs: fake.calls.append(kwargs)
+        with mock.patch("vikingfile_resolver.appearance.save_prefs"):
+            with mock.patch("vikingfile_resolver.appearance.set_active_look"):
+                AppearanceMixin._apply_appearance(fake, old_palette)
+        fake.page_calls = page_calls
+        return fake
+
+    def test_active_resolver_pure_switch_retints_and_look_change_rebuilds(self) -> None:
+        old = palette_for("dark", "ember")
+        fake = self._apply(active="resolver")
+        self.assertEqual(
+            fake.resolver_calls,
+            [("retint", build_retint_map(old, palette_for("light", "moss")))],
+        )
+        self.assertFalse(fake._resolver_needs_rebuild)
+        self.assertIsNone(fake._resolver_old_palette)
+        failed = self._apply(active="resolver", resolver_retint=False)
+        self.assertEqual([call[0] for call in failed.resolver_calls], ["retint", "rebuild"])
+        look = self._apply(
+            active="resolver",
+            look="ember",
+            old_look="classic",
+            theme="dark",
+            old_theme="dark",
+            accent="ember",
+            old_accent="ember",
+        )
+        self.assertEqual(look.resolver_calls, [("rebuild",)])
+
+    def test_active_settings_pure_switch_retints_and_look_change_rebuilds(self) -> None:
+        old = palette_for("dark", "ember")
+        fake = self._apply(active="settings")
+        self.assertEqual(fake.page_calls, [False])
+        self.assertEqual(fake._page_resize_widths.get("settings"), 1000)
+        self.assertEqual(fake.calls, [{"force": False}])
+        self.assertTrue(fake._resolver_needs_rebuild)
+        self.assertFalse(fake._resolver_palette_rebuild)
+        self.assertEqual(fake._resolver_old_palette, old)
+        self.assertEqual(fake.resolver_calls, [])
+        look = self._apply(
+            active="settings",
+            look="ember",
+            old_look="classic",
+            theme="dark",
+            old_theme="dark",
+            accent="ember",
+            old_accent="ember",
+        )
+        self.assertEqual(look.page_calls, [True])
+        self.assertNotIn("settings", look._page_resize_widths)
+        self.assertEqual(look.calls, [{"force": True}])
+
+    def test_hidden_resolver_keeps_original_palette_and_look_switch_marks_rebuild(self) -> None:
+        from vikingfile_resolver.appearance import AppearanceMixin
+
+        old = palette_for("dark", "ember")
+        fake = self._apply(active="settings")
+        first_palette = dict(fake.palette)
+        self.assertEqual(fake._resolver_old_palette, old)
+        self.assertFalse(fake._resolver_palette_rebuild)
+        # A second pure switch keeps the palette on screen as the retint source.
+        fake._theme = "dark"
+        fake._accent = "moss"
+        fake._ctk_mode = "dark"
+        with mock.patch("vikingfile_resolver.appearance.save_prefs"):
+            with mock.patch("vikingfile_resolver.appearance.set_active_look"):
+                AppearanceMixin._apply_appearance(fake, first_palette)
+        self.assertEqual(fake._resolver_old_palette, old)
+        self.assertFalse(fake._resolver_palette_rebuild)
+        self.assertTrue(fake._resolver_needs_rebuild)
+        # A look change while hidden stays a rebuild even if a pure switch follows.
+        second_palette = dict(fake.palette)
+        fake._look = "ember"
+        fake._theme = look_mode("ember")
+        fake._accent = look_accent("ember")
+        fake._ctk_mode = fake._theme
+        with mock.patch("vikingfile_resolver.appearance.save_prefs"):
+            with mock.patch("vikingfile_resolver.appearance.set_active_look"):
+                AppearanceMixin._apply_appearance(fake, second_palette)
+        self.assertTrue(fake._resolver_palette_rebuild)
+        third_palette = dict(fake.palette)
+        fake._look = "classic"
+        fake._theme = "light"
+        fake._accent = "ember"
+        fake._ctk_mode = "light"
+        with mock.patch("vikingfile_resolver.appearance.save_prefs"):
+            with mock.patch("vikingfile_resolver.appearance.set_active_look"):
+                AppearanceMixin._apply_appearance(fake, third_palette)
+        self.assertTrue(fake._resolver_palette_rebuild)
+        self.assertTrue(fake._resolver_needs_rebuild)
+
+
 class _TkRootTestCase(unittest.TestCase):
     """Draw real widgets with a hidden Tk root; skip when no display is available."""
 
@@ -821,6 +1052,321 @@ class InfoPageRetintTests(_TkRootTestCase):
         self.assertIsNot(plain.label, plain_label)
         self.assertEqual(plain.c, palette_for("light", "ember"))
         self.assertFalse(plain._palette_dirty)
+
+
+class SettingsRetintTests(_TkRootTestCase):
+    def _make_panel(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from vikingfile_resolver.info_panels import SettingsPanel
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        app = SimpleNamespace(
+            _look="classic",
+            _theme="dark",
+            _accent="ember",
+            _clipboard_enabled=False,
+            _extensions_enabled=False,
+            _updates_enabled=False,
+            _log_dir=base / "logs",
+            extension_report=None,
+            update_check=None,
+            _update_checking=False,
+            _update_ignored_tag="",
+            palette=palette_for("dark", "ember"),
+        )
+        patches = (
+            mock.patch("vikingfile_resolver.info_panels.extensions_dir", return_value=base / "ext"),
+            mock.patch("vikingfile_resolver.info_panels.queue_data_dir", return_value=base / "queue"),
+            mock.patch("vikingfile_resolver.info_panels.benchmark_data_dir", return_value=base / "bench"),
+            mock.patch("vikingfile_resolver.info_panels.ui_data_dir", return_value=base / "ui"),
+        )
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        set_active_look("classic")
+        self.addCleanup(set_active_look, "classic")
+        panel = SettingsPanel(self.root, app=app)
+        panel.pack()
+        self.root.update()
+        return panel, app
+
+    @staticmethod
+    def _has_check(canvas: tk.Canvas) -> bool:
+        return any(
+            canvas.type(item) == "text" and canvas.itemcget(item, "text") == "✓"
+            for item in canvas.find_all()
+        )
+
+    def test_pure_switches_retint_tiles_and_look_rebuilds(self) -> None:
+        panel, app = self._make_panel()
+        light = palette_for("light", "ember")
+        theme_light = panel._theme_tiles["light"]
+        theme_dark = panel._theme_tiles["dark"]
+        accent_ember = panel._accent_tiles["ember"]
+        accent_moss = panel._accent_tiles["moss"]
+        look_id = next(iter(panel._look_tiles))
+        look_tile = panel._look_tiles[look_id]
+        mark = panel._brand_mark
+        checkbox = panel.clipboard_checkbox
+        self.assertTrue(self._has_check(theme_dark))
+        self.assertFalse(self._has_check(theme_light))
+
+        app._theme = "light"
+        app.palette = light
+        panel.apply_palette(light, rebuild=False)
+        self.root.update()
+        self.assertIs(panel._theme_tiles["light"], theme_light)
+        self.assertIs(panel._theme_tiles["dark"], theme_dark)
+        self.assertIs(panel._accent_tiles["ember"], accent_ember)
+        self.assertIs(panel._accent_tiles["moss"], accent_moss)
+        self.assertIs(panel._look_tiles[look_id], look_tile)
+        self.assertIs(panel._brand_mark, mark)
+        self.assertIs(panel.clipboard_checkbox, checkbox)
+        self.assertTrue(self._has_check(theme_light))
+        self.assertFalse(self._has_check(theme_dark))
+        self.assertTrue(self._has_check(accent_ember))
+        self.assertFalse(self._has_check(accent_moss))
+        self.assertEqual(theme_light.cget("bg").upper(), surface_color(light).upper())
+        self.assertEqual(checkbox.cget("fg_color").upper(), light["accent"].upper())
+        self.assertEqual(
+            panel.clipboard_status.cget("text_color").upper(), light["text_muted"].upper()
+        )
+        mark_fills = [
+            str(mark.itemcget(item, "fill")).upper()
+            for item in mark.find_all()
+            if mark.type(item) in ("line", "oval", "rectangle", "polygon")
+        ]
+        self.assertIn(light["accent"].upper(), mark_fills)
+
+        moss = palette_for("light", "moss")
+        app._accent = "moss"
+        app.palette = moss
+        panel.apply_palette(moss, rebuild=False)
+        self.root.update()
+        self.assertIs(panel._accent_tiles["moss"], accent_moss)
+        self.assertTrue(self._has_check(accent_moss))
+        self.assertFalse(self._has_check(accent_ember))
+        theme_fills = [
+            str(theme_light.itemcget(item, "fill")).upper()
+            for item in theme_light.find_all()
+            if theme_light.type(item) == "rectangle"
+        ]
+        self.assertIn(moss["accent"].upper(), theme_fills)
+
+        # A look change still rebuilds the tiles and clears the theme selection.
+        look = look_palette("ember")
+        app._look = "ember"
+        app._theme = "dark"
+        app._accent = "ember"
+        app.palette = look
+        set_active_look("ember")
+        panel.apply_palette(look, rebuild=True)
+        self.root.update()
+        self.assertIsNot(panel._theme_tiles["light"], theme_light)
+        self.assertTrue(any(self._has_check(canvas) for canvas in panel._look_tiles.values()))
+        self.assertFalse(any(self._has_check(canvas) for canvas in panel._theme_tiles.values()))
+        self.assertEqual(
+            panel._theme_tiles["light"].cget("bg").upper(), surface_color(look).upper()
+        )
+
+
+class ResolverRetintTests(_TkRootTestCase):
+    def test_retint_keeps_widgets_and_updates_colours_and_state(self) -> None:
+        from types import SimpleNamespace
+
+        import customtkinter as ctk
+
+        from vikingfile_resolver.ui import App
+
+        old = palette_for("dark", "ember")
+        new = palette_for("light", "moss")
+        content = ctk.CTkScrollableFrame(
+            self.root,
+            fg_color=old["bg"],
+            corner_radius=0,
+            scrollbar_button_color=old["scroll"],
+            scrollbar_button_hover_color=old["scroll_hover"],
+        )
+        root = ctk.CTkFrame(content, fg_color="transparent")
+        root.pack(fill="x")
+        label = ctk.CTkLabel(root, text="Hello", text_color=old["text"])
+        label.pack()
+        content.pack()
+        self.root.update()
+        calls: list[tuple[object, ...]] = []
+        noop_widget = SimpleNamespace(configure=lambda **kwargs: None)
+        fake = SimpleNamespace(
+            palette=new,
+            content=content,
+            resolver_root=root,
+            url_entry=noop_widget,
+            url_box=noop_widget,
+            folder_box=noop_widget,
+            log_box=noop_widget,
+            open_log_button=noop_widget,
+            _result=None,
+            _resolving=False,
+            _banner_state=("info", "Title", "Message", None),
+            _kind_badge_state=("NO RESULT", "panel_alt", "text_muted"),
+            _copy_enabled=False,
+            _fdm_enabled=False,
+            _add_enabled=False,
+            _update_host_detection=lambda: calls.append(("host",)),
+            _set_banner=lambda *args: calls.append(("banner", args)),
+            _set_kind_badge=lambda *args: calls.append(("badge", args)),
+            _draw_ext_tile=lambda result: calls.append(("ext", result)),
+            _set_action_buttons=lambda *args: calls.append(("actions", args)),
+            _set_folder_actions=lambda listing: calls.append(("folder", listing)),
+            _set_url_box=lambda text, muted=False: calls.append(("url", text, muted)),
+            _refresh_queue_destination_label=lambda: calls.append(("dest",)),
+        )
+        ok = App._retint_resolver_content(fake, build_retint_map(old, new))
+        self.root.update()
+        self.assertTrue(ok)
+        self.assertIs(fake.content, content)
+        self.assertEqual(label.cget("text_color").upper(), new["text"].upper())
+        self.assertEqual(content._parent_frame.cget("fg_color").upper(), new["bg"].upper())
+        self.assertEqual(
+            content._scrollbar.cget("button_color").upper(), new["scroll"].upper()
+        )
+        self.assertEqual(
+            content._scrollbar.cget("button_hover_color").upper(), new["scroll_hover"].upper()
+        )
+        self.assertEqual(
+            calls,
+            [
+                ("host",),
+                ("banner", ("info", "Title", "Message", None)),
+                ("badge", ("NO RESULT", "panel_alt", "text_muted")),
+                ("ext", None),
+                ("actions", (False, False, False)),
+                ("folder", None),
+                ("url", "No link resolved yet.", True),
+                ("dest",),
+            ],
+        )
+        self.assertFalse(
+            App._retint_resolver_content(SimpleNamespace(palette=new), build_retint_map(old, new))
+        )
+
+    def test_retint_sets_input_and_box_roles_after_colour_collisions(self) -> None:
+        from types import SimpleNamespace
+
+        import customtkinter as ctk
+
+        from vikingfile_resolver.ui import App
+
+        old = palette_for("light", "ember")
+        new = palette_for("dark", "ember")
+        content = ctk.CTkScrollableFrame(self.root, fg_color=old["bg"], corner_radius=0)
+        root = ctk.CTkFrame(content, fg_color="transparent")
+        root.pack(fill="x")
+        content.pack()
+        self.root.update()
+
+        class Stub:
+            def __init__(self) -> None:
+                self.options: list[dict[str, object]] = []
+
+            def configure(self, **kwargs: object) -> None:
+                self.options.append(kwargs)
+
+        url_entry, url_box, folder_box, log_box, open_log_button = (
+            Stub(),
+            Stub(),
+            Stub(),
+            Stub(),
+            Stub(),
+        )
+        fake = SimpleNamespace(
+            palette=new,
+            content=content,
+            resolver_root=root,
+            url_entry=url_entry,
+            url_box=url_box,
+            folder_box=folder_box,
+            log_box=log_box,
+            open_log_button=open_log_button,
+            _result=None,
+            _resolving=False,
+            _banner_state=None,
+            _kind_badge_state=None,
+            _copy_enabled=False,
+            _fdm_enabled=False,
+            _add_enabled=False,
+            _update_host_detection=lambda: None,
+            _set_banner=lambda *args: None,
+            _set_kind_badge=lambda *args: None,
+            _draw_ext_tile=lambda result: None,
+            _set_action_buttons=lambda *args: None,
+            _set_folder_actions=lambda listing: None,
+            _set_url_box=lambda text, muted=False: None,
+            _refresh_queue_destination_label=lambda: None,
+        )
+        self.assertTrue(App._retint_resolver_content(fake, build_retint_map(old, new)))
+        self.root.update()
+        self.assertEqual(url_entry.options[0]["fg_color"], new["input_bg"])
+        self.assertEqual(url_entry.options[0]["border_color"], new["input_border"])
+        self.assertEqual(url_entry.options[0]["placeholder_text_color"], new["placeholder"])
+        for box in (url_box, folder_box, log_box):
+            self.assertEqual(box.options[0]["border_color"], new["border"])
+        self.assertEqual(open_log_button.options[0]["border_color"], new["border"])
+
+    def test_retint_skips_host_while_resolving_and_reports_dynamic_failure(self) -> None:
+        from types import SimpleNamespace
+
+        import customtkinter as ctk
+
+        from vikingfile_resolver.ui import App
+
+        old = palette_for("dark", "ember")
+        new = palette_for("light", "moss")
+        content = ctk.CTkScrollableFrame(self.root, fg_color=old["bg"], corner_radius=0)
+        root = ctk.CTkFrame(content, fg_color="transparent")
+        root.pack(fill="x")
+        content.pack()
+        self.root.update()
+        noop_widget = SimpleNamespace(configure=lambda **kwargs: None)
+        calls: list[object] = []
+        fake = SimpleNamespace(
+            palette=new,
+            content=content,
+            resolver_root=root,
+            url_entry=noop_widget,
+            url_box=noop_widget,
+            folder_box=noop_widget,
+            log_box=noop_widget,
+            open_log_button=noop_widget,
+            _result=None,
+            _resolving=True,
+            _banner_state=None,
+            _kind_badge_state=None,
+            _copy_enabled=False,
+            _fdm_enabled=False,
+            _add_enabled=False,
+            _update_host_detection=lambda: calls.append("host"),
+            _set_banner=lambda *args: None,
+            _set_kind_badge=lambda *args: None,
+            _draw_ext_tile=lambda result: None,
+            _set_action_buttons=lambda *args: calls.append(("actions", args)),
+            _set_folder_actions=lambda listing: None,
+            _set_url_box=lambda text, muted=False: None,
+            _refresh_queue_destination_label=lambda: None,
+        )
+        self.assertTrue(App._retint_resolver_content(fake, build_retint_map(old, new)))
+        self.assertNotIn("host", calls)
+        self.assertIn(("actions", (False, False, False)), calls)
+
+        def fail(*args: object) -> None:
+            raise RuntimeError("banner failed")
+
+        fake._set_banner = fail
+        fake._banner_state = ("info", "Title", "Message", None)
+        self.assertFalse(App._retint_resolver_content(fake, build_retint_map(old, new)))
 
 
 class RetintTreeDrawTests(_TkRootTestCase):

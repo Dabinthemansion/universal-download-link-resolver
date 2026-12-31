@@ -981,12 +981,16 @@ def _fastest_names(session: Any) -> list[str]:
 # Settings
 # --------------------------------------------------------------------------
 class SettingsPanel(_BasePage):
+    _retint_on_theme = True
+
     def _build_ui(self) -> None:
         c = self.c
         app = self.app
         self._theme_tiles: dict[str, tk.Canvas] = {}
         self._accent_tiles: dict[str, tk.Canvas] = {}
         self._look_tiles: dict[str, tk.Canvas] = {}
+        self._tile_redraws: dict[tuple[str, str], Callable[[], None]] = {}
+        self._tile_states: dict[tuple[str, str], dict[str, object]] = {}
         current_look = normalize_look(getattr(app, "_look", "classic"))
         current_theme = normalize_theme(getattr(app, "_theme", "light"))
         current_accent = normalize_accent(getattr(app, "_accent", "ember"))
@@ -1341,6 +1345,7 @@ class SettingsPanel(_BasePage):
         mark = tk.Canvas(about, width=46, height=46, bg=surface_color(c), highlightthickness=0, bd=0)
         mark.pack(side="left", padx=(0, 12))
         draw_brand_mark(mark, 3, 3, 40, accent=c["accent"], route=c["text"], node=c["cyan"])
+        self._brand_mark = mark
         text_box = ctk.CTkFrame(about, fg_color="transparent")
         text_box.pack(side="left", fill="x", expand=True)
         ctk.CTkLabel(
@@ -1361,7 +1366,7 @@ class SettingsPanel(_BasePage):
             "Appearance changes apply immediately. Queue scheduling and benchmark settings stay in their own panels."
         )
 
-    def _bind_tile(self, canvas: tk.Canvas, command: Callable[[], None], redraw: Callable[[], None], state: dict[str, bool]) -> None:
+    def _bind_tile(self, canvas: tk.Canvas, command: Callable[[], None], redraw: Callable[[], None], state: dict[str, object]) -> None:
         canvas.configure(takefocus=1, cursor="hand2")
         canvas.bind("<Button-1>", lambda _e: command())
         canvas.bind("<Return>", lambda _e: command())
@@ -1374,21 +1379,36 @@ class SettingsPanel(_BasePage):
     def _theme_tile(
         self, parent: object, title: str, subtitle: str, mode: str, selected: bool
     ) -> tk.Canvas:
-        c = self.c
-        palette = palette_for(mode, getattr(self.app, "_accent", "ember"))
         width, height = 238, 68
-        canvas = tk.Canvas(parent, width=width, height=height, bg=surface_color(c), highlightthickness=0, bd=0)
-        state = {"hover": False, "focus": False}
+        canvas = tk.Canvas(
+            parent,
+            width=width,
+            height=height,
+            bg=surface_color(self.c),
+            highlightthickness=0,
+            bd=0,
+        )
+        state: dict[str, object] = {
+            "hover": False,
+            "focus": False,
+            "selected": selected,
+            "mode": mode,
+            "accent": normalize_accent(getattr(self.app, "_accent", "ember")),
+        }
 
         def draw() -> None:
+            c = self.c
+            palette = palette_for(str(state["mode"]), str(state["accent"]))
+            selected_now = bool(state["selected"])
+            canvas.configure(bg=surface_color(c))
             canvas.delete("all")
-            if selected:
+            if selected_now:
                 canvas.create_rectangle(0, 6, 3, height - 6, fill=c["accent"], outline="")
             if state["focus"]:
                 canvas.create_rectangle(8, 0, width - 1, height - 1, outline=c["accent"], width=1)
-            rule_color = c["rule"] if (selected or state["hover"]) else c["rule_soft"]
+            rule_color = c["rule"] if (selected_now or state["hover"]) else c["rule_soft"]
             canvas.create_line(12, height - 1, width - 8, height - 1, fill=rule_color, width=1)
-            if state["hover"] and not selected:
+            if state["hover"] and not selected_now:
                 canvas.create_rectangle(12, height - 3, 46, height - 1, fill=c["accent_soft"], outline="")
             # Mini window preview in the chosen theme.
             px1, py1, px2, py2 = 14, 11, 66, 57
@@ -1401,16 +1421,18 @@ class SettingsPanel(_BasePage):
             canvas.create_rectangle(px1 + 18, py1 + 36, px2 - 6, py1 + 39, fill=palette["border_strong"], outline="")
             canvas.create_text(78, 22, text=title, fill=c["text"], anchor="w", font=(FONT_UI, 12, "bold"))
             canvas.create_text(78, 41, text=subtitle, fill=c["text_muted"], anchor="w", font=(FONT_UI, 9))
-            if selected:
+            if selected_now:
                 canvas.create_text(width - 14, 16, text="✓", fill=c["accent_text"], anchor="e", font=(FONT_UI, 11, "bold"))
 
         def choose() -> None:
-            # Apply after this event returns: the panel is rebuilt for the new
-            # theme, so the focused tile canvas must not be destroyed inside
-            # its own key or mouse handler.
+            # Apply after this event returns: a look change rebuilds the panel,
+            # so the focused tile canvas must not be destroyed inside its own
+            # key or mouse handler. Pure theme and accent switches retint it.
             self._focus_after_rebuild = ("theme", mode)
             self.after_idle(lambda: self._commit_theme(mode))
 
+        self._tile_states[("theme", mode)] = state
+        self._tile_redraws[("theme", mode)] = draw
         self._bind_tile(canvas, choose, draw, state)
         draw()
         return canvas
@@ -1418,27 +1440,41 @@ class SettingsPanel(_BasePage):
     def _accent_tile(
         self, parent: object, accent_id: str, mode: str, selected: bool
     ) -> tk.Canvas:
-        c = self.c
-        palette = palette_for(mode, accent_id)
         meta = ACCENTS[accent_id]
         width, height = 140, 62
-        canvas = tk.Canvas(parent, width=width, height=height, bg=surface_color(c), highlightthickness=0, bd=0)
-        state = {"hover": False, "focus": False}
+        canvas = tk.Canvas(
+            parent,
+            width=width,
+            height=height,
+            bg=surface_color(self.c),
+            highlightthickness=0,
+            bd=0,
+        )
+        state: dict[str, object] = {
+            "hover": False,
+            "focus": False,
+            "selected": selected,
+            "mode": mode,
+        }
 
         def draw() -> None:
+            c = self.c
+            palette = palette_for(str(state["mode"]), accent_id)
+            selected_now = bool(state["selected"])
+            canvas.configure(bg=surface_color(c))
             canvas.delete("all")
-            if selected:
+            if selected_now:
                 canvas.create_rectangle(0, 7, 3, height - 7, fill=c["accent"], outline="")
             if state["focus"]:
                 canvas.create_rectangle(8, 0, width - 1, height - 1, outline=c["accent"], width=1)
-            rule_color = c["rule"] if (selected or state["hover"]) else c["rule_soft"]
+            rule_color = c["rule"] if (selected_now or state["hover"]) else c["rule_soft"]
             canvas.create_line(12, height - 1, width - 8, height - 1, fill=rule_color, width=1)
             swatch = palette["accent"]
             canvas.create_rectangle(13, 12, 35, 34, fill=swatch, outline="")
             canvas.create_rectangle(13, 36, 27, 38, fill=palette["accent_soft"], outline="")
             canvas.create_text(45, 19, text=str(meta["label"]), fill=c["text"], anchor="w", font=(FONT_UI, 11, "bold"))
-            canvas.create_text(45, 34, text=("SELECTED" if selected else "ACCENT"), fill=c["accent_text"] if selected else c["text_dim"], anchor="w", font=(FONT_MONO, 8, "bold"))
-            if selected:
+            canvas.create_text(45, 34, text=("SELECTED" if selected_now else "ACCENT"), fill=c["accent_text"] if selected_now else c["text_dim"], anchor="w", font=(FONT_MONO, 8, "bold"))
+            if selected_now:
                 canvas.create_text(width - 12, 18, text="✓", fill=c["accent_text"], anchor="e", font=(FONT_UI, 11, "bold"))
             canvas.create_text(13, 52, text=swatch.upper(), fill=c["text_dim"], anchor="w", font=(FONT_MONO, 8))
 
@@ -1446,23 +1482,38 @@ class SettingsPanel(_BasePage):
             self._focus_after_rebuild = ("accent", accent_id)
             self.after_idle(lambda: self._commit_accent(accent_id))
 
+        self._tile_states[("accent", accent_id)] = state
+        self._tile_redraws[("accent", accent_id)] = draw
         self._bind_tile(canvas, choose, draw, state)
         draw()
         return canvas
 
     def _look_tile(self, parent: object, look_id: str, selected: bool) -> tk.Canvas:
-        c = self.c
         meta = LOOKS[look_id]
         palette = look_palette(look_id)
         style = look_style(look_id)
         width, height = 276, 78
-        canvas = tk.Canvas(parent, width=width, height=height, bg=surface_color(c), highlightthickness=0, bd=0)
-        state = {"hover": False, "focus": False}
+        canvas = tk.Canvas(
+            parent,
+            width=width,
+            height=height,
+            bg=surface_color(self.c),
+            highlightthickness=0,
+            bd=0,
+        )
+        state: dict[str, object] = {
+            "hover": False,
+            "focus": False,
+            "selected": selected,
+        }
 
         def draw() -> None:
+            c = self.c
+            selected_now = bool(state["selected"])
+            canvas.configure(bg=surface_color(c))
             canvas.delete("all")
-            fill = c["panel_alt"] if (selected or state["hover"]) else surface_color(c)
-            outline = c["accent"] if selected else (c["rule"] if state["hover"] else "")
+            fill = c["panel_alt"] if (selected_now or state["hover"]) else surface_color(c)
+            outline = c["accent"] if selected_now else (c["rule"] if state["hover"] else "")
             rounded_rect(canvas, 2, 2, width - 2, height - 3, 14, fill=fill, outline=outline, width=1)
             if state["focus"]:
                 rounded_rect(canvas, 0, 0, width - 1, height - 1, 15, fill="", outline=c["accent"], width=1)
@@ -1472,13 +1523,15 @@ class SettingsPanel(_BasePage):
             canvas.create_text(108, 22, text=title, fill=c["text"], anchor="w", font=(FONT_UI, 11, "bold"))
             for index, line in enumerate(lines[:2]):
                 canvas.create_text(108, 42 + index * 14, text=line, fill=c["text_muted"], anchor="w", font=(FONT_UI, 9))
-            if selected:
+            if selected_now:
                 canvas.create_text(width - 14, 22, text="✓", fill=c["accent_text"], anchor="e", font=(FONT_UI, 11, "bold"))
 
         def choose() -> None:
             self._focus_after_rebuild = ("look", look_id)
             self.after_idle(lambda: self._commit_look(look_id))
 
+        self._tile_states[("look", look_id)] = state
+        self._tile_redraws[("look", look_id)] = draw
         self._bind_tile(canvas, choose, draw, state)
         draw()
         return canvas
@@ -1540,16 +1593,85 @@ class SettingsPanel(_BasePage):
         )
 
     def _commit_theme(self, mode: str) -> None:
-        if self.winfo_exists():
-            self.app.set_theme(mode)
+        if not self.winfo_exists():
+            self._focus_after_rebuild = None
+            return
+        current_look = normalize_look(getattr(self.app, "_look", "classic"))
+        current_theme = normalize_theme(getattr(self.app, "_theme", "light"))
+        if current_look == "classic" and current_theme == normalize_theme(mode):
+            self._focus_after_rebuild = None
+            return
+        self.app.set_theme(mode)
 
     def _commit_accent(self, accent_id: str) -> None:
-        if self.winfo_exists():
-            self.app.set_accent(accent_id)
+        if not self.winfo_exists():
+            self._focus_after_rebuild = None
+            return
+        current_look = normalize_look(getattr(self.app, "_look", "classic"))
+        current_accent = normalize_accent(getattr(self.app, "_accent", "ember"))
+        if current_look == "classic" and current_accent == normalize_accent(accent_id):
+            self._focus_after_rebuild = None
+            return
+        self.app.set_accent(accent_id)
 
     def _commit_look(self, look_id: str) -> None:
-        if self.winfo_exists():
-            self.app.set_look(look_id)
+        if not self.winfo_exists():
+            self._focus_after_rebuild = None
+            return
+        if normalize_look(getattr(self.app, "_look", "classic")) == normalize_look(look_id):
+            self._focus_after_rebuild = None
+            return
+        self.app.set_look(look_id)
+
+    def _redraw_tiles(self) -> None:
+        """Redraw the appearance tiles for the current theme, accent and look."""
+        current_look = normalize_look(getattr(self.app, "_look", "classic"))
+        current_theme = normalize_theme(getattr(self.app, "_theme", "light"))
+        current_accent = normalize_accent(getattr(self.app, "_accent", "ember"))
+        for (kind, value), state in self._tile_states.items():
+            if kind == "look":
+                state["selected"] = current_look == value
+            elif kind == "theme":
+                state["selected"] = current_look == "classic" and current_theme == value
+                state["accent"] = current_accent
+            else:
+                state["selected"] = current_look == "classic" and current_accent == value
+                state["mode"] = current_theme
+        for (kind, value), draw in self._tile_redraws.items():
+            if kind == "theme":
+                canvas = self._theme_tiles.get(value)
+            elif kind == "accent":
+                canvas = self._accent_tiles.get(value)
+            else:
+                canvas = self._look_tiles.get(value)
+            try:
+                if canvas is not None and canvas.winfo_exists():
+                    draw()
+            except Exception:
+                log.debug("Settings tile redraw failed", exc_info=True)
+        mark = getattr(self, "_brand_mark", None)
+        if mark is not None:
+            try:
+                if mark.winfo_exists():
+                    c = self.c
+                    mark.configure(bg=surface_color(c))
+                    mark.delete("all")
+                    draw_brand_mark(
+                        mark, 3, 3, 40, accent=c["accent"], route=c["text"], node=c["cyan"]
+                    )
+            except Exception:
+                log.debug("Settings brand mark redraw failed", exc_info=True)
+
+    def _after_palette_retint(self) -> None:
+        self._redraw_tiles()
+        pending = getattr(self, "_focus_after_rebuild", None)
+        if not pending:
+            return
+        self._focus_after_rebuild = None
+        kind, value = pending
+        # Let CustomTkinter's 1 ms title-bar focus restore finish first, then
+        # put keyboard focus back on the tile that kept its widget.
+        self.after(30, lambda: self._restore_tile_focus(kind, value))
 
     def _after_palette_rebuild(self) -> None:
         pending = getattr(self, "_focus_after_rebuild", None)

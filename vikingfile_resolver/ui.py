@@ -57,6 +57,7 @@ from .theme import (
     FONT_UI,
     LOOK_LABELS,
     RADIUS_CONTROL,
+    build_retint_map,
     load_prefs,
     look_accent,
     look_mode,
@@ -66,6 +67,7 @@ from .theme import (
     normalize_look,
     normalize_theme,
     palette_for,
+    retint_tree,
     save_prefs,
     set_active_look,
     surface_color,
@@ -208,6 +210,8 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._clipboard_pending: ClipboardLink | None = None
         self._clipboard_ignored_url = ""
         self._resolver_needs_rebuild = False
+        self._resolver_palette_rebuild = False
+        self._resolver_old_palette: dict[str, str] | None = None
         self._extensions_enabled = bool(prefs.load_extensions)
         self._updates_enabled = bool(prefs.check_updates)
         self.update_check: UpdateCheck | None = None
@@ -466,6 +470,8 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         self._sync_session_controls()
         self._set_action_buttons(False, False, False)
         self._resolver_needs_rebuild = False
+        self._resolver_palette_rebuild = False
+        self._resolver_old_palette = None
         self._flush_pending_log_lines()
         try:
             self._apply_resolver_window_wraps(self._content_width())
@@ -579,11 +585,10 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             except Exception:
                 log.debug("Page resize failed for %s", key, exc_info=True)
         if key == "resolver" and getattr(self, "_resolver_needs_rebuild", False):
-            self._resolver_needs_rebuild = False
             try:
-                self._rebuild_resolver_content()
+                self._apply_resolver_theme()
             except Exception:
-                log.exception("Resolver rebuild failed")
+                log.exception("Resolver theme update failed")
 
         if key == "overview":
             self.overview_panel.on_show()
@@ -812,11 +817,10 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
         if key == "resolver":
             if not getattr(self, "_resolver_needs_rebuild", False):
                 return
-            self._resolver_needs_rebuild = False
             try:
-                self._rebuild_resolver_content()
+                self._apply_resolver_theme()
             except Exception:
-                log.exception("Resolver rebuild failed")
+                log.exception("Resolver theme update failed")
             return
         if key == "queue":
             try:
@@ -1070,6 +1074,79 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             except Exception:
                 pass
 
+    def _retint_resolver_content(self, mapping: dict[str, str] | None = None) -> bool:
+        """Recolour the Link Resolver page in place and keep its state."""
+        content = getattr(self, "content", None)
+        root = getattr(self, "resolver_root", None)
+        if content is None or root is None:
+            return False
+        c = self.palette
+        try:
+            if mapping:
+                retint_tree(content, mapping)
+            content.configure(
+                scrollbar_button_color=c["scroll"],
+                scrollbar_button_hover_color=c["scroll_hover"],
+            )
+        except Exception:
+            log.debug("Resolver retint failed; rebuilding", exc_info=True)
+            return False
+        try:
+            # These roles share a hex value with another role in one theme,
+            # so the colour map cannot tell them apart. Set them by role.
+            self.url_entry.configure(
+                fg_color=c["input_bg"],
+                border_color=c["input_border"],
+                text_color=c["text"],
+                placeholder_text_color=c["placeholder"],
+            )
+            for box in (self.url_box, self.folder_box, self.log_box):
+                box.configure(border_color=c["border"])
+            self.open_log_button.configure(border_color=c["border"])
+            if not getattr(self, "_resolving", False):
+                self._update_host_detection()
+            banner_state = getattr(self, "_banner_state", None)
+            if banner_state:
+                self._set_banner(*banner_state)
+            badge_state = getattr(self, "_kind_badge_state", None)
+            if badge_state:
+                self._set_kind_badge(*badge_state)
+            result = self._result
+            self._draw_ext_tile(result)
+            self._set_action_buttons(
+                bool(getattr(self, "_copy_enabled", False)),
+                bool(getattr(self, "_fdm_enabled", False)),
+                bool(getattr(self, "_add_enabled", False)),
+            )
+            listing = (
+                result.folder
+                if result is not None and result.kind is ContentKind.FOLDER
+                else None
+            )
+            self._set_folder_actions(listing)
+            if result is not None:
+                self._set_url_box(result.final_url or "No URL", muted=not bool(result.final_url))
+            else:
+                self._set_url_box("No link resolved yet.", muted=True)
+            self._refresh_queue_destination_label()
+        except Exception:
+            log.debug("Resolver dynamic retint failed", exc_info=True)
+            return False
+        return True
+
+    def _apply_resolver_theme(self) -> None:
+        """Apply a pending pure-switch retint, or rebuild for a look change."""
+        rebuild = bool(getattr(self, "_resolver_palette_rebuild", True))
+        old_palette = getattr(self, "_resolver_old_palette", None)
+        self._resolver_old_palette = None
+        self._resolver_palette_rebuild = False
+        self._resolver_needs_rebuild = False
+        if not rebuild and old_palette is not None:
+            mapping = build_retint_map(old_palette, self.palette)
+            if self._retint_resolver_content(mapping):
+                return
+        self._rebuild_resolver_content()
+
     def _rebuild_resolver_content(self) -> None:
         """Rebuild the Link Resolver cards for a new look without losing state."""
         url_text = ""
@@ -1101,6 +1178,14 @@ class App(AppearanceMixin, ShellMixin, ctk.CTk):
             except Exception:
                 pass
         self._build_resolver_tree()
+        try:
+            self.content.configure(
+                fg_color=self.palette["bg"],
+                scrollbar_button_color=self.palette["scroll"],
+                scrollbar_button_hover_color=self.palette["scroll_hover"],
+            )
+        except Exception:
+            pass
         try:
             self.url_var.set(url_text)
             self.session_var.set(session_on)

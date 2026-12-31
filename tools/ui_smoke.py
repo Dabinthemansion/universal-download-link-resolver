@@ -1239,10 +1239,24 @@ def main() -> int:
         assert app.folder_queue_button.cget("state") == "normal"
         assert app.folder_batch_button.cget("state") == "normal"
         assert "Add all to" in app.folder_queue_button.cget("text")
-        # A theme switch rebuilds the resolver card and keeps the folder actions.
+        input_entry = app.url_entry
+        result_label = app.filename_value
+        result_badge = app.kind_badge
+        ext_tile = app.ext_tile
+        folder_text = app.folder_box.get("1.0", "end-1c")
+        # A pure theme switch retints the resolver card in place and keeps the folder actions.
         app.set_theme("dark")
         app.update()
         assert app._result is folder_result
+        assert (
+            app.url_entry is input_entry
+            and app.filename_value is result_label
+            and app.kind_badge is result_badge
+            and app.ext_tile is ext_tile
+        ), "pure theme switch rebuilt resolver widgets instead of retinting them"
+        assert app.url_entry.cget("fg_color").upper() == app.palette["input_bg"].upper()
+        assert app.filename_value.cget("text_color").upper() == app.palette["text"].upper()
+        assert app.folder_box.get("1.0", "end-1c") == folder_text
         assert app.folder_section.winfo_manager() == "grid"
         assert "one.bin" in app.folder_box.get("1.0", "end-1c")
         assert app.folder_queue_button.winfo_manager() == "grid"
@@ -1254,6 +1268,14 @@ def main() -> int:
         app.set_theme("light")
         app.update()
         assert app._result is folder_result
+        assert (
+            app.url_entry is input_entry
+            and app.filename_value is result_label
+            and app.kind_badge is result_badge
+            and app.ext_tile is ext_tile
+        ), "pure theme switch rebuilt resolver widgets instead of retinting them"
+        assert app.url_entry.cget("fg_color").upper() == app.palette["input_bg"].upper()
+        assert app.kind_badge.cget("text_color").upper() == app.palette["success"].upper()
         assert app.folder_queue_button.winfo_manager() == "grid"
         assert app.folder_batch_button.winfo_manager() == "grid"
         assert not app.add_to_queue_button.winfo_manager()
@@ -1674,8 +1696,38 @@ def main() -> int:
         )
         app._show_tab("settings", focus_entry=False)
         app.update()
+        settings_page = app.settings_panel
+        settings_tiles = (
+            dict(settings_page._theme_tiles),
+            dict(settings_page._accent_tiles),
+            dict(settings_page._look_tiles),
+        )
+        settings_mark = settings_page._brand_mark
         app.toggle_theme()
         app.update()
+        assert app.settings_panel is settings_page and settings_page._brand_mark is settings_mark, (
+            "pure app theme switch rebuilt the Settings page instead of retinting it"
+        )
+        assert (
+            dict(settings_page._theme_tiles),
+            dict(settings_page._accent_tiles),
+            dict(settings_page._look_tiles),
+        ) == settings_tiles, "pure app theme switch rebuilt Settings tiles instead of retinting them"
+        assert settings_page.c == app.palette and not settings_page._palette_dirty
+        assert (
+            settings_page._theme_tiles[app._theme].cget("bg").upper()
+            == app.palette["bg"].upper()
+        )
+
+        def _tile_has_check(canvas: object) -> bool:
+            return any(
+                canvas.type(item) == "text" and canvas.itemcget(item, "text") == "✓"
+                for item in canvas.find_all()
+            )
+
+        other_theme = "dark" if app._theme == "light" else "light"
+        assert _tile_has_check(settings_page._theme_tiles[app._theme])
+        assert not _tile_has_check(settings_page._theme_tiles[other_theme])
         app._show_tab("overview", focus_entry=False)
         app.update()
         expected = palette_for(app._theme, app._accent)
@@ -1743,6 +1795,13 @@ def main() -> int:
         managers_page = app.managers_panel
         managers_list = managers_page.list_frame
         queue_strip = app.queue_panel.status_strip
+        settings_page = app.settings_panel
+        settings_theme_tiles = dict(settings_page._theme_tiles)
+        settings_accent_tiles = dict(settings_page._accent_tiles)
+        settings_look_tiles = dict(settings_page._look_tiles)
+        settings_mark = settings_page._brand_mark
+        resolver_content = app.content
+        resolver_entry = app.url_entry
         forced_wraps: list[str] = []
         saved_resizers = []
         for key in ("managers", "benchmark"):
@@ -1797,6 +1856,25 @@ def main() -> int:
         assert app.queue_panel.status_strip is queue_strip, (
             "pure theme toggle rebuilt the hidden Queue page instead of retinting it"
         )
+        assert app.settings_panel is settings_page, (
+            "pure theme toggle replaced the hidden Settings page"
+        )
+        assert (
+            dict(settings_page._theme_tiles) == settings_theme_tiles
+            and dict(settings_page._accent_tiles) == settings_accent_tiles
+            and dict(settings_page._look_tiles) == settings_look_tiles
+            and settings_page._brand_mark is settings_mark
+        ), "pure theme toggle rebuilt the hidden Settings page instead of retinting it"
+        assert all(
+            canvas.cget("bg").upper() == app.palette["bg"].upper()
+            for canvas in settings_theme_tiles.values()
+        )
+        assert settings_page.c == app.palette and not settings_page._palette_dirty
+        assert app.content is resolver_content and app.url_entry is resolver_entry, (
+            "pure theme toggle rebuilt the hidden Resolver page instead of retinting it"
+        )
+        assert not app._resolver_needs_rebuild
+        assert app.url_entry.cget("fg_color").upper() == app.palette["input_bg"].upper()
         print("PASS Theme switch rebuilds hidden pages in idle time before a visit")
 
         # Provider extensions are off by default, confirm before loading, load on, and unload on off.

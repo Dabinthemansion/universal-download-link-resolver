@@ -146,17 +146,42 @@ class AppearanceMixin:
                 notice.configure(fg_color=c["panel_alt"])
             except Exception:
                 log.debug("%s retint skipped", notice_name, exc_info=True)
+        resolver_content_retinted = False
         if getattr(self, "content", None) is not None:
             if self._active_tab == "resolver":
-                # Rebuild the resolver from the new palette and restore its
-                # state (link box, result, log). A hidden resolver rebuilds
-                # the next time it is shown.
-                try:
-                    self._rebuild_resolver_content()
-                except Exception:
-                    log.exception("Resolver rebuild failed")
+                # A pure theme or accent switch recolours the resolver in
+                # place and keeps its link, result and log. A look change
+                # rebuilds it from the new card styles.
+                if style_changed:
+                    try:
+                        self._rebuild_resolver_content()
+                    except Exception:
+                        log.exception("Resolver rebuild failed")
+                else:
+                    try:
+                        resolver_content_retinted = bool(
+                            self._retint_resolver_content(mapping)
+                        )
+                    except Exception:
+                        log.debug("Resolver retint failed; rebuilding", exc_info=True)
+                    if not resolver_content_retinted:
+                        try:
+                            self._rebuild_resolver_content()
+                        except Exception:
+                            log.exception("Resolver rebuild failed")
                 self._resolver_needs_rebuild = False
+                self._resolver_palette_rebuild = False
+                self._resolver_old_palette = None
             else:
+                # Keep the palette on screen so the hidden resolver can retint
+                # (or rebuild after a look change) when shown or in idle time.
+                if getattr(self, "_resolver_needs_rebuild", False):
+                    self._resolver_palette_rebuild = bool(
+                        getattr(self, "_resolver_palette_rebuild", False)
+                    ) or style_changed
+                else:
+                    self._resolver_palette_rebuild = style_changed
+                    self._resolver_old_palette = dict(old_palette)
                 self._resolver_needs_rebuild = True
         try:
             self.configure(fg_color=c["bg"])
@@ -182,16 +207,8 @@ class AppearanceMixin:
                 )
             except Exception:
                 pass
-        content = getattr(self, "content", None)
-        if content is not None:
-            try:
-                content.configure(
-                    fg_color=c["bg"],
-                    scrollbar_button_color=c["scroll"],
-                    scrollbar_button_hover_color=c["scroll_hover"],
-                )
-            except Exception:
-                pass
+        # The rebuilt or retinted resolver sets its own scroll frame colours;
+        # a hidden resolver does the same when its pending update is applied.
         try:
             self._draw_ext_tile(self._result)
         except Exception:
