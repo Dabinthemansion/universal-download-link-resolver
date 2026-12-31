@@ -1812,13 +1812,20 @@ def main() -> int:
         old_entry_fg = resolver_entry.cget("fg_color").upper()
         benchmark_page = app.benchmark_panel
         # Make the next on_show refresh a no-op so the first show after the
-        # theme switch can defer both heavy sections.
+        # theme switch can defer the heavy and offscreen sections.
         benchmark_page.refresh_managers(force=True)
         benchmark_graph_bg = benchmark_page.graph_canvas.cget("bg").upper()
         benchmark_mgr_card = benchmark_page._managers_card
         benchmark_table = benchmark_page._dashboard_table
         benchmark_mgr_status = benchmark_page.manager_status_labels["aria2"]
         benchmark_row = benchmark_page.table_rows["aria2"]
+        benchmark_handoff_card = benchmark_page._handoff_card
+        benchmark_details_card = benchmark_page._details_card
+        benchmark_history_card = benchmark_page._history_card
+        benchmark_footer_label = benchmark_page._footer_label
+        benchmark_handoff_label = benchmark_page.handoff_link_label
+        benchmark_details_box = benchmark_page.details_box
+        benchmark_history_info = benchmark_page.history_info
         benchmark_mgr_old = (
             benchmark_mgr_card.cget("fg_color").upper(),
             benchmark_mgr_status.cget("text_color").upper(),
@@ -1828,6 +1835,20 @@ def main() -> int:
             benchmark_row["name"].cget("text_color").upper(),
             benchmark_row["bar"].cget("fg_color").upper(),
         )
+        benchmark_handoff_old = (
+            benchmark_handoff_card.cget("fg_color").upper(),
+            benchmark_handoff_label.cget("text_color").upper(),
+        )
+        benchmark_details_old = (
+            benchmark_details_card.cget("fg_color").upper(),
+            benchmark_details_box.cget("fg_color").upper(),
+            benchmark_details_box.cget("text_color").upper(),
+        )
+        benchmark_history_old = (
+            benchmark_history_card.cget("fg_color").upper(),
+            benchmark_history_info.cget("text_color").upper(),
+        )
+        benchmark_footer_old = benchmark_footer_label.cget("text_color").upper()
         hidden_theme_calls: list[str] = []
         original_hidden_theme = app._rebuild_hidden_page_theme
 
@@ -1936,17 +1957,26 @@ def main() -> int:
         assert getattr(app.benchmark_panel, "_pending_theme", None) is None
         assert not app._resolver_needs_rebuild
         assert app.pages_ready(), "pages were not current after their first show"
-        # Benchmark retints its visible top on first show and keeps the two
-        # heavy lower sections on their old paint until they enter view.
+        # Benchmark retints its visible top on first show and keeps the heavy
+        # and offscreen lower sections on their old paint until they enter view.
         assert app.benchmark_panel is benchmark_page
         assert benchmark_page.graph_canvas.cget("bg").upper() == app.palette["bg"].upper(), (
             "Benchmark top was not retinted on first show"
         )
-        assert set(benchmark_page._deferred_sections) == {"managers", "dashboard_table"}, (
-            benchmark_page._deferred_sections
-        )
+        assert set(benchmark_page._deferred_sections) == {
+            "managers",
+            "dashboard_table",
+            "handoff",
+            "details",
+            "history",
+            "footer",
+        }, benchmark_page._deferred_sections
         assert benchmark_page._managers_card is benchmark_mgr_card
         assert benchmark_page._dashboard_table is benchmark_table
+        assert benchmark_page._handoff_card is benchmark_handoff_card
+        assert benchmark_page._details_card is benchmark_details_card
+        assert benchmark_page._history_card is benchmark_history_card
+        assert benchmark_page._footer_label is benchmark_footer_label
         assert (
             benchmark_mgr_card.cget("fg_color").upper(),
             benchmark_mgr_status.cget("text_color").upper(),
@@ -1956,11 +1986,29 @@ def main() -> int:
             benchmark_row["name"].cget("text_color").upper(),
             benchmark_row["bar"].cget("fg_color").upper(),
         ) == benchmark_table_old, "Dashboard table retinted before it entered view"
+        assert (
+            benchmark_handoff_card.cget("fg_color").upper(),
+            benchmark_handoff_label.cget("text_color").upper(),
+        ) == benchmark_handoff_old, "Handoff card retinted before it entered view"
+        assert (
+            benchmark_details_card.cget("fg_color").upper(),
+            benchmark_details_box.cget("fg_color").upper(),
+            benchmark_details_box.cget("text_color").upper(),
+        ) == benchmark_details_old, "Details card retinted before it entered view"
+        assert (
+            benchmark_history_card.cget("fg_color").upper(),
+            benchmark_history_info.cget("text_color").upper(),
+        ) == benchmark_history_old, "History card retinted before it entered view"
+        assert benchmark_footer_label.cget("text_color").upper() == benchmark_footer_old, (
+            "Benchmark footer retinted before it entered view"
+        )
         app._show_tab("benchmark", focus_entry=False)
         app.update()
         bench_canvas = benchmark_page._parent_canvas
 
-        def smoke_scroll_to(widget) -> None:
+        def smoke_scroll_to(widget, key: str) -> None:
+            if key not in benchmark_page._deferred_sections:
+                return
             top = widget.winfo_rooty() - benchmark_page.winfo_rooty()
             fraction = max(0, top - 260) / max(1, benchmark_page.winfo_height())
             bench_canvas.yview_moveto(max(0.0, min(1.0, fraction)))
@@ -1968,19 +2016,20 @@ def main() -> int:
             while time.time() < deadline:
                 app.update()
                 time.sleep(0.01)
-                if widget is benchmark_table:
-                    if "dashboard_table" not in benchmark_page._deferred_sections:
-                        break
-                elif not benchmark_page._deferred_sections:
+                if key not in benchmark_page._deferred_sections:
                     break
 
-        smoke_scroll_to(benchmark_table)
+        smoke_scroll_to(benchmark_table, "dashboard_table")
         assert "dashboard_table" not in benchmark_page._deferred_sections, (
             "Dashboard table did not retint when it entered view"
         )
-        assert set(benchmark_page._deferred_sections) == {"managers"}, (
-            benchmark_page._deferred_sections
-        )
+        assert set(benchmark_page._deferred_sections) == {
+            "managers",
+            "handoff",
+            "details",
+            "history",
+            "footer",
+        }, benchmark_page._deferred_sections
         bench_map = build_retint_map(old_palette, app.palette)
 
         def smoke_expected(value: str) -> str:
@@ -1998,8 +2047,19 @@ def main() -> int:
         assert benchmark_mgr_card.cget("fg_color").upper() == benchmark_mgr_old[0], (
             "Managers card retinted while still outside view"
         )
-        smoke_scroll_to(benchmark_mgr_card)
-        assert not benchmark_page._deferred_sections, benchmark_page._deferred_sections
+        assert benchmark_handoff_card.cget("fg_color").upper() == benchmark_handoff_old[0], (
+            "Handoff card retinted while still outside view"
+        )
+        smoke_scroll_to(benchmark_mgr_card, "managers")
+        assert "managers" not in benchmark_page._deferred_sections, (
+            "Managers card did not retint when it entered view"
+        )
+        assert set(benchmark_page._deferred_sections) == {
+            "handoff",
+            "details",
+            "history",
+            "footer",
+        }, benchmark_page._deferred_sections
         assert benchmark_mgr_card.cget("fg_color").upper() == smoke_expected(
             benchmark_mgr_old[0]
         )
@@ -2008,6 +2068,71 @@ def main() -> int:
         )
         assert benchmark_page.manager_status_labels["aria2"] is benchmark_mgr_status
         assert benchmark_page.table_rows["aria2"]["name"] is benchmark_row["name"]
+        assert benchmark_handoff_card.cget("fg_color").upper() == benchmark_handoff_old[0], (
+            "Handoff card retinted while still outside view"
+        )
+        # A ready direct link updates the deferred Handoff text but keeps its
+        # old tone until the section retint, which then sets the ready tone.
+        previous_result = app._result
+        ready_direct = ready_result()
+        app._result = ready_direct
+        benchmark_page.on_resolved(ready_direct)
+        app.update()
+        assert "Ready:" in benchmark_handoff_label.cget("text"), (
+            "Handoff label did not show the ready text"
+        )
+        assert benchmark_handoff_label.cget("text_color").upper() == benchmark_handoff_old[1], (
+            "Deferred Handoff label took a new tone before the section retint"
+        )
+        smoke_scroll_to(benchmark_handoff_card, "handoff")
+        assert "handoff" not in benchmark_page._deferred_sections, (
+            "Handoff card did not retint when it entered view"
+        )
+        assert benchmark_handoff_card.cget("fg_color").upper() == smoke_expected(
+            benchmark_handoff_old[0]
+        )
+        assert benchmark_handoff_label.cget("text_color").upper() == app.palette["text"].upper(), (
+            "Ready Handoff link tone was not synced after the deferred retint"
+        )
+        app._result = previous_result
+        benchmark_page.on_resolved(previous_result)
+        app.update()
+        restored_tone = (
+            app.palette["text"]
+            if "Ready:" in benchmark_handoff_label.cget("text")
+            else app.palette["text_muted"]
+        )
+        assert benchmark_handoff_label.cget("text_color").upper() == restored_tone.upper(), (
+            "Handoff link tone did not follow the previous result"
+        )
+        smoke_scroll_to(benchmark_details_card, "details")
+        assert "details" not in benchmark_page._deferred_sections, (
+            "Details card did not retint when it entered view"
+        )
+        assert benchmark_details_card.cget("fg_color").upper() == smoke_expected(
+            benchmark_details_old[0]
+        )
+        assert benchmark_details_box.cget("fg_color").upper() == smoke_expected(
+            benchmark_details_old[1]
+        )
+        assert benchmark_details_box.cget("text_color").upper() == smoke_expected(
+            benchmark_details_old[2]
+        )
+        smoke_scroll_to(benchmark_history_card, "history")
+        assert "history" not in benchmark_page._deferred_sections, (
+            "History card did not retint when it entered view"
+        )
+        assert benchmark_history_card.cget("fg_color").upper() == smoke_expected(
+            benchmark_history_old[0]
+        )
+        assert benchmark_history_info.cget("text_color").upper() == smoke_expected(
+            benchmark_history_old[1]
+        )
+        smoke_scroll_to(benchmark_footer_label, "footer")
+        assert not benchmark_page._deferred_sections, benchmark_page._deferred_sections
+        assert benchmark_footer_label.cget("text_color").upper() == smoke_expected(
+            benchmark_footer_old
+        )
         bench_canvas.yview_moveto(0.0)
         app.update()
         print("PASS Theme switch defers hidden page retints until each page is shown")

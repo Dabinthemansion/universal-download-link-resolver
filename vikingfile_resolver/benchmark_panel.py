@@ -80,9 +80,17 @@ log = logging.getLogger(__name__)
 
 _SECTION_MANAGERS = "managers"
 _SECTION_DASHBOARD_TABLE = "dashboard_table"
+_SECTION_HANDOFF = "handoff"
+_SECTION_DETAILS = "details"
+_SECTION_HISTORY = "history"
+_SECTION_FOOTER = "footer"
 _DEFERRED_SECTION_ATTRS = (
     (_SECTION_MANAGERS, "_managers_card"),
     (_SECTION_DASHBOARD_TABLE, "_dashboard_table"),
+    (_SECTION_HANDOFF, "_handoff_card"),
+    (_SECTION_DETAILS, "_details_card"),
+    (_SECTION_HISTORY, "_history_card"),
+    (_SECTION_FOOTER, "_footer_label"),
 )
 
 # Build-time palette: the Graphite & Ember light theme. The panel recolours its
@@ -235,8 +243,9 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._closed = False
         self._wrapping_labels: list[ctk.CTkLabel] = []
         self._active_config: BenchmarkConfig | None = None
-        # Managers card and comparison table wait for view or use before a
-        # pure theme retint. Each entry is (section root, palette on screen).
+        # Managers, the comparison table and the offscreen lower cards wait
+        # for view or use before a pure theme retint. Each entry is
+        # (section root, palette on screen).
         self._deferred_sections: dict[str, tuple[object, dict[str, str]]] = {}
         self._visible_theme_job: str | None = None
 
@@ -363,7 +372,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._build_handoff_card()
         self._build_details_card()
         self._build_history_card()
-        footer = ctk.CTkLabel(
+        self._footer_label = ctk.CTkLabel(
             self,
             text=(
                 "LOCAL TEST FILE ONLY · 127.0.0.1 · NO THIRD-PARTY HOST OR REMOTE FILE IS CONTACTED"
@@ -372,7 +381,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             text_color=MUTED,
             anchor="center",
         )
-        footer.pack(fill="x", padx=28, pady=(12, 16))
+        self._footer_label.pack(fill="x", padx=28, pady=(12, 16))
 
     def _build_managers_card(self) -> None:
         self._managers_card, inner = self._make_card(top_pad=0)
@@ -527,7 +536,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self.settings_note.pack_forget()
 
     def _build_handoff_card(self) -> None:
-        _card, inner = self._make_card()
+        self._handoff_card, inner = self._make_card()
         header, self.handoff_note = self._section_header(
             inner,
             "05 / SEND RESOLVED LINK",
@@ -1037,7 +1046,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         return value
 
     def _build_details_card(self) -> None:
-        _card, inner = self._make_card(top_pad=0)
+        self._details_card, inner = self._make_card(top_pad=0)
         _header, details_help = self._section_header(
             inner,
             "06 / DETAILED RESULTS",
@@ -1080,7 +1089,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._set_details_text("Detailed results will appear after a benchmark finishes.")
 
     def _build_history_card(self) -> None:
-        _card, inner = self._make_card(top_pad=0, bottom_pad=8)
+        self._history_card, inner = self._make_card(top_pad=0, bottom_pad=8)
         header, history_help = self._section_header(
             inner,
             "07 / HISTORY & EXPORT",
@@ -1471,22 +1480,20 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         except Exception:
             ready = False
         self._has_sendable = ready
+        deferred = getattr(self, "_deferred_sections", None)
+        colors_deferred = bool(deferred and _SECTION_HANDOFF in deferred)
         if ready and result is not None:
             filename = getattr(result, "filename", None) or "Resolved file"
             host = getattr(result, "host", None) or "direct link"
-            self.handoff_link_label.configure(
-                text=f"Ready: {filename} · {host}", text_color=self.c["text"]
-            )
-            self.handoff_link_note.configure(
-                text=(
-                    "The final resolved URL is sent exactly as resolved, including its signed "
-                    "query parameters. Use Send with to select a manager."
-                )
+            label_text = f"Ready: {filename} · {host}"
+            label_color = self.c["text"]
+            note = (
+                "The final resolved URL is sent exactly as resolved, including its signed "
+                "query parameters. Use Send with to select a manager."
             )
         else:
-            self.handoff_link_label.configure(
-                text="No direct download link is ready.", text_color=self.c["text_muted"]
-            )
+            label_text = "No direct download link is ready."
+            label_color = self.c["text_muted"]
             if result is not None:
                 note = (
                     "The current result is not a direct download link. Resolve a direct file "
@@ -1494,7 +1501,13 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
                 )
             else:
                 note = "Resolve a link in the Resolve link tab, then return here to send it."
-            self.handoff_link_note.configure(text=note)
+        if colors_deferred:
+            # Keep the old paint until the section retint runs, then sync the
+            # label tone in _apply_deferred_section().
+            self.handoff_link_label.configure(text=label_text)
+        else:
+            self.handoff_link_label.configure(text=label_text, text_color=label_color)
+        self.handoff_link_note.configure(text=note)
         self._update_handoff_button()
 
     def _update_handoff_button(self) -> None:
@@ -1507,6 +1520,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         )
 
     def _set_handoff_status(self, text: str, tone: str = "muted") -> None:
+        self._ensure_deferred_section(_SECTION_HANDOFF)
         c = self.c
         colors = {"muted": c["text_muted"], "ok": c["success"], "error": c["error"], "info": c["info"]}
         self.handoff_status.configure(text=text, text_color=colors.get(tone, c["text_muted"]))
@@ -1519,6 +1533,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
     def _send_handoff(self) -> None:
         if self._handoff_busy:
             return
+        self._ensure_deferred_section(_SECTION_HANDOFF)
         if self._running:
             self._set_handoff_status("Wait for the benchmark to finish before sending a link.", "error")
             return
@@ -1611,6 +1626,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             except queue.Empty:
                 break
             self._handoff_busy = False
+            self._ensure_deferred_section(_SECTION_HANDOFF)
             self._update_handoff_button()
             if kind == "ok" and isinstance(payload, HandoffResult):
                 text = payload.message
@@ -1727,6 +1743,8 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
 
     def _set_running_ui(self, running: bool) -> None:
         self._ensure_deferred_section(_SECTION_MANAGERS)
+        self._ensure_deferred_section(_SECTION_HISTORY)
+        self._ensure_deferred_section(_SECTION_DETAILS)
         self.start_button.configure(state="disabled" if running else "normal")
         self.stop_button.configure(
             state="normal" if running else "disabled", text="Stop"
@@ -2126,6 +2144,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self.details_box.configure(state="disabled")
 
     def _render_details(self) -> None:
+        self._ensure_deferred_section(_SECTION_DETAILS)
         session = self._session
         if session is None:
             if self._running:
@@ -2218,14 +2237,20 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         if getattr(self, "_closed", False) or root is None:
             return False
         mapping = build_retint_map(old_c, self.c)
-        if not mapping or all(key == value.upper() for key, value in mapping.items()):
-            return True
-        try:
-            retint_tree(root, mapping)
-        except Exception:
-            log.debug("Deferred Benchmark retint failed for %s", key, exc_info=True)
-            deferred[key] = (root, old_c)
-            return False
+        if mapping and not all(key == value.upper() for key, value in mapping.items()):
+            try:
+                retint_tree(root, mapping)
+            except Exception:
+                log.debug("Deferred Benchmark retint failed for %s", key, exc_info=True)
+                deferred[key] = (root, old_c)
+                return False
+        if key == _SECTION_HANDOFF:
+            # The Handoff label keeps its old tone while deferred; set the
+            # current tone now that the section carries the current palette.
+            try:
+                self._sync_handoff_from_result()
+            except Exception:
+                log.debug("Deferred Benchmark handoff sync failed", exc_info=True)
         return True
 
     def _ensure_deferred_section(self, key: str) -> None:
@@ -2610,6 +2635,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
     def _build_history_labels(self, *, selected_id: str | None = None) -> None:
         if self._closed:
             return
+        self._ensure_deferred_section(_SECTION_HISTORY)
         try:
             self._history = self._store.load_history()
         except Exception:
@@ -2676,6 +2702,8 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
     def _update_action_buttons(self) -> None:
         if not hasattr(self, "export_button"):
             return
+        self._ensure_deferred_section(_SECTION_HISTORY)
+        self._ensure_deferred_section(_SECTION_DETAILS)
         has_session = self._session is not None and not self._running
         self.export_button.configure(state="normal" if has_session else "disabled")
         kept = bool(has_session and self._session and self._session.files_kept)
@@ -2685,6 +2713,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         )
 
     def _set_action_status(self, text: str, tone: str = "muted") -> None:
+        self._ensure_deferred_section(_SECTION_HISTORY)
         c = self.c
         colors = {"muted": c["text_muted"], "ok": c["success"], "error": c["error"], "info": c["info"]}
         self.action_status.configure(text=text, text_color=colors.get(tone, c["text_muted"]))

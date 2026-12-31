@@ -1668,6 +1668,7 @@ class BenchmarkDeferredSectionTests(unittest.TestCase):
         from vikingfile_resolver.benchmark_panel import BenchmarkPanel
 
         mgr, table = object(), object()
+        handoff, details, history, footer = object(), object(), object(), object()
         calls: dict[str, list[object]] = {
             "retint": [],
             "configure": [],
@@ -1683,6 +1684,10 @@ class BenchmarkDeferredSectionTests(unittest.TestCase):
             _deferred_sections={},
             _managers_card=mgr,
             _dashboard_table=table,
+            _handoff_card=handoff,
+            _details_card=details,
+            _history_card=history,
+            _footer_label=footer,
         )
         fake.configure = lambda **kwargs: calls["configure"].append(kwargs)
         fake._draw_graph = lambda: calls["draw"].append(True)
@@ -1713,13 +1718,30 @@ class BenchmarkDeferredSectionTests(unittest.TestCase):
         self.assertEqual(fake.c, new)
         self.assertEqual(
             fake._deferred_sections,
-            {"managers": (mgr, old), "dashboard_table": (table, old)},
+            {
+                "managers": (mgr, old),
+                "dashboard_table": (table, old),
+                "handoff": (fake._handoff_card, old),
+                "details": (fake._details_card, old),
+                "history": (fake._history_card, old),
+                "footer": (fake._footer_label, old),
+            },
         )
         self.assertEqual(len(calls["retint"]), 1)
         root, mapping, skip = calls["retint"][0]
         self.assertIs(root, fake)
         self.assertEqual(mapping, build_retint_map(old, new))
-        self.assertEqual({id(item) for item in skip}, {id(mgr), id(table)})
+        self.assertEqual(
+            {id(item) for item in skip},
+            {
+                id(mgr),
+                id(table),
+                id(fake._handoff_card),
+                id(fake._details_card),
+                id(fake._history_card),
+                id(fake._footer_label),
+            },
+        )
         self.assertEqual(
             calls["configure"],
             [
@@ -1789,10 +1811,27 @@ class BenchmarkDeferredSectionTests(unittest.TestCase):
             BenchmarkPanel.apply_theme(fake, "light", "moss", None)
         self.assertEqual(
             fake._deferred_sections,
-            {"managers": (mgr, p0), "dashboard_table": (table, p0)},
+            {
+                "managers": (mgr, p0),
+                "dashboard_table": (table, p0),
+                "handoff": (fake._handoff_card, p0),
+                "details": (fake._details_card, p0),
+                "history": (fake._history_card, p0),
+                "footer": (fake._footer_label, p0),
+            },
         )
         self.assertEqual(fake.c, p2)
-        self.assertEqual(retint.call_args.kwargs["skip"], (mgr, table))
+        self.assertEqual(
+            retint.call_args.kwargs["skip"],
+            (
+                mgr,
+                table,
+                fake._handoff_card,
+                fake._details_card,
+                fake._history_card,
+                fake._footer_label,
+            ),
+        )
         self.assertEqual(
             retint.call_args.args[1], build_retint_map(p1, p2)
         )
@@ -1803,7 +1842,10 @@ class BenchmarkDeferredSectionTests(unittest.TestCase):
             self.assertTrue(BenchmarkPanel._apply_deferred_section(fake, "managers"))
             self.assertFalse(BenchmarkPanel._apply_deferred_section(fake, "managers"))
         section_retint.assert_called_once_with(mgr, build_retint_map(p0, p2))
-        self.assertEqual(set(fake._deferred_sections), {"dashboard_table"})
+        self.assertEqual(
+            set(fake._deferred_sections),
+            {"dashboard_table", "handoff", "details", "history", "footer"},
+        )
 
         # Switching back to the paint already on screen only clears the entry.
         fake._deferred_sections = {"managers": (mgr, p0)}
@@ -1812,6 +1854,215 @@ class BenchmarkDeferredSectionTests(unittest.TestCase):
             self.assertTrue(BenchmarkPanel._apply_deferred_section(fake, "managers"))
         no_retint.assert_not_called()
         self.assertEqual(fake._deferred_sections, {})
+
+    def test_apply_deferred_handoff_retints_then_resyncs_tone(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver import benchmark_panel as bp
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        old = palette_for("dark", "ember")
+        new = palette_for("light", "ember")
+        root = object()
+        events: list[object] = []
+        fake = SimpleNamespace(
+            c=new,
+            _closed=False,
+            _deferred_sections={"handoff": (root, old)},
+            _sync_handoff_from_result=lambda: events.append("sync"),
+        )
+
+        def retint(section: object, mapping: dict[str, str]) -> None:
+            events.append(("retint", section, mapping))
+
+        with mock.patch.object(bp, "retint_tree", side_effect=retint):
+            self.assertTrue(BenchmarkPanel._apply_deferred_section(fake, "handoff"))
+        self.assertEqual(
+            events,
+            [("retint", root, build_retint_map(old, new)), "sync"],
+        )
+        self.assertEqual(fake._deferred_sections, {})
+
+    def test_sync_handoff_keeps_tone_deferred_until_section_retint(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+        from vikingfile_resolver.models import ContentKind, ResolveState
+
+        ready = SimpleNamespace(
+            state=ResolveState.READY,
+            kind=ContentKind.FILE,
+            final_url="https://example.test/file.bin",
+            filename="file.bin",
+            host="example.test",
+        )
+        c = palette_for("dark", "ember")
+        label_updates: list[dict[str, object]] = []
+        note_updates: list[dict[str, object]] = []
+        buttons: list[str] = []
+        fake = SimpleNamespace(
+            _closed=False,
+            c=c,
+            _deferred_sections={"handoff": (object(), palette_for("light", "ember"))},
+            _get_result=lambda: ready,
+            handoff_link_label=SimpleNamespace(
+                configure=lambda **kwargs: label_updates.append(kwargs)
+            ),
+            handoff_link_note=SimpleNamespace(
+                configure=lambda **kwargs: note_updates.append(kwargs)
+            ),
+            _update_handoff_button=lambda: buttons.append("button"),
+        )
+        BenchmarkPanel._sync_handoff_from_result(fake)
+        self.assertTrue(fake._has_sendable)
+        self.assertEqual(label_updates, [{"text": "Ready: file.bin · example.test"}])
+        self.assertEqual(len(note_updates), 1)
+        self.assertIn("signed query parameters", note_updates[0]["text"])
+        self.assertEqual(buttons, ["button"])
+
+        fake._deferred_sections = {}
+        label_updates.clear()
+        BenchmarkPanel._sync_handoff_from_result(fake)
+        self.assertEqual(
+            label_updates,
+            [{"text": "Ready: file.bin · example.test", "text_color": c["text"]}],
+        )
+
+        fake._get_result = lambda: None
+        label_updates.clear()
+        BenchmarkPanel._sync_handoff_from_result(fake)
+        self.assertEqual(
+            label_updates,
+            [
+                {
+                    "text": "No direct download link is ready.",
+                    "text_color": c["text_muted"],
+                }
+            ],
+        )
+
+    def test_apply_deferred_handoff_identity_still_syncs_tone(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver import benchmark_panel as bp
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        old = palette_for("dark", "ember")
+        root = object()
+        syncs: list[bool] = []
+        fake = SimpleNamespace(
+            c=old,
+            _closed=False,
+            _deferred_sections={"handoff": (root, old)},
+            _sync_handoff_from_result=lambda: syncs.append(True),
+        )
+        with mock.patch.object(bp, "retint_tree") as retint:
+            self.assertTrue(BenchmarkPanel._apply_deferred_section(fake, "handoff"))
+        retint.assert_not_called()
+        self.assertEqual(syncs, [True])
+        self.assertEqual(fake._deferred_sections, {})
+
+    def test_deferred_handoff_failure_keeps_entry_and_skips_sync(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver import benchmark_panel as bp
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        old = palette_for("dark", "ember")
+        new = palette_for("light", "ember")
+        root = object()
+        syncs: list[bool] = []
+        fake = SimpleNamespace(
+            c=new,
+            _closed=False,
+            _deferred_sections={"handoff": (root, old)},
+            _sync_handoff_from_result=lambda: syncs.append(True),
+        )
+        with mock.patch.object(bp, "retint_tree", side_effect=RuntimeError("boom")):
+            self.assertFalse(BenchmarkPanel._apply_deferred_section(fake, "handoff"))
+        self.assertEqual(fake._deferred_sections, {"handoff": (root, old)})
+        self.assertEqual(syncs, [])
+
+    def test_details_history_and_status_paths_retint_before_touching_widgets(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        def ensure_raises(key: str) -> None:
+            raise RuntimeError(f"retint first: {key}")
+
+        with self.assertRaisesRegex(RuntimeError, "retint first: details"):
+            BenchmarkPanel._render_details(SimpleNamespace(_ensure_deferred_section=ensure_raises))
+        with self.assertRaisesRegex(RuntimeError, "retint first: history"):
+            BenchmarkPanel._build_history_labels(
+                SimpleNamespace(_closed=False, _ensure_deferred_section=ensure_raises)
+            )
+        with self.assertRaisesRegex(RuntimeError, "retint first: history"):
+            BenchmarkPanel._set_action_status(
+                SimpleNamespace(_ensure_deferred_section=ensure_raises), "Saved.", "ok"
+            )
+        with self.assertRaisesRegex(RuntimeError, "retint first: handoff"):
+            BenchmarkPanel._set_handoff_status(
+                SimpleNamespace(_ensure_deferred_section=ensure_raises), "Sent.", "ok"
+            )
+        with self.assertRaisesRegex(RuntimeError, "retint first: handoff"):
+            BenchmarkPanel._send_handoff(
+                SimpleNamespace(_handoff_busy=False, _ensure_deferred_section=ensure_raises)
+            )
+
+        class OneItemQueue:
+            def __init__(self, item: object) -> None:
+                self.items = [item]
+
+            def get_nowait(self) -> object:
+                if self.items:
+                    return self.items.pop(0)
+                from queue import Empty
+
+                raise Empty
+
+        with self.assertRaisesRegex(RuntimeError, "retint first: handoff"):
+            BenchmarkPanel._poll_handoff(
+                SimpleNamespace(
+                    _handoff_queue=OneItemQueue(("error", "failed", None)),
+                    _ensure_deferred_section=ensure_raises,
+                )
+            )
+        with self.assertRaisesRegex(RuntimeError, "retint first: history"):
+            BenchmarkPanel._set_running_ui(
+                SimpleNamespace(
+                    _ensure_deferred_section=lambda key: key != "managers" and ensure_raises(key)
+                ),
+                False,
+            )
+
+        def ensure_until_details(key: str) -> None:
+            if key == "details":
+                raise RuntimeError(f"retint first: {key}")
+
+        with self.assertRaisesRegex(RuntimeError, "retint first: details"):
+            BenchmarkPanel._set_running_ui(
+                SimpleNamespace(_ensure_deferred_section=ensure_until_details), False
+            )
+
+    def test_update_action_buttons_retints_history_and_details_first(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        events: list[object] = []
+        button = SimpleNamespace(configure=lambda **kwargs: events.append("configure"))
+        fake = SimpleNamespace(
+            export_button=button,
+            delete_files_button=button,
+            detail_menu=button,
+            _session=None,
+            _running=False,
+            _ensure_deferred_section=lambda key: events.append(("ensure", key)),
+        )
+        BenchmarkPanel._update_action_buttons(fake)
+        self.assertEqual(events[:2], [("ensure", "history"), ("ensure", "details")])
+        self.assertIn("configure", events[2:])
 
     def test_render_dashboard_retints_table_on_rows_and_skips_it_for_top_only(self) -> None:
         from types import MethodType, SimpleNamespace
@@ -2023,7 +2274,21 @@ class BenchmarkDeferredSectionTests(unittest.TestCase):
         with mock.patch.object(bp, "manager_ids", return_value=["aria2"]):
             BenchmarkPanel._set_running_ui(fake, True)
         self.assertEqual(
-            events[:2], [("ensure", "managers"), ("configure", "start")]
+            events[:4],
+            [
+                ("ensure", "managers"),
+                ("ensure", "history"),
+                ("ensure", "details"),
+                ("configure", "start"),
+            ],
+        )
+        self.assertLess(
+            events.index(("ensure", "history")),
+            events.index(("configure", "history")),
+        )
+        self.assertLess(
+            events.index(("ensure", "details")),
+            events.index(("configure", "detail")),
         )
         self.assertIn(("configure", "checkbox"), events)
 
