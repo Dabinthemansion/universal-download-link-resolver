@@ -355,6 +355,7 @@ class AppearanceSkipRootTests(unittest.TestCase):
         from vikingfile_resolver.benchmark_panel import BenchmarkPanel
 
         applied: list[tuple[object, ...]] = []
+        hooks: list[str] = []
         fake = SimpleNamespace(
             _closed=False,
             _running=True,
@@ -363,14 +364,18 @@ class AppearanceSkipRootTests(unittest.TestCase):
 
         def apply_theme(*args: object) -> None:
             applied.append(args)
+            hooks.append("apply")
             fake._pending_theme = None
 
         fake.apply_theme = apply_theme
         fake._apply_pending_theme = MethodType(BenchmarkPanel._apply_pending_theme, fake)
+        fake._retint_visible_sections = lambda: hooks.append("visible")
+        fake._schedule_visible_theme_check = lambda: hooks.append("schedule")
         fake.refresh_managers = lambda: self.fail("refresh_managers called during a run")
         fake._sync_handoff_from_result = lambda: self.fail("handoff sync called during a run")
         BenchmarkPanel.on_show(fake)
         self.assertEqual(applied, [("dark", "ember", {"bg": "#000000"})])
+        self.assertEqual(hooks, ["apply", "visible", "schedule"])
         self.assertIsNone(fake._pending_theme)
 
 
@@ -1653,6 +1658,440 @@ class ShellRetintTests(_TkRootTestCase):
         self.assertEqual(jobs, [draw_all])
         jobs[0]()  # type: ignore[operator]
         self.assertEqual(calls["nav"], 1)
+
+
+class BenchmarkDeferredSectionTests(unittest.TestCase):
+    @staticmethod
+    def _apply_fake(old: dict[str, str]):
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        mgr, table = object(), object()
+        calls: dict[str, list[object]] = {
+            "retint": [],
+            "configure": [],
+            "draw": [],
+            "render": [],
+            "visible": [],
+            "schedule": [],
+        }
+        fake = SimpleNamespace(
+            _pending_theme=None,
+            c=old,
+            _closed=False,
+            _deferred_sections={},
+            _managers_card=mgr,
+            _dashboard_table=table,
+        )
+        fake.configure = lambda **kwargs: calls["configure"].append(kwargs)
+        fake._draw_graph = lambda: calls["draw"].append(True)
+        fake._render_dashboard = lambda *, rows=True: calls["render"].append(rows)
+        fake._retint_visible_sections = lambda: calls["visible"].append(True)
+        fake._schedule_visible_theme_check = lambda: calls["schedule"].append(True)
+        fake._deferred_section_roots = MethodType(
+            BenchmarkPanel._deferred_section_roots, fake
+        )
+        return fake, mgr, table, calls
+
+    def test_apply_theme_defers_sections_and_skips_their_subtrees(self) -> None:
+        from types import MethodType
+
+        from vikingfile_resolver import benchmark_panel as bp
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        old = palette_for("dark", "ember")
+        new = palette_for("light", "ember")
+        fake, mgr, table, calls = self._apply_fake(old)
+
+        def record_retint(root: object, mapping: dict[str, str], *, skip=()) -> None:
+            calls["retint"].append((root, mapping, tuple(skip)))
+
+        with mock.patch.object(bp, "retint_tree", side_effect=record_retint):
+            BenchmarkPanel.apply_theme(fake, "light", "ember", None)
+        self.assertIsNone(fake._pending_theme)
+        self.assertEqual(fake.c, new)
+        self.assertEqual(
+            fake._deferred_sections,
+            {"managers": (mgr, old), "dashboard_table": (table, old)},
+        )
+        self.assertEqual(len(calls["retint"]), 1)
+        root, mapping, skip = calls["retint"][0]
+        self.assertIs(root, fake)
+        self.assertEqual(mapping, build_retint_map(old, new))
+        self.assertEqual({id(item) for item in skip}, {id(mgr), id(table)})
+        self.assertEqual(
+            calls["configure"],
+            [
+                {
+                    "scrollbar_button_color": new["scroll"],
+                    "scrollbar_button_hover_color": new["scroll_hover"],
+                }
+            ],
+        )
+        self.assertEqual(calls["draw"], [True])
+        self.assertEqual(calls["render"], [False])
+        self.assertEqual(calls["visible"], [True])
+        self.assertEqual(calls["schedule"], [True])
+
+    def test_visible_sections_retint_only_in_view_and_map_old_palette(self) -> None:
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver import benchmark_panel as bp
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        old = palette_for("dark", "ember")
+        latest = palette_for("light", "moss")
+        mgr, table = object(), object()
+        fake = SimpleNamespace(
+            c=latest,
+            _closed=False,
+            _deferred_sections={
+                "managers": (mgr, old),
+                "dashboard_table": (table, old),
+            },
+        )
+        fake._widget_in_view = lambda widget: widget is table
+        fake._apply_deferred_section = MethodType(
+            BenchmarkPanel._apply_deferred_section, fake
+        )
+        retints: list[tuple[object, dict[str, str]]] = []
+        with mock.patch.object(
+            bp, "retint_tree", side_effect=lambda root, mapping: retints.append((root, mapping))
+        ):
+            BenchmarkPanel._retint_visible_sections(fake)
+            self.assertEqual(set(fake._deferred_sections), {"managers"})
+            self.assertEqual(retints, [(table, build_retint_map(old, latest))])
+            BenchmarkPanel._retint_visible_sections(fake)
+            self.assertEqual(retints, [(table, build_retint_map(old, latest))])
+            BenchmarkPanel._ensure_deferred_section(fake, "managers")
+        self.assertEqual(fake._deferred_sections, {})
+        self.assertEqual(
+            retints,
+            [
+                (table, build_retint_map(old, latest)),
+                (mgr, build_retint_map(old, latest)),
+            ],
+        )
+
+    def test_repeated_switches_keep_original_section_palette(self) -> None:
+        from types import MethodType
+
+        from vikingfile_resolver import benchmark_panel as bp
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        p0 = palette_for("dark", "ember")
+        p1 = palette_for("light", "ember")
+        p2 = palette_for("light", "moss")
+        fake, mgr, table, calls = self._apply_fake(p0)
+        with mock.patch.object(bp, "retint_tree") as retint:
+            BenchmarkPanel.apply_theme(fake, "light", "ember", None)
+            BenchmarkPanel.apply_theme(fake, "light", "moss", None)
+        self.assertEqual(
+            fake._deferred_sections,
+            {"managers": (mgr, p0), "dashboard_table": (table, p0)},
+        )
+        self.assertEqual(fake.c, p2)
+        self.assertEqual(retint.call_args.kwargs["skip"], (mgr, table))
+        self.assertEqual(
+            retint.call_args.args[1], build_retint_map(p1, p2)
+        )
+        fake._apply_deferred_section = MethodType(
+            BenchmarkPanel._apply_deferred_section, fake
+        )
+        with mock.patch.object(bp, "retint_tree") as section_retint:
+            self.assertTrue(BenchmarkPanel._apply_deferred_section(fake, "managers"))
+            self.assertFalse(BenchmarkPanel._apply_deferred_section(fake, "managers"))
+        section_retint.assert_called_once_with(mgr, build_retint_map(p0, p2))
+        self.assertEqual(set(fake._deferred_sections), {"dashboard_table"})
+
+        # Switching back to the paint already on screen only clears the entry.
+        fake._deferred_sections = {"managers": (mgr, p0)}
+        fake.c = p0
+        with mock.patch.object(bp, "retint_tree") as no_retint:
+            self.assertTrue(BenchmarkPanel._apply_deferred_section(fake, "managers"))
+        no_retint.assert_not_called()
+        self.assertEqual(fake._deferred_sections, {})
+
+    def test_render_dashboard_retints_table_on_rows_and_skips_it_for_top_only(self) -> None:
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        ensure: list[str] = []
+        banner: list[tuple[object, ...]] = []
+        session_info: list[dict[str, object]] = []
+        fake = SimpleNamespace(
+            c=palette_for("dark", "ember"),
+            _closed=False,
+            _running=False,
+            _live_summaries={},
+            _summaries={},
+            _session=None,
+            table_rows={},
+        )
+        fake._ensure_deferred_section = lambda key: ensure.append(key)
+        fake._set_fastest_banner = lambda *args: banner.append(args)
+        fake.session_info = SimpleNamespace(
+            configure=lambda **kwargs: session_info.append(kwargs)
+        )
+        BenchmarkPanel._render_dashboard(fake)
+        self.assertEqual(ensure, ["dashboard_table"])
+        self.assertEqual(len(banner), 1)
+        self.assertEqual(session_info, [{"text": ""}])
+        ensure.clear()
+        banner.clear()
+        session_info.clear()
+        BenchmarkPanel._render_dashboard(fake, rows=False)
+        self.assertEqual(ensure, [])
+        self.assertEqual(len(banner), 1)
+        self.assertEqual(session_info, [{"text": ""}])
+
+    def test_render_dashboard_retints_before_touching_rows(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        class ExplodingRows(dict):
+            def items(self):
+                raise AssertionError("rows touched before retint")
+
+        fake = SimpleNamespace(
+            c=palette_for("dark", "ember"),
+            _closed=False,
+            _running=False,
+            _live_summaries={},
+            _summaries={},
+            _session=None,
+            table_rows=ExplodingRows({"aria2": object()}),
+        )
+
+        def ensure(key: str) -> None:
+            raise RuntimeError(f"retint first: {key}")
+
+        fake._ensure_deferred_section = ensure
+        with self.assertRaisesRegex(RuntimeError, "retint first: dashboard_table"):
+            BenchmarkPanel._render_dashboard(fake)
+
+    def test_refresh_managers_retints_before_touching_rows(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver import benchmark_panel as bp
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        fake = SimpleNamespace(
+            _closed=False,
+            _running=False,
+            _app=None,
+            manager_vars={},
+            _can_benchmark={},
+            _manager_ui_sig=None,
+            _settings={},
+            _manager_infos={},
+            _can_handoff={},
+        )
+        fake._manual_paths = lambda: {}
+
+        def ensure(key: str) -> None:
+            raise RuntimeError(f"retint first: {key}")
+
+        fake._ensure_deferred_section = ensure
+        info = SimpleNamespace(
+            id="aria2",
+            ready=False,
+            executable=None,
+            message="missing",
+            source="",
+            capabilities=SimpleNamespace(
+                live_verified=False,
+                resume=False,
+                headers=False,
+                download_dir=False,
+                connections=False,
+            ),
+        )
+        with mock.patch.object(bp, "detect_managers", return_value=[info]):
+            with self.assertRaisesRegex(RuntimeError, "retint first: managers"):
+                BenchmarkPanel.refresh_managers(fake, force=True)
+
+    def test_deferred_retint_failure_restores_pending_section(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver import benchmark_panel as bp
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        old = palette_for("dark", "ember")
+        new = palette_for("light", "ember")
+        root = object()
+        fake = SimpleNamespace(
+            c=new,
+            _closed=False,
+            _deferred_sections={"managers": (root, old)},
+        )
+        with mock.patch.object(bp, "retint_tree", side_effect=RuntimeError("boom")):
+            self.assertFalse(BenchmarkPanel._apply_deferred_section(fake, "managers"))
+        self.assertEqual(fake._deferred_sections, {"managers": (root, old)})
+
+    def test_shutdown_cancels_pending_visible_theme_check(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        canceled: list[str] = []
+        fake = SimpleNamespace(
+            _visible_theme_job="job-1",
+            _graph_job=None,
+            _cancel_event=None,
+            _worker_thread=None,
+            _handoff_thread=None,
+        )
+        fake.after_cancel = lambda job: canceled.append(job)
+        BenchmarkPanel.shutdown(fake)
+        self.assertTrue(fake._closed)
+        self.assertIsNone(fake._visible_theme_job)
+        self.assertEqual(canceled, ["job-1"])
+
+    def test_refresh_managers_retints_only_when_rows_are_updated(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver import benchmark_panel as bp
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        events: list[tuple[str, object]] = []
+        fake = SimpleNamespace(
+            _closed=False,
+            _running=False,
+            _app=None,
+            manager_vars={},
+            _can_benchmark={},
+            _manager_ui_sig=None,
+            _settings={},
+            _manager_infos={},
+            _can_handoff={},
+        )
+        fake._manual_paths = lambda: {}
+        fake._ensure_deferred_section = lambda key: events.append(("ensure", key))
+        fake._update_handoff_button = lambda: events.append(("handoff", None))
+        with mock.patch.object(bp, "detect_managers", return_value=[]):
+            BenchmarkPanel.refresh_managers(fake)
+            self.assertEqual(
+                events, [("ensure", "managers"), ("handoff", None)]
+            )
+            events.clear()
+            BenchmarkPanel.refresh_managers(fake)
+            self.assertEqual(events, [("handoff", None)])
+            events.clear()
+            BenchmarkPanel.refresh_managers(fake, force=True)
+            self.assertEqual(
+                events, [("ensure", "managers"), ("handoff", None)]
+            )
+
+    def test_set_running_ui_retints_managers_before_touching_controls(self) -> None:
+        from types import SimpleNamespace
+
+        from vikingfile_resolver import benchmark_panel as bp
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        events: list[tuple[object, ...]] = []
+
+        class Widget:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            def configure(self, **kwargs: object) -> None:
+                events.append(("configure", self.name))
+
+        fake = SimpleNamespace(
+            start_button=Widget("start"),
+            stop_button=Widget("stop"),
+            option_menus=[],
+            delete_checkbox=Widget("delete"),
+            refresh_managers_button=Widget("refresh"),
+            history_menu=Widget("history"),
+            detail_menu=Widget("detail"),
+            _can_benchmark={},
+            _can_handoff={},
+            _history=[],
+            _session=None,
+            manager_checkboxes={"aria2": Widget("checkbox")},
+            manager_path_entries={"aria2": Widget("entry")},
+            manager_browse_buttons={"aria2": Widget("browse")},
+        )
+        fake._ensure_deferred_section = lambda key: events.append(("ensure", key))
+        fake._update_handoff_button = lambda: events.append(("handoff",))
+        fake._update_action_buttons = lambda: events.append(("actions",))
+        with mock.patch.object(bp, "manager_ids", return_value=["aria2"]):
+            BenchmarkPanel._set_running_ui(fake, True)
+        self.assertEqual(
+            events[:2], [("ensure", "managers"), ("configure", "start")]
+        )
+        self.assertIn(("configure", "checkbox"), events)
+
+    def test_widget_in_view_uses_canvas_viewport_bounds(self) -> None:
+        from types import MethodType, SimpleNamespace
+
+        from vikingfile_resolver.benchmark_panel import BenchmarkPanel
+
+        class Widget:
+            def __init__(self, top: int, height: int = 100) -> None:
+                self.top = top
+                self.height = height
+
+            def winfo_exists(self) -> bool:
+                return True
+
+            def winfo_height(self) -> int:
+                return self.height
+
+            def winfo_rooty(self) -> int:
+                return self.top
+
+        canvas_state = {"mapped": True}
+        canvas = SimpleNamespace(
+            winfo_ismapped=lambda: canvas_state["mapped"],
+            winfo_height=lambda: 500,
+            winfo_rooty=lambda: 100,
+        )
+        fake = SimpleNamespace(
+            _parent_canvas=canvas, _app=SimpleNamespace(_active_tab="benchmark")
+        )
+        in_view = MethodType(BenchmarkPanel._widget_in_view, fake)
+        self.assertTrue(in_view(Widget(550)))
+        self.assertTrue(in_view(Widget(50)))
+        self.assertFalse(in_view(Widget(600)))
+        self.assertFalse(in_view(Widget(0, 100)))
+        self.assertFalse(in_view(Widget(200, 0)))
+        canvas_state["mapped"] = False
+        self.assertFalse(in_view(Widget(200)))
+        canvas_state["mapped"] = True
+        fake._app._active_tab = "settings"
+        self.assertFalse(in_view(Widget(550)))
+
+
+class RetintSkipTests(_TkRootTestCase):
+    def test_retint_tree_skip_leaves_widget_subtree_unchanged(self) -> None:
+        from vikingfile_resolver.theme import retint_tree
+
+        skipped = tk.Frame(self.root, bg="#111111")
+        skipped_child = tk.Label(skipped, bg="#222222", fg="#333333", text="x")
+        kept = tk.Label(self.root, bg="#444444", fg="#555555", text="y")
+        skipped.pack()
+        skipped_child.pack()
+        kept.pack()
+        self.root.update_idletasks()
+        mapping = {
+            "#111111": "#AAAAAA",
+            "#222222": "#BBBBBB",
+            "#333333": "#CCCCCC",
+            "#444444": "#DDDDDD",
+            "#555555": "#EEEEEE",
+        }
+        retint_tree(self.root, mapping, skip=(skipped,))
+        self.assertEqual(skipped.cget("bg").upper(), "#111111")
+        self.assertEqual(skipped_child.cget("bg").upper(), "#222222")
+        self.assertEqual(skipped_child.cget("fg").upper(), "#333333")
+        self.assertEqual(kept.cget("bg").upper(), "#DDDDDD")
+        self.assertEqual(kept.cget("fg").upper(), "#EEEEEE")
 
 
 class LookPreferenceTests(unittest.TestCase):

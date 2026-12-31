@@ -39,7 +39,7 @@ from vikingfile_resolver.models import ContentKind, ResolveResult, ResolveState 
 from vikingfile_resolver.queue_engine import DownloadQueue  # noqa: E402
 from vikingfile_resolver.queue_models import MANAGER_ORDER, HistoryEntry  # noqa: E402
 from vikingfile_resolver.queue_store import QueueStore  # noqa: E402
-from vikingfile_resolver.theme import load_prefs  # noqa: E402
+from vikingfile_resolver.theme import build_retint_map, load_prefs  # noqa: E402
 from vikingfile_resolver.ui import App  # noqa: E402
 from tests.test_queue import FakeFactory, FakeManagerInfo, ready_result  # noqa: E402
 
@@ -1810,6 +1810,24 @@ def main() -> int:
         old_palette = dict(app.palette)
         old_tile_bg = settings_page._theme_tiles["light"].cget("bg").upper()
         old_entry_fg = resolver_entry.cget("fg_color").upper()
+        benchmark_page = app.benchmark_panel
+        # Make the next on_show refresh a no-op so the first show after the
+        # theme switch can defer both heavy sections.
+        benchmark_page.refresh_managers(force=True)
+        benchmark_graph_bg = benchmark_page.graph_canvas.cget("bg").upper()
+        benchmark_mgr_card = benchmark_page._managers_card
+        benchmark_table = benchmark_page._dashboard_table
+        benchmark_mgr_status = benchmark_page.manager_status_labels["aria2"]
+        benchmark_row = benchmark_page.table_rows["aria2"]
+        benchmark_mgr_old = (
+            benchmark_mgr_card.cget("fg_color").upper(),
+            benchmark_mgr_status.cget("text_color").upper(),
+        )
+        benchmark_table_old = (
+            benchmark_row["frame"].cget("fg_color").upper(),
+            benchmark_row["name"].cget("text_color").upper(),
+            benchmark_row["bar"].cget("fg_color").upper(),
+        )
         hidden_theme_calls: list[str] = []
         original_hidden_theme = app._rebuild_hidden_page_theme
 
@@ -1918,7 +1936,82 @@ def main() -> int:
         assert getattr(app.benchmark_panel, "_pending_theme", None) is None
         assert not app._resolver_needs_rebuild
         assert app.pages_ready(), "pages were not current after their first show"
+        # Benchmark retints its visible top on first show and keeps the two
+        # heavy lower sections on their old paint until they enter view.
+        assert app.benchmark_panel is benchmark_page
+        assert benchmark_page.graph_canvas.cget("bg").upper() == app.palette["bg"].upper(), (
+            "Benchmark top was not retinted on first show"
+        )
+        assert set(benchmark_page._deferred_sections) == {"managers", "dashboard_table"}, (
+            benchmark_page._deferred_sections
+        )
+        assert benchmark_page._managers_card is benchmark_mgr_card
+        assert benchmark_page._dashboard_table is benchmark_table
+        assert (
+            benchmark_mgr_card.cget("fg_color").upper(),
+            benchmark_mgr_status.cget("text_color").upper(),
+        ) == benchmark_mgr_old, "Managers card retinted before it entered view"
+        assert (
+            benchmark_row["frame"].cget("fg_color").upper(),
+            benchmark_row["name"].cget("text_color").upper(),
+            benchmark_row["bar"].cget("fg_color").upper(),
+        ) == benchmark_table_old, "Dashboard table retinted before it entered view"
+        app._show_tab("benchmark", focus_entry=False)
+        app.update()
+        bench_canvas = benchmark_page._parent_canvas
+
+        def smoke_scroll_to(widget) -> None:
+            top = widget.winfo_rooty() - benchmark_page.winfo_rooty()
+            fraction = max(0, top - 260) / max(1, benchmark_page.winfo_height())
+            bench_canvas.yview_moveto(max(0.0, min(1.0, fraction)))
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                app.update()
+                time.sleep(0.01)
+                if widget is benchmark_table:
+                    if "dashboard_table" not in benchmark_page._deferred_sections:
+                        break
+                elif not benchmark_page._deferred_sections:
+                    break
+
+        smoke_scroll_to(benchmark_table)
+        assert "dashboard_table" not in benchmark_page._deferred_sections, (
+            "Dashboard table did not retint when it entered view"
+        )
+        assert set(benchmark_page._deferred_sections) == {"managers"}, (
+            benchmark_page._deferred_sections
+        )
+        bench_map = build_retint_map(old_palette, app.palette)
+
+        def smoke_expected(value: str) -> str:
+            return str(bench_map.get(value.upper(), value)).upper()
+
+        assert benchmark_row["frame"].cget("fg_color").upper() == smoke_expected(
+            benchmark_table_old[0]
+        )
+        assert benchmark_row["name"].cget("text_color").upper() == smoke_expected(
+            benchmark_table_old[1]
+        )
+        assert benchmark_row["bar"].cget("fg_color").upper() == smoke_expected(
+            benchmark_table_old[2]
+        )
+        assert benchmark_mgr_card.cget("fg_color").upper() == benchmark_mgr_old[0], (
+            "Managers card retinted while still outside view"
+        )
+        smoke_scroll_to(benchmark_mgr_card)
+        assert not benchmark_page._deferred_sections, benchmark_page._deferred_sections
+        assert benchmark_mgr_card.cget("fg_color").upper() == smoke_expected(
+            benchmark_mgr_old[0]
+        )
+        assert benchmark_mgr_status.cget("text_color").upper() == smoke_expected(
+            benchmark_mgr_old[1]
+        )
+        assert benchmark_page.manager_status_labels["aria2"] is benchmark_mgr_status
+        assert benchmark_page.table_rows["aria2"]["name"] is benchmark_row["name"]
+        bench_canvas.yview_moveto(0.0)
+        app.update()
         print("PASS Theme switch defers hidden page retints until each page is shown")
+        print("PASS Benchmark retints its top on first show and lower sections on view")
 
         # Provider extensions are off by default, confirm before loading, load on, and unload on off.
         from vikingfile_resolver.catalog import provider_directory

@@ -78,6 +78,13 @@ from .theme import (
 
 log = logging.getLogger(__name__)
 
+_SECTION_MANAGERS = "managers"
+_SECTION_DASHBOARD_TABLE = "dashboard_table"
+_DEFERRED_SECTION_ATTRS = (
+    (_SECTION_MANAGERS, "_managers_card"),
+    (_SECTION_DASHBOARD_TABLE, "_dashboard_table"),
+)
+
 # Build-time palette: the Graphite & Ember light theme. The panel recolours its
 # whole tree from this baseline when the app starts in, or switches to, another
 # theme or accent.
@@ -228,6 +235,10 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._closed = False
         self._wrapping_labels: list[ctk.CTkLabel] = []
         self._active_config: BenchmarkConfig | None = None
+        # Managers card and comparison table wait for view or use before a
+        # pure theme retint. Each entry is (section root, palette on screen).
+        self._deferred_sections: dict[str, tuple[object, dict[str, str]]] = {}
+        self._visible_theme_job: str | None = None
 
         self._store = BenchmarkStore()
         self._settings = self._store.load_settings()
@@ -271,6 +282,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._live_snapshot = None
 
         self._build_ui()
+        self._install_view_hooks()
         if self._target_palette != self.c:
             retint_tree(self, build_retint_map(self.c, self._target_palette))
             self.c = dict(self._target_palette)
@@ -363,7 +375,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         footer.pack(fill="x", padx=28, pady=(12, 16))
 
     def _build_managers_card(self) -> None:
-        _card, inner = self._make_card(top_pad=0)
+        self._managers_card, inner = self._make_card(top_pad=0)
         header, self.managers_note = self._section_header(
             inner,
             "04 / DOWNLOAD MANAGERS",
@@ -903,6 +915,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self.metric_repeats = self._metric_cell(metrics, 3, "REPEATS")
 
         table = ctk.CTkFrame(inner, fg_color="transparent")
+        self._dashboard_table = table
         table.pack(fill="x")
         widths = (0, 1, 2, 3, 4)
         weights = {0: 3, 1: 2, 2: 2, 3: 2, 4: 3}
@@ -1223,6 +1236,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             self._update_handoff_button()
             return
         self._manager_ui_sig = ui_key
+        self._ensure_deferred_section(_SECTION_MANAGERS)
         selected_setting = self._settings.get("benchmark_managers")
         selected_values = set(selected_setting) if isinstance(selected_setting, list) else None
 
@@ -1318,6 +1332,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         return "Capabilities: " + " · ".join(parts)
 
     def _on_manager_toggle(self) -> None:
+        self._ensure_deferred_section(_SECTION_MANAGERS)
         self._save_settings_from_ui()
 
     def _on_refresh_clicked(self) -> None:
@@ -1400,6 +1415,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             if self.settings_note.winfo_manager():
                 self.settings_note.pack_forget()
         except BenchmarkStoreError as exc:
+            self._ensure_deferred_section(_SECTION_MANAGERS)
             self.settings_note.configure(text=exc.message)
             if not self.settings_note.winfo_manager():
                 self.settings_note.pack(fill="x", pady=(4, 0))
@@ -1710,6 +1726,7 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
             self.run_status.configure(text=text, text_color=colors.get(tone, c["text_muted"]))
 
     def _set_running_ui(self, running: bool) -> None:
+        self._ensure_deferred_section(_SECTION_MANAGERS)
         self.start_button.configure(state="disabled" if running else "normal")
         self.stop_button.configure(
             state="normal" if running else "disabled", text="Stop"
@@ -1962,12 +1979,16 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._sync_handoff_from_result()
         self._set_running_ui(False)
 
-    def _render_dashboard(self) -> None:
+    def _render_dashboard(self, *, rows: bool = True) -> None:
         c = self.c
+        if rows:
+            # A benchmark update is a use: bring the deferred table current
+            # before it changes row text or colours.
+            self._ensure_deferred_section(_SECTION_DASHBOARD_TABLE)
         summaries = self._live_summaries if self._running else self._summaries
         session = self._session
         best_avg = max((s.average_speed_mib_s for s in summaries.values() if s is not None), default=0.0)
-        for manager_id, widgets in self.table_rows.items():
+        for manager_id, widgets in (self.table_rows.items() if rows else ()):
             summary = summaries.get(manager_id)
             frame = widgets["frame"]
             name_label = widgets["name"]
@@ -2138,6 +2159,109 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         self._set_details_text(describe_manager(session, manager))
 
     # -------------------------------------------------------------------- graph
+    def _install_view_hooks(self) -> None:
+        """Retint deferred sections when the Benchmark viewport changes."""
+        canvas = getattr(self, "_parent_canvas", None)
+        scrollbar = getattr(self, "_scrollbar", None)
+        if canvas is None or scrollbar is None:
+            return
+        try:
+            self._scrollbar_set = scrollbar.set
+
+            def on_yscroll(first: str, last: str) -> None:
+                self._scrollbar_set(first, last)
+                self._schedule_visible_theme_check()
+
+            self._yscroll_callback = on_yscroll
+            canvas.configure(yscrollcommand=on_yscroll)
+            canvas.bind(
+                "<Configure>",
+                lambda _event: self._schedule_visible_theme_check(),
+                add="+",
+            )
+        except Exception:
+            log.debug("Benchmark view hooks could not be installed", exc_info=True)
+
+    def _deferred_section_roots(self) -> dict[str, object]:
+        roots: dict[str, object] = {}
+        for key, attr in _DEFERRED_SECTION_ATTRS:
+            widget = getattr(self, attr, None)
+            if widget is not None:
+                roots[key] = widget
+        return roots
+
+    def _widget_in_view(self, widget: object) -> bool:
+        canvas = getattr(self, "_parent_canvas", None)
+        if canvas is None or widget is None:
+            return False
+        app = getattr(self, "_app", None)
+        if app is not None and getattr(app, "_active_tab", "benchmark") != "benchmark":
+            return False
+        try:
+            if not widget.winfo_exists() or not canvas.winfo_ismapped():
+                return False
+            view_height = int(canvas.winfo_height())
+            widget_height = int(widget.winfo_height())
+            if view_height <= 0 or widget_height <= 0:
+                return False
+            view_top = int(canvas.winfo_rooty())
+            widget_top = int(widget.winfo_rooty())
+        except Exception:
+            return False
+        return widget_top + widget_height > view_top and widget_top < view_top + view_height
+
+    def _apply_deferred_section(self, key: str) -> bool:
+        deferred = getattr(self, "_deferred_sections", None)
+        if not deferred or key not in deferred:
+            return False
+        root, old_c = deferred.pop(key)
+        if getattr(self, "_closed", False) or root is None:
+            return False
+        mapping = build_retint_map(old_c, self.c)
+        if not mapping or all(key == value.upper() for key, value in mapping.items()):
+            return True
+        try:
+            retint_tree(root, mapping)
+        except Exception:
+            log.debug("Deferred Benchmark retint failed for %s", key, exc_info=True)
+            deferred[key] = (root, old_c)
+            return False
+        return True
+
+    def _ensure_deferred_section(self, key: str) -> None:
+        """Retint one deferred section before a code path uses its widgets."""
+        deferred = getattr(self, "_deferred_sections", None)
+        if deferred and key in deferred:
+            self._apply_deferred_section(key)
+
+    def _retint_visible_sections(self) -> None:
+        deferred = getattr(self, "_deferred_sections", None)
+        if not deferred or getattr(self, "_closed", False):
+            return
+        for key in list(deferred):
+            entry = deferred.get(key)
+            if entry is not None and self._widget_in_view(entry[0]):
+                self._apply_deferred_section(key)
+
+    def _schedule_visible_theme_check(self) -> None:
+        if getattr(self, "_closed", False) or not getattr(self, "_deferred_sections", None):
+            return
+        app = getattr(self, "_app", None)
+        if app is not None and getattr(app, "_active_tab", "benchmark") != "benchmark":
+            return
+        if getattr(self, "_visible_theme_job", None) is not None:
+            return
+        try:
+            self._visible_theme_job = self.after_idle(self._flush_visible_theme_check)
+        except Exception:
+            self._visible_theme_job = None
+            self._retint_visible_sections()
+
+    def _flush_visible_theme_check(self) -> None:
+        self._visible_theme_job = None
+        if not getattr(self, "_closed", False):
+            self._retint_visible_sections()
+
     def apply_theme(
         self,
         theme: str,
@@ -2152,18 +2276,36 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         old_c = self.c
         if new_c == old_c:
             return
-        retint_tree(self, build_retint_map(old_c, new_c))
+        deferred = getattr(self, "_deferred_sections", None)
+        if deferred is None:
+            deferred = {}
+            self._deferred_sections = deferred
+        roots = self._deferred_section_roots()
+        skipped: list[object] = []
+        for key, root in roots.items():
+            entry = deferred.get(key)
+            if entry is None or entry[0] is not root:
+                # Keep the palette these widgets still show if the page
+                # switches again before this section enters view.
+                deferred[key] = (root, dict(old_c))
+            skipped.append(root)
+        mapping = build_retint_map(old_c, new_c)
+        if mapping:
+            retint_tree(self, mapping, skip=tuple(skipped))
         self.c = new_c
         try:
+            # retint_tree() already changed the scroll frame background; keep
+            # the scrollbar colours current without touching skipped cards.
             self.configure(
-                fg_color=new_c["bg"],
                 scrollbar_button_color=new_c["scroll"],
                 scrollbar_button_hover_color=new_c["scroll_hover"],
             )
         except Exception:
             pass
         self._draw_graph()
-        self._render_dashboard()
+        self._render_dashboard(rows=False)
+        self._retint_visible_sections()
+        self._schedule_visible_theme_check()
 
     def _on_graph_resize(self, _event: object = None) -> None:
         if not self._closed:
@@ -2649,6 +2791,8 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
         # Apply the deferred palette even while a run is in progress; the
         # run-end handlers apply it too if the page stayed hidden.
         self._apply_pending_theme()
+        self._retint_visible_sections()
+        self._schedule_visible_theme_check()
         if self._running:
             return
         self.refresh_managers()
@@ -2684,6 +2828,13 @@ class BenchmarkPanel(ctk.CTkScrollableFrame):
 
     def shutdown(self) -> None:
         self._closed = True
+        visible_job = getattr(self, "_visible_theme_job", None)
+        self._visible_theme_job = None
+        if visible_job is not None:
+            try:
+                self.after_cancel(visible_job)
+            except Exception:
+                pass
         job = getattr(self, "_graph_job", None)
         self._graph_job = None
         if job is not None:

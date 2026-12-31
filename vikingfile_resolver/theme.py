@@ -899,13 +899,24 @@ def _retint_widget(widget: object, mapping: dict[str, str]) -> None:
             pass
 
 
-def retint_tree(root: object, mapping: dict[str, str]) -> None:
-    """Recolour a widget subtree using a role colour mapping."""
+def retint_tree(
+    root: object,
+    mapping: dict[str, str],
+    *,
+    skip: tuple[object, ...] | list[object] = (),
+) -> None:
+    """Recolour a widget subtree using a role colour mapping.
+
+    A widget in ``skip`` and its whole subtree stay unchanged.
+    """
     if not mapping:
         return
+    skip_ids = {id(item) for item in skip}
     stack = [root]
     while stack:
         widget = stack.pop()
+        if id(widget) in skip_ids:
+            continue
         _retint_widget(widget, mapping)
         try:
             stack.extend(widget.winfo_children())  # type: ignore[attr-defined]
