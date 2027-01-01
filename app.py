@@ -439,6 +439,10 @@ if __name__ == "__main__":
         raise SystemExit(_run_self_test(sys.argv[2]))
     if len(sys.argv) >= 4 and sys.argv[1] == "--resolve":
         raise SystemExit(_run_resolve_cli(sys.argv[2], sys.argv[3]))
+    if len(sys.argv) >= 2 and sys.argv[1] in ("--install", "--uninstall", "--apply-request"):
+        from vikingfile_resolver import installer
+
+        raise SystemExit(installer.run_command(sys.argv[1:]))
     from vikingfile_resolver.ui import run
 
     raise SystemExit(run())

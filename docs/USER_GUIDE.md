@@ -4,22 +4,31 @@ This guide is for new users of Universal Download Link Resolver 2.2.0 on Windows
 
 ## 1. Installation
 
-1. Download `Universal Download Link Resolver.zip` from the release page and unpack it. (Releases up to `v2.2.0-pre.5` are a single `.exe` file instead.)
+1. Download `Universal Download Link Resolver.zip` from the release page and unpack it. (Releases up to `v2.2.0-pre.5` are a single `.exe` file instead and have no installer option.)
 2. Check the SHA-256 checksum against `SHA256SUMS.txt` on the release page:
 
    ```powershell
    Get-FileHash ".\Universal Download Link Resolver.zip" -Algorithm SHA256
    ```
 
-3. Keep the unpacked folder, with `Universal Download Link Resolver.exe` and the `_internal` folder together, in any folder you can write to, for example `C:\Tools\Universal Download Link Resolver\`. The app does not need Python, Node.js, or other files from the source project to start. For an older single-file release, keep the `.exe` in any folder you can write to.
-4. Double-click `Universal Download Link Resolver.exe`. Windows can show a SmartScreen warning because the executable is unsigned. Select **More info > Run anyway** only if you trust the source and the checksum matches.
-5. The app is portable in one sense: there is no installer. It writes settings, queue data, benchmark history, and logs to:
+3. Choose how to use the app:
+   - **Install it:** double-click `Install Universal Download Link Resolver.cmd` in the unpacked folder. The installer asks two questions:
+     - **Install for:** select **Only me (default)** to install for your Windows account without administrator rights, or **All users on this computer** to install for every account. The all-users option asks Windows for administrator permission.
+     - **Install location:** keep the default folder, or type another folder or select **Browse...**. The default is `%LOCALAPPDATA%\Programs\Universal Download Link Resolver` for **Only me** and `%ProgramFiles%\Universal Download Link Resolver` for **All users**.
+
+     Select **Install**. The installer copies the app, adds a Start Menu shortcut and adds an uninstall entry. On the last page, keep **Start Universal Download Link Resolver** ticked and select **Finish** to open the app now.
+   - **Run it without installing:** keep the unpacked folder, with `Universal Download Link Resolver.exe` and the `_internal` folder together, in any folder you can write to, for example `C:\Tools\Universal Download Link Resolver\`, then double-click `Universal Download Link Resolver.exe`. The app does not need Python, Node.js, or other files from the source project to start. For an older single-file release, keep the `.exe` in any folder you can write to.
+4. Windows can show a SmartScreen warning because the executable is unsigned. Select **More info > Run anyway** only if you trust the source and the checksum matches.
+5. The app writes settings, queue data, benchmark history, and logs to:
 
    ```text
    %LOCALAPPDATA%\Universal Download Link Resolver\
    ```
 
-   To remove the app, delete its folder (or the single `.exe`) and that data folder. Downloaded files are stored in the folder you choose and are not removed.
+   This folder is for each Windows user, including after an all-users install. Downloaded files are stored in the folder you choose and are not removed.
+6. To remove the app:
+   - **Installed copy:** open **Settings > Apps > Installed apps** in Windows, select **Universal Download Link Resolver**, and select **Uninstall**. You can also double-click `Uninstall Universal Download Link Resolver.cmd` in the install folder. The uninstaller keeps app settings and local data by default. Tick **Also remove app settings and local data (queue, history, logs)** to remove them too. Downloaded files are never removed.
+   - **Portable copy:** delete its folder (or the single old `.exe`). Delete the data folder above too if you want to remove settings and history.
 
 **Requirements:** Windows 11. The app is built and tested on Windows 11; it is not optimized for Windows 10. Download managers are optional. Install only the managers you want to use.
 

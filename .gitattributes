@@ -2,6 +2,7 @@
 # local core.autocrlf setting is.
 * text=auto eol=lf
 
-# These two files keep CRLF line endings in the working tree.
+# These files keep CRLF line endings in the working tree.
 README.md text eol=crlf
 tools/ui_smoke.py text eol=crlf
+"Install Universal Download Link Resolver.cmd" text eol=crlf

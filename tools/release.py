@@ -61,6 +61,7 @@ from vikingfile_resolver.updates import RELEASES_REPO, parse_version  # noqa: E4
 
 SCHEMA = 1
 EXE_NAME = "Universal Download Link Resolver.exe"
+INSTALLER_LAUNCHER_NAME = "Install Universal Download Link Resolver.cmd"
 APP_DIR_NAME = "Universal Download Link Resolver"
 APP_ZIP_NAME = "Universal Download Link Resolver.zip"
 ZIP_PREFIX = "universal-download-link-resolver"
@@ -1125,6 +1126,11 @@ def prepare(
         body_in_folder.write_bytes(notes_skeleton().encode("utf-8"))
         return PrepareOutcome(facts=None, notes_template=body_in_folder)
     check_notes_body(read_document(source_body)[0])
+    launcher_source = root / INSTALLER_LAUNCHER_NAME
+    if not launcher_source.is_file():
+        raise ReleaseError(
+            f"Missing installer launcher {INSTALLER_LAUNCHER_NAME}. Restore it before you prepare a release."
+        )
 
     notice(f"Running the unit tests for tag {tag} ...")
     tests_out = _checked(
@@ -1179,6 +1185,7 @@ def prepare(
         or not any(internal_folder.iterdir())
     ):
         raise ReleaseError(f"PyInstaller finished without creating the app folder dist/{APP_DIR_NAME}/.")
+    shutil.copyfile(launcher_source, app_folder / INSTALLER_LAUNCHER_NAME)
 
     created_dir = not folder.exists()
     folder.mkdir(parents=True, exist_ok=True)

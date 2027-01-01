@@ -33,6 +33,7 @@ TAG_OBJECT = "1" * 40
 COMMIT = "2" * 40
 OTHER_COMMIT = "3" * 40
 PACKAGE_BYTES = b"MZ fake release executable " + b"x" * 128
+LAUNCHER_BYTES = b"@echo off\r\nstart \"\" \"%~dp0Universal Download Link Resolver.exe\" --install\r\n"
 ZIP_BYTES = b"PK\x03\x04 fake source archive " + b"y" * 96
 PRE3_EXE_SHA = "fade91706142ff53a9998903141dad4333593136b38c9a79ea60bf0921da323d"
 PRE3_ZIP_SHA = "00ee6edbd7eec519ee20212e10c21102177e6f3733b5a3f510aa5d9854134743"
@@ -139,6 +140,7 @@ def make_root(base: Path, *, readme: str = README_FIXTURE, checklist: str = CHEC
     (base / "docs").mkdir(parents=True, exist_ok=True)
     (base / "README.md").write_bytes(readme.encode("utf-8"))
     (base / "docs" / "PRE_RELEASE_CHECKLIST.md").write_bytes(checklist.encode("utf-8"))
+    (base / release.INSTALLER_LAUNCHER_NAME).write_bytes(LAUNCHER_BYTES)
     return base
 
 
@@ -869,7 +871,12 @@ class PrepareTests(unittest.TestCase):
             names = archive.namelist()
             self.assertIn(f"{release.APP_DIR_NAME}/{release.EXE_NAME}", names)
             self.assertIn(f"{release.APP_DIR_NAME}/_internal/base_library.zip", names)
+            self.assertIn(f"{release.APP_DIR_NAME}/{release.INSTALLER_LAUNCHER_NAME}", names)
             self.assertEqual(archive.read(f"{release.APP_DIR_NAME}/{release.EXE_NAME}"), PACKAGE_BYTES)
+            self.assertEqual(
+                archive.read(f"{release.APP_DIR_NAME}/{release.INSTALLER_LAUNCHER_NAME}"),
+                LAUNCHER_BYTES,
+            )
         self.assertEqual(facts["assets"]["zip"]["sha256"], sha256(runner.zip_bytes))
         self.assertEqual(facts["assets"]["zip"]["size"], len(runner.zip_bytes))
         self.assertEqual(facts["assets"]["zip"]["name"], "universal-download-link-resolver-2.2.0-pre.4-source.zip")
@@ -1076,6 +1083,17 @@ class PrepareTests(unittest.TestCase):
         self.assertIn("does not exist", str(caught.exception))
         self.assertFalse((self.root / "release" / TAG).exists())
         self.assertEqual((self.root / "README.md").read_bytes(), README_FIXTURE.encode("utf-8"))
+
+    def test_prepare_requires_the_installer_launcher_before_building(self):
+        self.write_body()
+        (self.root / release.INSTALLER_LAUNCHER_NAME).unlink()
+        runner = FakeRunner(self.root)
+        with self.assertRaises(release.ReleaseError) as caught:
+            release.prepare(self.root, TAG, date_text="2026-12-27", runner=runner)
+        self.assertIn("Missing installer launcher", str(caught.exception))
+        self.assertIn(release.INSTALLER_LAUNCHER_NAME, str(caught.exception))
+        self.assertNoPreparedRecords()
+        self.assertNoBuildCalls(runner)
 
     def test_prepare_checks_source_zip_files_and_bytes(self):
         self.write_body()

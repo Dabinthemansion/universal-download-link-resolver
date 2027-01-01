@@ -41,6 +41,13 @@ if (-not (Test-Path -LiteralPath $ExePath) -or -not (Test-Path -LiteralPath $Int
     throw "The build finished without creating the application folder."
 }
 
+# The app folder includes a double-click launcher for the installer option.
+$InstallerLauncher = Join-Path $ProjectRoot "Install Universal Download Link Resolver.cmd"
+if (-not (Test-Path -LiteralPath $InstallerLauncher)) {
+    throw "The installer launcher Install Universal Download Link Resolver.cmd is missing."
+}
+Copy-Item -LiteralPath $InstallerLauncher -Destination (Join-Path $BuildFolder "Install Universal Download Link Resolver.cmd") -Force
+
 # The old one-file build wrote an executable directly into dist\. Remove it so
 # dist\ holds only the current one-folder app.
 $OldExePath = Join-Path $ProjectRoot "dist\Universal Download Link Resolver.exe"
