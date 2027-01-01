@@ -7,18 +7,18 @@ New users: read the [User guide](docs/USER_GUIDE.md) for installation, first-tim
 ## Download
 
 <!-- release-current:start -->
-The current GitHub pre-release is [Universal Download Link Resolver v2.2.0-pre.5](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.5), published as a pre-release on December 29, 2026 (release id `501798292`, `2026-12-29T03:08:21Z`).
+The current GitHub pre-release is [Universal Download Link Resolver v2.2.0-pre.6](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.6), published as a pre-release on January 1, 2027 (release id `506729941`, `2027-01-01T17:42:34Z`).
 
-- **Tag and commit:** annotated tag `v2.2.0-pre.5` (tag object `d8518fc9163cc24f1916e10313a8f352075a8a31`) points to commit `6c5e03fc8cd551bd5bffa49ff73d3e2e6c2e3b85` (`6c5e03f`) on branch `pre-release/v2.2.0`.
+- **Tag and commit:** annotated tag `v2.2.0-pre.6` (tag object `31ce7fab1ed55b5ec61725db8ecb11ac67ceaf25`) points to commit `c5a51656db1dcbcfc63800534c7d50bf47f0b359` (`c5a5165`) on branch `pre-release/v2.2.0`.
 - **Release assets:**
 
 | Asset | Size | SHA-256 |
 | --- | --- | --- |
-| `Universal.Download.Link.Resolver.exe` (label `Universal Download Link Resolver.exe`) | 20,812,980 bytes (19.8 MiB) | `a75f609ab9fc997d435dd84a205ac20c87205474b0e55da0119893ca3f79c93c` |
-| `universal-download-link-resolver-2.2.0-pre.5-source.zip` | 2,351,743 bytes (2.2 MiB) | `941683a973e9dde91694006f4607791f0ff7f570864a8038e588b1da05010670` |
-| `SHA256SUMS.txt` | 225 bytes | `a68d6ce6631f645ed615552a2b38e9e6a7ad3e353d2d0a4d136680909f2a2480` |
+| `Universal.Download.Link.Resolver.zip` (label `Universal Download Link Resolver.zip`) | 21,432,571 bytes (20.4 MiB) | `75a888d49230bef5171df8312c0978a752262bb933b71cc81ae88210d58ff478` |
+| `universal-download-link-resolver-2.2.0-pre.6-source.zip` | 2,498,722 bytes (2.4 MiB) | `4ad2d993184514cdeb8f0148e88eb411051fb4310de3548da14bfe62be64c028` |
+| `SHA256SUMS.txt` | 225 bytes | `2b1d9ff0984115abf74d2a9c2efc6a87d7de809fc95692ab87480b04111f1263` |
 
-GitHub replaces spaces in asset names with dots, so the executable downloads as `Universal.Download.Link.Resolver.exe`. `SHA256SUMS.txt` lists the spaced name `Universal Download Link Resolver.exe`. Rename the downloaded executable before you run `sha256sum -c SHA256SUMS.txt`, or compare the hashes directly. This is a pre-release, not a stable release. The executable is unsigned.
+GitHub replaces spaces in asset names with dots, so the application ZIP downloads as `Universal.Download.Link.Resolver.zip`. `SHA256SUMS.txt` lists the spaced name `Universal Download Link Resolver.zip`. Unpack the ZIP and run `Universal Download Link Resolver.exe` from the folder. This is a pre-release, not a stable release. The executable is unsigned.
 <!-- release-current:end -->
 
 Version 2.2.0 adds a **Smart Download Queue**, a **Batch Link Inspector**, **Download Tools** and the **Graphite & Ember** interface. The queue queues many links, resolves them in the background, uses a different download manager for each item when requested, schedules sequential or parallel downloads with priority and per-host limits, tracks live progress and speed, pauses/resumes where the manager allows it, retries temporary failures with a limit, re-resolves expired links, and keeps queue state, history and notifications across app restarts. It includes search and status filters, drag-and-drop ordering and per-event notification preferences. The **Batch Link Inspector** validates many pasted links, groups them by provider, finds duplicates, shows unavailable and unsupported links, can read available metadata one link at a time, and adds chosen ready links to the queue. **Download Tools** adds duplicate checks with saved file hashes, aria2c and Aria2 Next bandwidth limits, local download collections with JSON export/import, and passive host health from queue resolutions. Optional **clipboard monitoring** (off by default in **Settings**) shows a notice when you copy a supported link and lets you resolve or ignore it; nothing downloads without your click. Optional **provider extension loading** (off by default in **Settings**) loads trusted Python extension files from a local folder at startup; see [Provider extensions](#provider-extensions). An optional **update check** (off by default in **Settings**) asks GitHub's public release list whether a newer release exists; see [Update check](#update-check).
@@ -1215,5 +1215,15 @@ Release record `v2.2.0-pre.5` (published December 29, 2026):
 - **Checks at preparation:** all **512 unit tests** pass, `tools\ui_smoke.py` passes all **38 checks**, and the source `--self-test` passes all **9 checks**.
 - **Release folder:** `release/v2.2.0-pre.5/` (ignored by git) holds the executable, source ZIP, notes (`PRE_RELEASE_NOTES.md`), checksums (`SHA256SUMS.txt`), `release.json` facts and publish instructions (`GITHUB_PUBLISH.md`).
 <!-- release-record:v2.2.0-pre.5:end -->
+
+<!-- release-record:v2.2.0-pre.6:start -->
+Release record `v2.2.0-pre.6` (published January 1, 2027):
+
+- **Release:** [Universal Download Link Resolver v2.2.0-pre.6](https://github.com/Dabinthemansion/universal-download-link-resolver/releases/tag/v2.2.0-pre.6) was published as a pre-release on January 1, 2027 (release id `506729941`, `2027-01-01T17:42:34Z`).
+- **Tag and commit:** annotated tag `v2.2.0-pre.6` (tag object `31ce7fab1ed55b5ec61725db8ecb11ac67ceaf25`) points to commit `c5a51656db1dcbcfc63800534c7d50bf47f0b359` (`c5a5165`) on branch `pre-release/v2.2.0`. The source archive holds the same 155 files as the tree at that tag.
+- **Assets:** `Universal Download Link Resolver.zip` (download name `Universal.Download.Link.Resolver.zip`), 21,432,571 bytes (20.4 MiB), SHA-256 `75a888d49230bef5171df8312c0978a752262bb933b71cc81ae88210d58ff478`; `universal-download-link-resolver-2.2.0-pre.6-source.zip`, 2,498,722 bytes (2.4 MiB), SHA-256 `4ad2d993184514cdeb8f0148e88eb411051fb4310de3548da14bfe62be64c028`; `SHA256SUMS.txt`, 225 bytes, SHA-256 `2b1d9ff0984115abf74d2a9c2efc6a87d7de809fc95692ab87480b04111f1263`; `PRE_RELEASE_NOTES.md`, 10,003 bytes, SHA-256 `6393fd2af687be69e91176ddd67253c2000a386921af6eeceeed63e2906539f2`.
+- **Checks at preparation:** all **637 unit tests** pass, `tools\ui_smoke.py` passes all **42 checks**, and the source `--self-test` passes all **9 checks**.
+- **Release folder:** `release/v2.2.0-pre.6/` (ignored by git) holds the application ZIP, source ZIP, notes (`PRE_RELEASE_NOTES.md`), checksums (`SHA256SUMS.txt`), `release.json` facts and publish instructions (`GITHUB_PUBLISH.md`).
+<!-- release-record:v2.2.0-pre.6:end -->
 
 This is an independent helper. It is not affiliated with VikingFile, Pixeldrain, GoFile, MediaFire, Google Drive, Dropbox, OneDrive, MEGA, DataNodes, FileKeeper, BZZHR, BuzzHeavier, Free Download Manager, Internet Download Manager, aria2, Aria2 Next, JDownloader, Motrix, Rayburst, AB Download Manager, Gopeed, Brisk, Plexo, XDM, Varia, Surge, Cyberdrop-DL or DownThemAll!. Use it only for links and files you are allowed to access and in line with each service's terms.
